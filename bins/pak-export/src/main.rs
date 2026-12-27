@@ -1107,7 +1107,7 @@ fn export_ground() -> Result<(), String> {
             let path = e.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.to_string_lossy().ends_with("_Region_C.dat") {
+            } else if path.to_string_lossy().to_ascii_lowercase().ends_with("_region_c.dat") {
                 if let Ok(b) = fs::read(&path) {
                     ground_names(&b, &mut names);
                 }
@@ -1115,10 +1115,15 @@ fn export_ground() -> Result<(), String> {
         }
     }
     eprintln!("ground sprite names: {}", names.len());
-    let (mut ok, mut miss) = (0u32, Vec::new());
+    let (mut ok, mut skipped, mut miss) = (0u32, 0u32, Vec::new());
     let mut names: Vec<_> = names.into_iter().collect();
     names.sort();
     for n in names {
+        let rel = n.trim_start_matches(['\\', '/']).replace('\\', "/").to_ascii_lowercase();
+        if root.join("client").join(&rel).is_file() {
+            skipped += 1;
+            continue;
+        }
         match catalog.read(&n) {
             Ok(Some(b)) => {
                 write_side(&root, "client", &n, &b)?;
@@ -1131,7 +1136,7 @@ fn export_ground() -> Result<(), String> {
             }
         }
     }
-    eprintln!("ground exported {ok}, missing {}", miss.len());
+    eprintln!("ground exported {ok}, skipped {skipped} existing, missing {}", miss.len());
     write_report(&root.join("missing-ground.txt"), &miss)
 }
 

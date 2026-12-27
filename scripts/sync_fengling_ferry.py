@@ -19,7 +19,7 @@ BOM = b"\xef\xbb\xbf"
 ROOT = Path(__file__).resolve().parents[1]
 
 SPAWN_DST_REL = "server/settings/maps/中原北区/渡船/渡船刷怪点.txt"
-MAPLIST_REL = "server/settings/MapList.ini"
+MAPLIST_REL = "server/settings/maplist.ini"
 SYSTIME_REL = "server/settings/systemtimetask.txt"
 
 FLD_DIR_REL = "server/script/missions/fengling_ferry"

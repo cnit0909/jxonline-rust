@@ -499,11 +499,13 @@ mod glue_tests {
             action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
             last_chat_tick: None,
+            muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
             team_id: 0,
+            is_simbot: false,
         }
     }
 

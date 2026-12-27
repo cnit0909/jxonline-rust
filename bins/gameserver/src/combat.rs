@@ -3966,11 +3966,13 @@ mod tests {
             action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
             last_chat_tick: None,
+            muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
             team_id: 0,
+            is_simbot: false,
         };
 
         let mut accounts = HashMap::new();
@@ -5116,11 +5118,13 @@ pc\战斗_wul20_罗宵七鬼.lua"
                 action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
                 last_chat_tick: None,
+            muted_channels: 0,
                 pk_switch_at: None,
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
                 team_id: 0,
+                is_simbot: false,
             }
         };
         let mline = |attr: u16, val: i32| MagicLine { attr_id: attr, val, param3: 0 };
@@ -5264,11 +5268,13 @@ pc\战斗_wul20_罗宵七鬼.lua"
                 action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
                 last_chat_tick: None,
+            muted_channels: 0,
                 pk_switch_at: None,
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
                 team_id: 0,
+                is_simbot: false,
             };
             accounts.insert(
                 "hero".to_string(),
@@ -5797,11 +5803,13 @@ pc\战斗_wul20_罗宵七鬼.lua"
                 action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
                 last_chat_tick: None,
+            muted_channels: 0,
                 pk_switch_at: None,
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
                 team_id: 0,
+                is_simbot: false,
             }
         };
         let mut ground = Vec::new();
@@ -5935,11 +5943,13 @@ pc\战斗_wul20_罗宵七鬼.lua"
             action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
             last_chat_tick: None,
+            muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
             team_id: 0,
+            is_simbot: false,
         };
         let mut accounts = HashMap::new();
         accounts.insert(
@@ -6098,11 +6108,13 @@ pc\战斗_wul20_罗宵七鬼.lua"
                 action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
                 last_chat_tick: None,
+            muted_channels: 0,
                 pk_switch_at: None,
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
                 team_id: 0,
+                is_simbot: false,
             };
             let mut accounts = HashMap::new();
             accounts.insert(

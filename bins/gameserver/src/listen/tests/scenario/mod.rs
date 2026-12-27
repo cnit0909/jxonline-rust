@@ -177,6 +177,7 @@ impl ScenarioWorld {
             frames: AtomicU64::new(100),
             next_session: Default::default(),
             push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
             goddess: None,
             ladder: Default::default(),
             save_tx: None,
@@ -213,6 +214,8 @@ impl ScenarioWorld {
             trap_scripts: Default::default(),
             safe_zones: Default::default(),
             toggle_gate_tids: Default::default(),
+            #[cfg(feature = "simbot")]
+            simbot: Default::default(),
         };
         Some(Self {
             world,
@@ -276,11 +279,13 @@ impl ScenarioWorld {
             action_ready_frame: 0,
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
+            muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
             team_id: cfg.team_id,
+            is_simbot: false,
         };
         let sid = self.next_session;
         self.next_session += 1;
@@ -902,5 +907,7 @@ fn scenario_boss_ha_nhan_nga_server_missiles() {
 
 mod cuiyan;
 mod pvp;
+#[cfg(feature = "simbot")]
+mod simbot;
 mod tianren;
 mod wudang;

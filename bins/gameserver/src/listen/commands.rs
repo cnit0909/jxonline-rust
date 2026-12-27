@@ -196,7 +196,7 @@ fn execute_magic_script_item(
     Ok(out)
 }
 
-pub(super) fn flush_pending(role: &mut Role, tables: &PlayerTables, out: &mut String) {
+pub(crate) fn flush_pending(role: &mut Role, tables: &PlayerTables, out: &mut String) {
     for ev in role.pending_events.drain(..) {
         out.push_str(&format!("{ev}\n"));
     }
@@ -1831,14 +1831,42 @@ pub(super) fn compute_run_attack_pos(
     max_dist: f64,
     speed_per_frame: i32,
 ) -> ((i32, i32), u64) {
-    const STOP_SHORT: f64 = 48.0;
+    compute_run_attack_pos_with_margin(
+        obstacles,
+        traps,
+        toggle_gate_tids,
+        world_id,
+        x0,
+        y0,
+        tx,
+        ty,
+        max_dist,
+        speed_per_frame,
+        48.0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_run_attack_pos_with_margin(
+    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    traps: &HashMap<(i32, i32, i32), u32>,
+    toggle_gate_tids: &HashSet<u32>,
+    world_id: i32,
+    x0: i32,
+    y0: i32,
+    tx: i32,
+    ty: i32,
+    max_dist: f64,
+    speed_per_frame: i32,
+    stop_short: f64,
+) -> ((i32, i32), u64) {
     let dx = (tx - x0) as f64;
     let dy = (ty - y0) as f64;
     let raw_dist = (dx * dx + dy * dy).sqrt();
-    if raw_dist <= STOP_SHORT || max_dist <= 0.0 {
+    if raw_dist <= stop_short.max(1.0) || max_dist <= 0.0 {
         return ((x0, y0), 0);
     }
-    let target_dist = (raw_dist - STOP_SHORT).min(max_dist);
+    let target_dist = (raw_dist - stop_short).min(max_dist);
     let speed = speed_per_frame.max(1) as f64;
     let step_len = speed.min(12.0);
     let steps = (target_dist / step_len).floor() as i32;
@@ -1870,6 +1898,48 @@ pub(super) fn compute_run_attack_pos(
         0
     };
     (last_valid, frames)
+}
+
+/// Computes `(aim_x, aim_y)` for `PendingMeleeStrike` after a free ground-cast
+/// `DoRunAttack` (`0x0809b9c0` / `0x0809b880`, e.g. skill 40 Đoạn Hồn Thích).
+///
+/// - Clicked right on the caster's position (`tx == cx && ty == cy`): keep facing direction
+///   `point_ahead(lx, ly, cdir, 64.0)`.
+/// - Reached `(tx, ty)` or stopped within one dash step (`rem_dist < min(run_speed, 12.0) + 0.5`,
+///   where `+0.5` absorbs integer rounding on diagonals): project `1024 px` ahead from `(lx, ly)`
+///   along `(tx - cx, ty - cy)` so short remainders neither skew diagonal angles nor reverse
+///   direction if the player keeps walking before `tick_pending_melee` fires.
+/// - Stopped early due to an obstacle or exceeding `skill_attackradius`: keep `(tx, ty)`
+///   directly (`m_DesX / m_DesY` in `KNpc::OnRunAttack`).
+pub(super) fn compute_run_attack_ground_aim(
+    cx: i32,
+    cy: i32,
+    lx: i32,
+    ly: i32,
+    tx: i32,
+    ty: i32,
+    cdir: u8,
+    run_speed: i32,
+) -> (i32, i32) {
+    let dx = (tx - cx) as f64;
+    let dy = (ty - cy) as f64;
+    let click_dist = dx.hypot(dy);
+    if click_dist < 1.0 {
+        return point_ahead(lx, ly, cdir, 64.0);
+    }
+    let step_len = (run_speed.max(1) as f64).min(12.0);
+    let rem_dist = scene_dist(lx, ly, tx, ty);
+    if rem_dist < step_len + 0.5 {
+        const PROJECT_DIST: f64 = 1024.0;
+        let ux = dx / click_dist;
+        let uy = dy / click_dist;
+        (
+            lx + (ux * PROJECT_DIST).round() as i32,
+            ly + (uy * PROJECT_DIST).round() as i32,
+        )
+    } else {
+        (tx, ty)
+    }
 }
 
 pub(super) fn is_walkable_pos(
@@ -2020,6 +2090,9 @@ pub(super) fn rebuild_vip_skillbook(stats: &mut CharacterStats, faction: &str) {
 }
 
 pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) -> String {
+    // Read before `accounts` is locked: the lock order is `simbot` -> `accounts`.
+    #[cfg(feature = "simbot")]
+    let simbot_on = crate::simbot::is_enabled(world);
     let mut cached_reply: Option<(String, bool)> = None;
     // Switching to another role of this account leaves the party (spec R5).
     let switching = world
@@ -2076,9 +2149,13 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     existing.dialog = None;
                 }
                 let issued = crate::admin_card::issue(existing, world, acct_name);
+                #[cfg(feature = "simbot")]
+                let bot_issued = crate::simbot::bot_card::issue_if_enabled(existing, world, acct_name, simbot_on);
+                #[cfg(not(feature = "simbot"))]
+                let bot_issued = false;
                 cached_reply = Some((
                     format!("ok {} {} {} {}\n", existing.name, existing.world, existing.x, existing.y),
-                    relocated || issued,
+                    relocated || issued || bot_issued,
                 ));
                 None
             } else {
@@ -2304,11 +2381,13 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             action_ready_frame: 0,
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
+            muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
             team_id: 0,
+            is_simbot: false,
         };
         let _ = sync_zone_fight_state(&world.safe_zones, &mut r);
         r.stat_dirty = false;
@@ -2416,6 +2495,8 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
     };
 
     let issued = crate::admin_card::issue(&mut loaded_role, world, acct_name);
+    #[cfg(feature = "simbot")]
+    let _bot_issued = crate::simbot::bot_card::issue_if_enabled(&mut loaded_role, world, acct_name, simbot_on);
     let (reply, role_out, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let record = accounts
@@ -2710,6 +2791,148 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     let is_pure_curse =
         is_curse_skill && eval.phys_dmg <= 0 && eval.elem_dmg <= 0 && eval.poison_dmg <= 0;
     let is_basic = CharacterStats::is_basic_attack(skill_id);
+
+    // Unified PvP `SkillStyle == 1` melee path (`KNpc::CastMeleeSkill` `0x0809bfa0`):
+    // mirrors PvE so multi-hit `DoManyAttack` (`323` 5 hits, `41` 4 hits, `35` 3 hits, `318` 2 hits,
+    // `322`/`324`/`325`/`32` fast strikes), `DoBlurAttack`, and `DoRunAttack` (`40` Đoạn Hồn Thích)
+    // all deduct mana once and schedule independent child-skill strikes through `tick_pending_melee`.
+    if !is_basic && !is_pure_curse && !is_curse_skill {
+        if let Some(d) = sdef.filter(|d| d.skill_style == 1) {
+            if let Some(child) = d.melee_child_skill(&world.player_tables) {
+                let (worn, notices) =
+                    attacker.stats.abrade_equipped(AbradeKind::Attack, seed ^ 0x4142_5241);
+                if worn {
+                    attacker.inv_dirty = true;
+                    attacker.pending_msgs.extend(notices);
+                }
+                let (a_x, a_y, t_x, t_y) = (attacker.x, attacker.y, target.x, target.y);
+                let a_world = attacker.world;
+                let a_dir = if t_x != a_x || t_y != a_y {
+                    dir8_from_delta((t_x - a_x) as f32, (t_y - a_y) as f32 * 0.5)
+                } else {
+                    attacker.dir
+                };
+                attacker.dir = a_dir;
+                let a_dur_ms = attacker
+                    .stats
+                    .attack_interval_ms(&world.player_tables, skill_id)
+                    .clamp(180, 1200) as u32;
+                let a_act = action_kind_for_skill(&world.player_tables, skill_id);
+                let attacker_hash = crate::team::fnv1a(attacker_name);
+                let srv = if child.uses_server_missiles() { " srv" } else { "" };
+                let mut cast_line = format!(
+                    "pcast {attacker_hash} {a_act} {a_dir} {skill_id} {a_dur_ms} {a_x} {a_y} {t_x} {t_y}{srv}\n"
+                );
+                let base_seed = now ^ ((target_hash as u64) << 12) ^ ((skill_id as u64) << 4) ^ (a_x as u64);
+                let mut strikes = Vec::new();
+                match d.missles_form {
+                    12 => {
+                        let count = d.child_skill_num.max(1) as usize;
+                        let mut fire_tick = now;
+                        for step in 0..count {
+                            let wait = d.melee_step_frames(step, base_seed ^ step as u64) as u64;
+                            fire_tick += wait;
+                            strikes.push(PendingMeleeStrike {
+                                acct: attacker_name.to_string(),
+                                world_id: a_world,
+                                child_skill_id: child.id,
+                                skill_lv,
+                                target_npc_id: 0,
+                                target_player: Some(target_key.clone()),
+                                aim_x: t_x,
+                                aim_y: t_y,
+                                fire_tick,
+                                seed: base_seed ^ ((step as u64).wrapping_mul(0x9E37_79B9)),
+                            });
+                        }
+                    }
+                    8 => {
+                        let interval_ms = attacker.stats.attack_interval_ms(&world.player_tables, skill_id);
+                        let total = ((interval_ms * 18) / 1000).max(1);
+                        let delay = ((total * 60 + 99) / 100).max(1) as u64;
+                        strikes.push(PendingMeleeStrike {
+                            acct: attacker_name.to_string(),
+                            world_id: a_world,
+                            child_skill_id: child.id,
+                            skill_lv,
+                            target_npc_id: 0,
+                            target_player: Some(target_key.clone()),
+                            aim_x: t_x,
+                            aim_y: t_y,
+                            fire_tick: now + delay,
+                            seed: base_seed,
+                        });
+                    }
+                    11 => {
+                        let (speed_bonus, run_range) = {
+                            let root = world.root.lock().expect("root");
+                            (
+                                d.run_attack_speed_bonus(&root, skill_lv),
+                                world.player_tables.skill_range_at_level(&root, skill_id, skill_lv) as f64,
+                            )
+                        };
+                        let run_speed = (world.player_tables.run_speed + speed_bonus).max(1);
+                        let ((lx, ly), dash_frames) = compute_run_attack_pos(
+                            &world.obstacles,
+                            &world.traps,
+                            &world.toggle_gate_tids,
+                            a_world,
+                            a_x,
+                            a_y,
+                            t_x,
+                            t_y,
+                            run_range,
+                            run_speed,
+                        );
+                        if lx != a_x || ly != a_y {
+                            attacker.x = lx;
+                            attacker.y = ly;
+                            let dash_ms = ((dash_frames * 1000) / 18).clamp(160, 1200) as u32;
+                            cast_line = format!(
+                                "pcast {attacker_hash} {a_act} {a_dir} {skill_id} {dash_ms} {a_x} {a_y} {lx} {ly} srv\n"
+                            );
+                            attacker.pending_events.push(format!("ok move {lx} {ly}"));
+                        }
+                        let delay = dash_frames + d.missle_generate_time(0, base_seed) as u64 + 2;
+                        strikes.push(PendingMeleeStrike {
+                            acct: attacker_name.to_string(),
+                            world_id: a_world,
+                            child_skill_id: child.id,
+                            skill_lv,
+                            target_npc_id: 0,
+                            target_player: Some(target_key.clone()),
+                            aim_x: t_x,
+                            aim_y: t_y,
+                            fire_tick: now + delay,
+                            seed: base_seed,
+                        });
+                    }
+                    _ => {
+                        strikes.push(PendingMeleeStrike {
+                            acct: attacker_name.to_string(),
+                            world_id: a_world,
+                            child_skill_id: child.id,
+                            skill_lv,
+                            target_npc_id: 0,
+                            target_player: Some(target_key.clone()),
+                            aim_x: t_x,
+                            aim_y: t_y,
+                            fire_tick: now + 1,
+                            seed: base_seed,
+                        });
+                    }
+                }
+                attacker.stat_dirty = true;
+                let mut out = String::new();
+                flush_pending(attacker, &world.player_tables, &mut out);
+                out.push_str(&format!("ok attack {target_hash}\n"));
+                push_to_world_others_locked(&accounts, world, "", a_world, &cast_line);
+                drop(accounts);
+                world.pending_melee.lock().expect("pending_melee").extend(strikes);
+                return out;
+            }
+        }
+    }
 
     // Unified PvP missile path (`#253`): configured missile skills fly through `combat_tick.rs`
     // and emit `mnew`/`mend` identically to PvE, colliding via `pk::can_attack` + `pk::strike`.
@@ -3083,7 +3306,7 @@ pub(super) fn missed_traps(world: &World, account: Option<&str>, shown: &mut Opt
     here.map(|w| laid_trap_lines(world, w, world.frames.load(Ordering::Relaxed))).unwrap_or_default()
 }
 
-pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &World) -> String {
+pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64, world: &World) -> String {
     let mut parts = line.split_whitespace();
     let Some(verb) = parts.next() else {
         return "fail empty\n".to_string();
@@ -3948,6 +4171,12 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     None | Some(ActiveDialog::AdminCardNumber(_)) | Some(ActiveDialog::GiveItem { .. }) => {
                         return "dlg_close\nok choose\n".to_string()
                     }
+                    #[cfg(feature = "simbot")]
+                    Some(ActiveDialog::Select { script, .. }) if script == "simbot_card" => {
+                        drop(accounts);
+                        let resp = crate::simbot::bot_card::handle_bot_card_action(world, &name, idx);
+                        return format!("dlg_close\nmsg {resp}\nok dlg\n");
+                    }
                     Some(ActiveDialog::AdminCard(dialog)) => {
                         if !active {
                             role.dialog = Some(ActiveDialog::AdminCard(dialog));
@@ -4107,6 +4336,100 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             };
             if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
                 return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+            }
+            if let (Some((tx, ty)), Some(d)) = (ground_xy, sdef.filter(|d| d.skill_style == 1 && d.missles_form == 11)) {
+                // Free ground-cast `DoRunAttack` (`0x0809b9c0`, e.g. skill 40 Đoạn Hồn Thích):
+                // dashes toward cursor coordinates up to `skill_attackradius`, obeying ground collision.
+                if role.stats.fight_state == 0 {
+                    return "fail safe_zone\n".to_string();
+                }
+                let now = world.frames.load(Ordering::Relaxed);
+                if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                    return format!("fail {code}\n");
+                }
+                let (speed_bonus, run_range) = {
+                    let root = world.root.lock().expect("root");
+                    (
+                        d.run_attack_speed_bonus(&root, lv),
+                        world.player_tables.skill_range_at_level(&root, skill_id, lv) as f64,
+                    )
+                };
+                let (cx, cy, cworld) = (role.x, role.y, role.world);
+                let run_speed = (world.player_tables.run_speed + speed_bonus).max(1);
+                let ((lx, ly), dash_frames) = compute_run_attack_pos_with_margin(
+                    &world.obstacles,
+                    &world.traps,
+                    &world.toggle_gate_tids,
+                    cworld,
+                    cx,
+                    cy,
+                    tx,
+                    ty,
+                    run_range,
+                    run_speed,
+                    0.0,
+                );
+                let cdir = if lx != cx || ly != cy {
+                    dir8_from_delta((lx - cx) as f32, (ly - cy) as f32 * 0.5)
+                } else if tx != cx || ty != cy {
+                    dir8_from_delta((tx - cx) as f32, (ty - cy) as f32 * 0.5)
+                } else {
+                    role.dir
+                };
+                if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
+                role.commit_skill_timers(&world.player_tables, skill_id, now);
+                let abrade_seed = now ^ ((skill_id as u64) << 12) ^ (lx as u64) ^ 0x4142_5241;
+                let (worn, notices) = role.stats.abrade_equipped(AbradeKind::Attack, abrade_seed);
+                if worn {
+                    role.inv_dirty = true;
+                    role.pending_msgs.extend(notices);
+                }
+                role.dir = cdir;
+                role.x = lx;
+                role.y = ly;
+                if role.stats.move_state == MoveState::Sit {
+                    role.stats.move_state = MoveState::Stand;
+                }
+                role.last_combat_tick = now;
+                role.stat_dirty = true;
+                let mut out = String::new();
+                if lx != cx || ly != cy {
+                    role.pending_events.push(format!("ok move {lx} {ly}"));
+                }
+                flush_pending(role, &world.player_tables, &mut out);
+                out.push_str(&format!(
+                    "{}ok cast {skill_id}\n",
+                    role.stats.stat_line(&world.player_tables)
+                ));
+                let caster_hash = crate::team::fnv1a(&name);
+                let aact = action_kind_for_skill(&world.player_tables, skill_id);
+                let dash_ms = ((dash_frames * 1000) / 18).clamp(160, 1200) as u32;
+                let cast_line = format!(
+                    "pcast {caster_hash} {aact} {cdir} {skill_id} {dash_ms} {cx} {cy} {lx} {ly} srv\n"
+                );
+                push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
+                drop(accounts);
+                if let Some(child) = d.melee_child_skill(&world.player_tables) {
+                    let (aim_x, aim_y) =
+                        compute_run_attack_ground_aim(cx, cy, lx, ly, tx, ty, cdir, run_speed);
+                    let base_seed = now ^ ((skill_id as u64) << 12) ^ (lx as u64);
+                    let delay = dash_frames + d.missle_generate_time(0, base_seed) as u64 + 2;
+                    world.pending_melee.lock().expect("pending_melee").push(PendingMeleeStrike {
+                        acct: name.clone(),
+                        world_id: cworld,
+                        child_skill_id: child.id,
+                        skill_lv: lv,
+                        target_npc_id: 0,
+                        target_player: None,
+                        aim_x,
+                        aim_y,
+                        fire_tick: now + delay,
+                        seed: base_seed,
+                    });
+                }
+                return out;
             }
             if let (Some((tx, ty)), Some(d)) = (ground_xy, sdef.filter(|d| !d.target_self && !d.is_aura && d.uses_server_missiles())) {
                 if role.stats.fight_state == 0 {
@@ -4706,7 +5029,16 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     })
                     .filter(|d| d.uses_server_missiles());
                 // `srv`: send the same decision to the client that the server uses to spawn missiles.
-                let srv = if missile.is_some() { " srv" } else { "" };
+                // Also mark `SkillStyle == 1` melee skills whose child skill spawns server `mnew`
+                // missiles (`322->326`, `323->327`, `324->407`, `325->408`, `40->224`, etc.) as `srv`
+                // so the client does not spawn duplicate fake waves alongside authoritative `mnew` missiles.
+                let melee_uses_srv = sdef.is_some_and(|d| {
+                    !CharacterStats::is_basic_attack(skill_id)
+                        && d.skill_style == 1
+                        && d.melee_child_skill(&world.player_tables)
+                            .is_some_and(|c| c.uses_server_missiles())
+                });
+                let srv = if missile.is_some() || melee_uses_srv { " srv" } else { "" };
                 pending_cast_push = Some((
                     tworld,
                     format!("pcast {caster_hash} {aact} {adir} {skill_id} {adur_ms} {ax} {ay} {tx} {ty}{srv}\n"),
@@ -4794,6 +5126,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                         child_skill_id: child.id,
                                         skill_lv,
                                         target_npc_id: npc_id,
+                                        target_player: None,
                                         aim_x: tx,
                                         aim_y: ty,
                                         fire_tick,
@@ -4812,6 +5145,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                     child_skill_id: child.id,
                                     skill_lv,
                                     target_npc_id: npc_id,
+                                    target_player: None,
                                     aim_x: tx,
                                     aim_y: ty,
                                     fire_tick: now + delay,
@@ -4845,10 +5179,10 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                 if lx != ax || ly != ay {
                                     role.x = lx;
                                     role.y = ly;
-                                    let dash_ms = ((dash_frames * 1000) / 18).clamp(80, 1200) as u32;
+                                    let dash_ms = ((dash_frames * 1000) / 18).clamp(160, 1200) as u32;
                                     pending_cast_push = Some((
                                         tworld,
-                                        format!("pcast {caster_hash} {aact} {adir} {skill_id} {dash_ms} {ax} {ay} {lx} {ly}\n"),
+                                        format!("pcast {caster_hash} {aact} {adir} {skill_id} {dash_ms} {ax} {ay} {lx} {ly} srv\n"),
                                     ));
                                     role.pending_events.push(format!("ok move {lx} {ly}"));
                                 }
@@ -4859,6 +5193,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                     child_skill_id: child.id,
                                     skill_lv,
                                     target_npc_id: npc_id,
+                                    target_player: None,
                                     aim_x: tx,
                                     aim_y: ty,
                                     fire_tick: now + delay,
@@ -4872,6 +5207,7 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                                     child_skill_id: child.id,
                                     skill_lv,
                                     target_npc_id: npc_id,
+                                    target_player: None,
                                     aim_x: tx,
                                     aim_y: ty,
                                     fire_tick: now + 1,
@@ -5810,6 +6146,16 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
                 }
+                #[cfg(feature = "simbot")]
+                if role
+                    .stats
+                    .bag
+                    .iter()
+                    .find(|i| i.uid == uid)
+                    .is_some_and(crate::simbot::bot_card::is_bot_bound_instance)
+                {
+                    return "msg Vật phẩm cố định không thể vứt bỏ!\nfail bound_item\n".to_string();
+                }
                 let Some(item) = role.stats.remove_from_bag(uid) else {
                     return "fail no_item\n".to_string();
                 };
@@ -6361,7 +6707,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     world,
                     &name,
                     role,
-                    |stats| stats.consume_bag_genre(ITEM_GENRE_TOWNPORTAL),
+                    |stats| {
+                        let has_unlimited = stats
+                            .bag
+                            .iter()
+                            .any(|i| i.genre == ITEM_GENRE_TOWNPORTAL && i.price == 0);
+                        if has_unlimited {
+                            true
+                        } else {
+                            stats.consume_bag_genre(ITEM_GENRE_TOWNPORTAL)
+                        }
+                    },
                     "msg Không có Thổ Địa Phù trong hành trang! Hãy mua thêm ở Tiệm Tạp Hóa.\nfail no_portal\n",
                     |rw| format!("ok use_portal {rw}\n"),
                 ) {
@@ -6447,15 +6803,63 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             "dlg_close\nok dlg_give_cancel\n".to_string()
         }
+        "chat_filter" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw_ch = parts.next().unwrap_or("");
+            let channel = match raw_ch {
+                "all" | "world" => "world",
+                c @ ("near" | "team" | "faction" | "whisper" | "tong" | "system") => c,
+                _ => return "fail bad_channel\n".to_string(),
+            };
+            if channel == "system" {
+                return "msg Không thể tắt kênh Hệ thống!\nfail channel_never_close\n".to_string();
+            }
+            let enabled = match parts.next() {
+                Some("1" | "on" | "true") => true,
+                Some("0" | "off" | "false") => false,
+                _ => return "fail chat_filter <channel> <0|1>\n".to_string(),
+            };
+            let bit = match channel {
+                "near" => 1u32 << 0,
+                "world" => 1u32 << 1,
+                "team" => 1u32 << 2,
+                "faction" => 1u32 << 3,
+                "whisper" => 1u32 << 4,
+                "tong" => 1u32 << 5,
+                _ => 0,
+            };
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                return "fail enter first\n".to_string();
+            };
+            if enabled {
+                role.muted_channels &= !bit;
+            } else {
+                role.muted_channels |= bit;
+            }
+            format!("ok chat_filter {channel} {}\n", if enabled { 1 } else { 0 })
+        }
         "say" => {
             const MAX_CHAT_LEN_BYTES: usize = 255;
             const CHAT_COOLDOWN_TICKS: u64 = 20;
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            let channel = match parts.next().unwrap_or("all") {
+            let channel = match parts.next().unwrap_or("world") {
+                "all" | "world" => "world",
                 c @ ("near" | "whisper" | "team" | "tong" | "faction") => c,
-                _ => "all",
+                _ => "world",
+            };
+            let channel_bit = match channel {
+                "near" => 1u32 << 0,
+                "world" => 1u32 << 1,
+                "team" => 1u32 << 2,
+                "faction" => 1u32 << 3,
+                "whisper" => 1u32 << 4,
+                "tong" => 1u32 << 5,
+                _ => 0,
             };
             let text: String = parts.collect::<Vec<_>>().join(" ");
             if text.trim().is_empty() {
@@ -6491,13 +6895,24 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
                 _ => Vec::new(),
             };
+            // World channel uses its own cooldown stored on `World` (`SendMsgInterval=60000` in SHXT 2006)
+            // so relogging cannot bypass it.
+            if channel == "world" {
+                if let Err(remain_secs) = crate::listen::check_world_chat_cooldown(world, &name, now) {
+                    return format!(
+                        "msg Bạn cần chờ {remain_secs} giây nữa mới có thể gửi kênh thế giới!\nfail world_chat_cooldown {remain_secs}\n"
+                    );
+                }
+            }
             // `KPlayerChat::ServerSendChat` (`0x081df800`): near/team/faction share a 20-tick counter.
             if matches!(channel, "near" | "team" | "faction")
                 && last_chat_tick.is_some_and(|t| now.saturating_sub(t) < CHAT_COOLDOWN_TICKS)
             {
                 return "msg Bạn gửi tin nhắn quá nhanh, hãy chờ một chút!\nfail chat_cooldown\n".to_string();
             }
-            if matches!(channel, "near" | "team" | "faction") {
+            if channel == "world" {
+                crate::listen::record_world_chat_tick(world, &name, now);
+            } else if matches!(channel, "near" | "team" | "faction") {
                 if let Some(me) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) {
                     me.last_chat_tick = Some(now);
                 }
@@ -6505,6 +6920,9 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let line = format!("chat {channel} {role_name} {clean}");
             for (acct_name, acct) in accounts.iter_mut() {
                 let Some(other) = acct.role.as_mut().filter(|_| acct_name != &name) else { continue };
+                if (other.muted_channels & channel_bit) != 0 {
+                    continue;
+                }
                 let reads = match channel {
                     "near" => other.world == my_world && in_sync_region(my_x, my_y, other.x, other.y),
                     "team" => team.contains(acct_name),
@@ -6513,6 +6931,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 };
                 if reads {
                     other.pending_events.push(line.clone());
+                }
+            }
+            if channel == "near" {
+                #[cfg(feature = "simbot")]
+                {
+                    drop(accounts);
+                    let _ = crate::simbot::bot_card::respond_to_player_chat(world, &name, &clean);
                 }
             }
             format!("{line}\nok say\n")
@@ -6552,7 +6977,17 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         world,
                         &name,
                         role,
-                        |stats| stats.consume_bag_genre(ITEM_GENRE_TOWNPORTAL),
+                        |stats| {
+                        let has_unlimited = stats
+                            .bag
+                            .iter()
+                            .any(|i| i.genre == ITEM_GENRE_TOWNPORTAL && i.price == 0);
+                        if has_unlimited {
+                            true
+                        } else {
+                            stats.consume_bag_genre(ITEM_GENRE_TOWNPORTAL)
+                        }
+                    },
                         &no_msg,
                         |_| format!("ok usepotion {slot}\n"),
                     ) {
@@ -6666,6 +7101,14 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         "fail admin_card_denied\n".into()
                     };
                 }
+                #[cfg(feature = "simbot")]
+                if crate::simbot::bot_card::is_bot_card(&role.stats.bag[idx]) {
+                    return if active && crate::simbot::is_gm_account(world, &name) {
+                        crate::simbot::bot_card::open_dialog_reply(role)
+                    } else {
+                        "fail bot_card_denied\n".into()
+                    };
+                }
                 let item_genre = role.stats.bag[idx].genre;
                 if item_genre == ITEM_GENRE_TOWNPORTAL {
                     match try_use_town_portal(
@@ -6674,10 +7117,13 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         role,
                         |stats| {
                             if let Some(pos) = stats.bag.iter().position(|i| i.uid == uid) {
-                                if stats.bag[pos].count <= 1 {
-                                    stats.bag.remove(pos);
-                                } else {
-                                    stats.bag[pos].count -= 1;
+                                // Unlimited bound talisman (price == 0, like Ky Tran Cac) is never consumed.
+                                if stats.bag[pos].price != 0 {
+                                    if stats.bag[pos].count <= 1 {
+                                        stats.bag.remove(pos);
+                                    } else {
+                                        stats.bag[pos].count -= 1;
+                                    }
                                 }
                                 true
                             } else {
@@ -6901,6 +7347,10 @@ pub(super) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(idx) = role.stats.bag.iter().position(|i| i.uid == uid) else {
                     return "msg Vật phẩm không còn trong hành trang.\nok sell fail\n".to_string();
                 };
+                #[cfg(feature = "simbot")]
+                if crate::simbot::bot_card::is_bot_bound_instance(&role.stats.bag[idx]) {
+                    return "msg Vật phẩm cố định không thể bán!\nok sell fail\n".to_string();
+                }
                 if !role.stats.bag[idx].is_sellable() {
                     return "msg Vật phẩm nhiệm vụ không thể bán!\nok sell fail\n".to_string();
                 }

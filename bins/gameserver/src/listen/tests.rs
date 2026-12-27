@@ -20,6 +20,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -56,6 +57,8 @@ fn admin_card_redeems_rewards_through_game_commands() {
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
     world.tickets.lock().unwrap().insert("cardtest-ticket".into(), PendingTicket {
         account: "cardtest".into(),
@@ -269,6 +272,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -304,6 +308,8 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
         pending_dismiss_mates: Default::default(),
     };
     let (tx, rx) = std::sync::mpsc::channel();
@@ -602,11 +608,13 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+            muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
         last_pushed_sflags: 0,
         team_id: 0,
+        is_simbot: false,
     };
     let base_hp = role.stats.life_max;
     role.stats.add_to_bag(ItemInstance {
@@ -697,11 +705,13 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+            muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
         last_pushed_sflags: 0,
         team_id: 0,
+        is_simbot: false,
     };
     role.stats.level = 36;
     (role.stats.pk_value, role.stats.exp) = (7, -50);
@@ -1150,6 +1160,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         pending_dismiss_mates: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -1180,6 +1191,8 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         trap_scripts: HashMap::new(),
         safe_zones: HashMap::new(),
         toggle_gate_tids: HashSet::new(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     }
 }
 
@@ -4375,6 +4388,90 @@ fn chat_near_cooldown_and_max_len_378() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_world_cooldown_and_alias_673() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "same_map", "少林派");
+    add_role(&world, "other_map", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let sw = accounts["sender"].role.as_ref().unwrap().world;
+        accounts.get_mut("other_map").unwrap().role.as_mut().unwrap().world = sw + 1;
+    }
+    let mut acct = Some("sender".to_string());
+
+    // 1) `say all` aliases to unified channel `world` and reaches every map once.
+    world.frames.store(1000, Ordering::Relaxed);
+    let reply = command("say all hello_world", &mut acct, 1, &world);
+    assert!(reply.contains("chat world Tester hello_world"), "reply={reply}");
+    assert!(reply.contains("ok say"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        for who in ["same_map", "other_map"] {
+            let evs = &accounts[who].role.as_ref().unwrap().pending_events;
+            assert_eq!(evs.iter().filter(|l| l.contains("hello_world")).count(), 1, "{who}: {evs:?}");
+        }
+    }
+
+    // 2) World cooldown rejects with remaining seconds, without blocking `near`.
+    world.frames.store(1000 + 18 * 10, Ordering::Relaxed); // 10s elapsed -> 50s remaining
+    let blocked = command("say world spam", &mut acct, 1, &world);
+    assert!(blocked.contains("fail world_chat_cooldown 50"), "blocked={blocked}");
+    assert!(blocked.contains("50 giây"), "blocked={blocked}");
+    assert!(command("say near still_allowed", &mut acct, 1, &world).contains("ok say"));
+
+    // 2b) Relogging (replacing Role) does NOT reset the world cooldown.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let old = accounts.get_mut("sender").unwrap().role.as_mut().unwrap();
+        old.last_chat_tick = None;
+    }
+    let blocked_relog = command("say world spam_after_relog", &mut acct, 1, &world);
+    assert!(blocked_relog.contains("fail world_chat_cooldown 50"), "blocked_relog={blocked_relog}");
+
+    // 2c) Bot world chat shares the exact same cooldown helper.
+    assert!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000).is_ok());
+    crate::listen::record_world_chat_tick(&world, "simbot:1", 1000);
+    assert_eq!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000 + 18 * 20), Err(40));
+    assert!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000 + 18 * 60).is_ok());
+
+    // 3) After 60s (1080 ticks), world chat succeeds again.
+    world.frames.store(1000 + 18 * 60, Ordering::Relaxed);
+    assert!(command("say world ok_after_60s", &mut acct, 1, &world).contains("ok say"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_filter_mute_unmute_and_system_never_close_382() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "listener", "少林派");
+    let mut sender = Some("sender".to_string());
+    let mut listener = Some("listener".to_string());
+
+    // System channel cannot be turned off (`NeverClose=1`).
+    let sys_err = command("chat_filter system 0", &mut listener, 1, &world);
+    assert!(sys_err.contains("fail channel_never_close"), "sys_err={sys_err}");
+
+    // Mute `world` channel -> listener does not receive world messages.
+    assert!(command("chat_filter world 0", &mut listener, 1, &world).contains("ok chat_filter world 0"));
+    world.frames.store(1000, Ordering::Relaxed);
+    assert!(command("say world muted_msg", &mut sender, 1, &world).contains("ok say"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["listener"].role.as_ref().unwrap().pending_events.is_empty());
+    }
+
+    // Re-enable `world` channel -> listener receives world messages again.
+    assert!(command("chat_filter world 1", &mut listener, 1, &world).contains("ok chat_filter world 1"));
+    world.frames.store(1000 + 18 * 60, Ordering::Relaxed);
+    assert!(command("say world unmuted_msg", &mut sender, 1, &world).contains("ok say"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["listener"].role.as_ref().unwrap().pending_events.iter().any(|l| l.contains("unmuted_msg")));
+    }
+}
+
+#[test]
 fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
     use crate::player::{PlayerSkill, SkillDef};
     if std::env::var_os("JX_LUA_LIB").is_none() {
@@ -4653,6 +4750,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -4689,6 +4787,8 @@ end
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
 
     let (tx_caller, rx_caller) = std::sync::mpsc::channel();
@@ -4783,6 +4883,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -4819,6 +4920,8 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
     let role_name = "TempTaskTester";
     let acct = "temptask";
@@ -4925,6 +5028,392 @@ fn test_skill_40_run_attack_mana_once_range_speed_and_jump_rejected() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_skill_40_ground_cast_dashes_without_target() {
+    let Some(world) = world_for_missiles() else { return };
+    let make_weapon = || crate::item::ItemInstance {
+        uid: 9040,
+        name: "Spear".into(),
+        genre: 0,
+        detail: 0,
+        particular: 3,
+        series: 0,
+        level: 1,
+        req_level: 1,
+        req_sex: None,
+        req_str: 0,
+        req_dex: 0,
+        req_vit: 0,
+        req_eng: 0,
+        req_series: None,
+        req_faction: None,
+        quality: 0,
+        price: 100,
+        count: 1,
+        min_dmg: 20,
+        max_dmg: 30,
+        defense: 0,
+        attack_rating_pct: 0,
+        durability: 100,
+        max_durability: 100,
+        width: 1,
+        height: 4,
+        grid_tab: 0,
+        gold_id: 0,
+        ma_levels: [0; 6],
+        gold_set_id: 0,
+        gold_set_total: 0,
+        magic_level_sum: 0,
+        base_price: 0,
+        grid_x: 0,
+        grid_y: 0,
+        obj_idx: 0,
+        icon: String::new(),
+        magic: Vec::new(),
+        magic_times: Vec::new(),
+    };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.stats.faction = "天王帮".into();
+        role.stats.level = 50;
+        role.stats.fight_state = 1;
+        role.stats.life_max = 5000;
+        role.stats.life = 5000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+        role.stats.equipped[2] = Some(make_weapon());
+        role.stats.skills.push(crate::player::PlayerSkill { id: 40, level: 1, exp: 0 });
+    }
+
+    // Check all 4 cardinal directions (East, West, South, North):
+    // both exact-landing (`180px <= 352px`) and child missile `224` heading must match the dash direction.
+    let cases: &[(&str, i32, i32, f64, f64)] = &[
+        ("east", 180, 0, 1.0, 0.0),
+        ("west", -180, 0, -1.0, 0.0),
+        ("south", 0, 180, 0.0, 1.0),
+        ("north", 0, -180, 0.0, -1.0),
+    ];
+    for (idx, &(label, dx, dy, ex, ey)) in cases.iter().enumerate() {
+        let tick = 100 + (idx as u64) * 100;
+        world.frames.store(tick, Ordering::Relaxed);
+        world.missiles.lock().unwrap().clear();
+        world.pending_melee.lock().unwrap().clear();
+        let prev_hp = {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.x = FLY_ORIGIN.0;
+            role.y = FLY_ORIGIN.1;
+            role.reset_action_timers();
+            role.stats.life
+        };
+        let resp = run_cmd(&world, &format!("cast 40 {} {}", FLY_ORIGIN.0 + dx, FLY_ORIGIN.1 + dy));
+        assert!(resp.contains("ok cast 40"), "{label}: resp={resp}");
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+            assert_eq!(role.stats.life, prev_hp - 10, "{label}: deducts HP cost once");
+            if dx != 0 {
+                assert_eq!((role.x - FLY_ORIGIN.0).signum(), dx.signum(), "{label}: dashed x={}", role.x);
+            }
+            if dy != 0 {
+                assert_eq!((role.y - FLY_ORIGIN.1).signum(), dy.signum(), "{label}: dashed y={}", role.y);
+            }
+        }
+        let fire_tick = {
+            let pending = world.pending_melee.lock().unwrap();
+            assert_eq!(pending.len(), 1, "{label}: one child strike");
+            assert_eq!(pending[0].child_skill_id, 224);
+            pending[0].fire_tick
+        };
+        combat_tick::tick_pending_melee(&world, fire_tick);
+        let missiles = world.missiles.lock().unwrap();
+        assert_eq!(missiles.len(), 1, "{label}: child 224 spawned");
+        let m = &missiles[0];
+        assert_eq!(m.skill_id, 224);
+        let speed = (m.vx * m.vx + m.vy * m.vy).sqrt();
+        assert!(speed > 10.0, "{label}: speed={speed}");
+        assert!(
+            (m.vx / speed - ex).abs() < 0.05 && (m.vy / speed - ey).abs() < 0.05,
+            "{label}: missile velocity ({:.2}, {:.2}) did not match expected dir ({ex}, {ey})",
+            m.vx,
+            m.vy
+        );
+    }
+
+    // Equipment abrasion (`KNpc::DoSkill` `0x0809c320`): repeated ground-cast 40 wears down weapon durability.
+    let start_dur = world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.equipped[2]
+        .as_ref()
+        .unwrap()
+        .durability;
+    for i in 0..80u64 {
+        world.frames.store(1000 + i * 50, Ordering::Relaxed);
+        world.pending_melee.lock().unwrap().clear();
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.x = FLY_ORIGIN.0;
+            role.y = FLY_ORIGIN.1;
+            role.reset_action_timers();
+        }
+        let resp = run_cmd(&world, &format!("cast 40 {} {}", FLY_ORIGIN.0 + 180, FLY_ORIGIN.1));
+        assert!(resp.contains("ok cast 40"));
+    }
+    let end_dur = world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.equipped[2]
+        .as_ref()
+        .unwrap()
+        .durability;
+    assert!(end_dur < start_dur, "ground cast 40 must abrade weapon durability: {end_dur} vs {start_dur}");
+}
+
+#[test]
+fn compute_run_attack_ground_aim_handles_short_stop_obstacle_and_self_click_686() {
+    // 1. Clicking on current position keeps facing direction (`cdir = 2` -> West, `cdir = 6` -> East).
+    assert_eq!(
+        commands::compute_run_attack_ground_aim(100, 200, 100, 200, 100, 200, 2, 14),
+        (36, 200)
+    );
+    assert_eq!(
+        commands::compute_run_attack_ground_aim(100, 200, 100, 200, 100, 200, 6, 14),
+        (164, 200)
+    );
+    // 2. Stopping early due to obstacle / out-of-range keeps `(tx, ty)` directly.
+    assert_eq!(
+        commands::compute_run_attack_ground_aim(100, 200, 220, 200, 600, 200, 2, 14),
+        (600, 200)
+    );
+    // 3. Stopping 7px short of clicked point (`168 / 175`) projects far ahead along dash vector.
+    let (ax, ay) = commands::compute_run_attack_ground_aim(100, 200, 268, 200, 275, 200, 2, 14);
+    assert_eq!((ax, ay), (268 + 1024, 200));
+    // 4. Stopping 1px short on diagonal `(77, -151)` preserves the exact original heading.
+    let (dx_aim, dy_aim) =
+        commands::compute_run_attack_ground_aim(0, 0, 76, -150, 77, -151, 1, 14);
+    let orig_angle = (-151.0_f64).atan2(77.0);
+    let proj_angle = ((dy_aim - (-150)) as f64).atan2((dx_aim - 76) as f64);
+    let deg_err = (proj_angle - orig_angle).abs().to_degrees();
+    assert!(deg_err < 0.2, "deg_err={deg_err}");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_skill_40_ground_cast_keeps_heading_after_short_dash_and_walk_686() {
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.stats.faction = "天王帮".into();
+        role.stats.level = 50;
+        role.stats.fight_state = 1;
+        role.stats.life_max = 5000;
+        role.stats.life = 5000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 40, level: 1, exp: 0 });
+    }
+
+    // Issue #686: click 175 px east/west -> dash lands at 168 px -> player walks 40 px further
+    // in the same direction before child skill 224 fires; 224 must still fly in the dash direction.
+    for (idx, &(label, sign)) in [("east", 1i32), ("west", -1i32)].iter().enumerate() {
+        let tick = 200 + (idx as u64) * 100;
+        world.frames.store(tick, Ordering::Relaxed);
+        world.missiles.lock().unwrap().clear();
+        world.pending_melee.lock().unwrap().clear();
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.x = FLY_ORIGIN.0;
+            role.y = FLY_ORIGIN.1;
+            role.reset_action_timers();
+        }
+        let resp = run_cmd(&world, &format!("cast 40 {} {}", FLY_ORIGIN.0 + sign * 175, FLY_ORIGIN.1));
+        assert!(resp.contains("ok cast 40"), "{label}: resp={resp}");
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            assert_eq!(role.x, FLY_ORIGIN.0 + sign * 168, "{label}: expected 168px landing");
+            // Walk 40 px further in the same direction before `tick_pending_melee` fires.
+            role.x += sign * 40;
+        }
+        let fire_tick = {
+            let pending = world.pending_melee.lock().unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].child_skill_id, 224);
+            pending[0].fire_tick
+        };
+        combat_tick::tick_pending_melee(&world, fire_tick);
+        let missiles = world.missiles.lock().unwrap();
+        assert_eq!(missiles.len(), 1, "{label}: child 224 spawned");
+        let m = &missiles[0];
+        assert_eq!(m.skill_id, 224);
+        assert!(
+            m.vx * (sign as f64) > 20.0 && m.vy.abs() < 0.5,
+            "{label}: expected velocity ({}, 0), got ({:.2}, {:.2})",
+            sign * 22,
+            m.vx,
+            m.vy
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_skill_40_ground_cast_diagonal_headings_within_five_degrees_686() {
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.stats.faction = "天王帮".into();
+        role.stats.level = 50;
+        role.stats.fight_state = 1;
+        role.stats.life_max = 5000;
+        role.stats.life = 5000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 40, level: 1, exp: 0 });
+    }
+
+    let diagonals = [(77, -151), (-130, 90), (110, 145), (-85, -135)];
+    for (idx, &(dx, dy)) in diagonals.iter().enumerate() {
+        let tick = 500 + (idx as u64) * 100;
+        world.frames.store(tick, Ordering::Relaxed);
+        world.missiles.lock().unwrap().clear();
+        world.pending_melee.lock().unwrap().clear();
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.x = FLY_ORIGIN.0;
+            role.y = FLY_ORIGIN.1;
+            role.reset_action_timers();
+        }
+        let resp = run_cmd(&world, &format!("cast 40 {} {}", FLY_ORIGIN.0 + dx, FLY_ORIGIN.1 + dy));
+        assert!(resp.contains("ok cast 40"), "({dx}, {dy}): resp={resp}");
+        let fire_tick = {
+            let pending = world.pending_melee.lock().unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].child_skill_id, 224);
+            pending[0].fire_tick
+        };
+        combat_tick::tick_pending_melee(&world, fire_tick);
+        let missiles = world.missiles.lock().unwrap();
+        assert_eq!(missiles.len(), 1, "({dx}, {dy}): child 224 spawned");
+        let m = &missiles[0];
+        assert_eq!(m.skill_id, 224);
+        let expected_angle = (dy as f64).atan2(dx as f64);
+        let actual_angle = m.vy.atan2(m.vx);
+        let mut diff = (actual_angle - expected_angle).abs();
+        if diff > std::f64::consts::PI {
+            diff = 2.0 * std::f64::consts::PI - diff;
+        }
+        let deg = diff.to_degrees();
+        assert!(
+            deg <= 5.0,
+            "({dx}, {dy}): missile velocity ({:.2}, {:.2}) deviated by {:.2} deg (> 5 deg)",
+            m.vx,
+            m.vy,
+            deg
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_pvp_skill_323_many_attack_schedules_five_child_strikes() {
+    let Some(world) = world_for_missiles() else { return };
+    let mut foe_acct: Option<String> = None;
+    let _ = command("login foe pw", &mut foe_acct, 99, &world);
+    let _ = command("enter Foe", &mut foe_acct, 99, &world);
+    world.frames.store(100, Ordering::Relaxed);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let foe_role = accounts.get_mut("foe").unwrap().role.as_mut().unwrap();
+        foe_role.world = 53;
+        foe_role.x = FLY_ORIGIN.0 + 48;
+        foe_role.y = FLY_ORIGIN.1;
+        foe_role.stats.level = 90;
+        foe_role.stats.fight_state = 1;
+        foe_role.stats.camp = 1;
+        foe_role.stats.cur_camp = 1;
+        foe_role.stats.pk_mode = 1;
+        foe_role.stats.life_max = 5000;
+        foe_role.stats.life = 5000;
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = FLY_ORIGIN.0;
+        role.y = FLY_ORIGIN.1;
+        role.stats.faction = "天王帮".into();
+        role.stats.level = 90;
+        role.stats.fight_state = 1;
+        role.stats.camp = 2;
+        role.stats.cur_camp = 2;
+        role.stats.pk_mode = 1;
+        role.stats.life_max = 5000;
+        role.stats.life = 5000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+        // Equip a spear (detail=0, particular=3) so `EqtLimit=3` for skill 323 passes.
+        role.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 9323,
+            name: "Spear".into(),
+            genre: 0,
+            detail: 0,
+            particular: 3,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
+            req_faction: None,
+            quality: 0,
+            price: 100,
+            count: 1,
+            min_dmg: 20,
+            max_dmg: 30,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: 30,
+            max_durability: 30,
+            width: 1,
+            height: 4,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
+            grid_x: 0,
+            grid_y: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: Vec::new(),
+            magic_times: Vec::new(),
+        });
+        role.stats.skills.push(crate::player::PlayerSkill { id: 323, level: 1, exp: 0 });
+    }
+    let foe_hash = crate::team::fnv1a("foe");
+    let resp = run_cmd(&world, &format!("attack {foe_hash} 323"));
+    assert!(resp.contains(&format!("ok attack {foe_hash}")), "resp={resp}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.action_ready_frame, 115, "323 DoManyAttack takes 5*3=15 frames");
+        assert_eq!(role.stats.life, 4990, "323 lv1 deducts HP cost (10) once across 5 strikes");
+    }
+    let pending = world.pending_melee.lock().unwrap();
+    assert_eq!(pending.len(), 5, "323 PvP must schedule 5 independent child 327 strikes");
+    let ticks: Vec<u64> = pending.iter().map(|s| s.fire_tick).collect();
+    assert_eq!(ticks, vec![103, 106, 109, 112, 115]);
+    assert!(pending.iter().all(|s| s.child_skill_id == 327 && s.target_player.as_deref() == Some("foe")));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn rev_pos_and_temp_rev_pos_behave_like_original_305() {
     let dir = std::env::temp_dir().join(format!("jx-revpos-305-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("script")).unwrap();
@@ -4977,6 +5466,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5013,6 +5503,8 @@ end
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
 
     let acct = "rev305";
@@ -5235,6 +5727,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5271,6 +5764,8 @@ end
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
 
     let acct = "fac277";
@@ -5640,6 +6135,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5676,6 +6172,8 @@ end
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
 
     let (tx1, rx1) = std::sync::mpsc::channel();
@@ -5879,6 +6377,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5927,6 +6426,8 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
 
     let (tx1, _rx1) = std::sync::mpsc::channel();
@@ -6049,6 +6550,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -6096,6 +6598,8 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         trap_scripts: Default::default(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
     let (tx1, _rx1) = std::sync::mpsc::channel();
     let (tx2, _rx2) = std::sync::mpsc::channel();
