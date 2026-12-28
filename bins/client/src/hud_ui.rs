@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bitmap_font::{Align, BitmapText};
+use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::dialog_ui::DialogState;
 use crate::files::{full_frame_image, Files};
 use crate::ui::{Rect4, Section};
@@ -2155,7 +2155,7 @@ pub fn spawn_in_game_ui(
                                 BuffSlotIcon(idx),
                             ));
                             slot.spawn((
-                                BitmapText::label("", 10.0, Color::srgb_u8(255, 224, 102)),
+                                BitmapText::label("", UiFont::XS_F32, Color::srgb_u8(255, 224, 102)),
                                 BuffSlotTimer(idx),
                             ));
                         });
@@ -2197,10 +2197,10 @@ pub fn spawn_in_game_ui(
             ))
             .with_children(|tp| {
                 tp.spawn((
-                    BitmapText::label("", 13.0, TEXT_MAIN),
+                    BitmapText::label("", UiFont::SM_F32, TEXT_MAIN),
                     HudTextTag(HudTextKind::TargetTitle),
                 ));
-                spawn_bar_row(tp, BarKind::TargetLife, HudTextKind::TargetHp, BAR_HP, 15.0, 11.0, "");
+                spawn_bar_row(tp, BarKind::TargetLife, HudTextKind::TargetHp, BAR_HP, 15.0, UiFont::XS_F32, "");
             });
         });
 

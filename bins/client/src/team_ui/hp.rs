@@ -1,6 +1,6 @@
 //! Member HP rows at the left side of the screen.
 
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{BitmapText, UiFont};
 use super::*;
 
 /// Most rows: 7 members besides the local player.
@@ -84,7 +84,7 @@ pub fn spawn_team_hp(commands: &mut Commands) {
                 ))
                 .with_children(|row| {
                     row.spawn((
-                        BitmapText::label("", 13.0, TEXT_MAIN),
+                        BitmapText::label("", UiFont::SM_F32, TEXT_MAIN),
                         TeamHpName(i),
                     ));
                     row.spawn((

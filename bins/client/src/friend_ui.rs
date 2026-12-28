@@ -17,7 +17,7 @@ use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bitmap_font::{Align, BitmapText};
+use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::chat_ui::ChatState;
 use crate::files::{full_frame_image, Files};
 use crate::hud_ui::UiBlocker;
@@ -948,7 +948,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                         },
                         BitmapText {
                             text: String::new(),
-                            size: 13,
+                            size: UiFont::SM,
                             color: COLOR_ONLINE,
                             align: Align::Center,
                             ..default()
@@ -1006,7 +1006,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     BackgroundColor(Color::NONE),
                     BitmapText {
                         text: unit.label().into(),
-                        size: 12,
+                        size: UiFont::XS,
                         color: COLOR_UNIT_TEXT,
                         border: Color::srgb_u8(23, 68, 0),
                         align: Align::Center,
@@ -1044,7 +1044,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             box_.spawn((
                 BitmapText {
                     text: String::new(),
-                    size: 13,
+                    size: UiFont::SM,
                     color: COLOR_UNIT_SEL,
                     ..default()
                 },
@@ -1072,7 +1072,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                         BorderColor::all(BORDER_GOLD),
                         BitmapText {
                             text: label.into(),
-                            size: 13,
+                            size: UiFont::SM,
                             color: COLOR_UNIT_TEXT,
                             ..default()
                         },
@@ -1082,7 +1082,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             });
         });
 
-    // 3. Right-click Context Menu (max 11 rows: 3 for Member/Group, up to 11 for MoveGroup).
+    // 3. Right-click Context Menu (SHXT `弹出说明文字.ini` `[Menu]` emerald-green style).
     commands
         .spawn((
             Node {
@@ -1091,14 +1091,14 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 left: Val::Px(0.0),
                 top: Val::Px(0.0),
                 min_width: Val::Px(148.0),
-                padding: UiRect::all(Val::Px(4.0)),
+                padding: UiRect::all(Val::Px(3.0)),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(2.0),
+                row_gap: Val::Px(1.0),
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(PANEL_BG),
-            BorderColor::all(BORDER_GOLD),
+            BackgroundColor(Color::srgba(0.0, 30.0 / 255.0, 19.0 / 255.0, 0.90)),
+            BorderColor::all(Color::BLACK),
             GlobalZIndex(UiLayer::POPUP),
             UiBlocker,
             UiSurface::new(UiSurfaceKind::FriendPopup, UiLayer::POPUP),
@@ -1109,14 +1109,14 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 menu.spawn((
                     Node {
                         display: Display::None,
-                        padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
                         ..default()
                     },
                     BackgroundColor(Color::NONE),
                     BitmapText {
                         text: String::new(),
-                        size: 13,
-                        color: COLOR_UNIT_TEXT,
+                        size: UiFont::SM,
+                        color: COLOR_WHISPER_NAME,
                         ..default()
                     },
                     FriendContextMenuRow(i),
@@ -1151,7 +1151,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             p.spawn((
                 BitmapText {
                     text: String::new(),
-                    size: 13,
+                    size: UiFont::SM,
                     color: COLOR_UNIT_SEL,
                     ..default()
                 },
@@ -1160,7 +1160,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             p.spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    height: Val::Px(22.0),
+                    height: Val::Px(24.0),
                     padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
                     border: UiRect::all(Val::Px(1.0)),
                     align_items: AlignItems::Center,
@@ -1171,7 +1171,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 BorderColor::all(BORDER_GOLD),
                 BitmapText {
                     text: String::new(),
-                    size: 13,
+                    size: UiFont::SM,
                     color: COLOR_SELECTED,
                     ..default()
                 },
@@ -1194,7 +1194,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                         BorderColor::all(BORDER_GOLD),
                         BitmapText {
                             text: label.into(),
-                            size: 13,
+                            size: UiFont::SM,
                             color: COLOR_UNIT_TEXT,
                             ..default()
                         },
@@ -1238,7 +1238,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 hdr.spawn((
                     BitmapText {
                         text: String::new(),
-                        size: 13,
+                        size: UiFont::SM,
                         color: COLOR_WHISPER_NAME,
                         ..default()
                     },
@@ -1254,7 +1254,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     BorderColor::all(BORDER_GOLD),
                     BitmapText {
                         text: "X".into(),
-                        size: 12,
+                        size: UiFont::XS,
                         color: COLOR_UNIT_SEL,
                         ..default()
                     },
@@ -1265,7 +1265,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             w.spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    height: Val::Px(132.0),
+                    height: Val::Px(148.0),
                     padding: UiRect::all(Val::Px(5.0)),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(2.0),
@@ -1281,7 +1281,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     log.spawn((
                         BitmapText {
                             text: String::new(),
-                            size: 12,
+                            size: UiFont::SM,
                             color: COLOR_WHISPER_PEER,
                             ..default()
                         },
@@ -1311,7 +1311,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     BorderColor::all(BORDER_GOLD),
                     BitmapText {
                         text: String::new(),
-                        size: 12,
+                        size: UiFont::SM,
                         color: COLOR_SELECTED,
                         ..default()
                     },
@@ -1327,7 +1327,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     BorderColor::all(BORDER_GOLD),
                     BitmapText {
                         text: "Phát đi".into(),
-                        size: 12,
+                        size: UiFont::SM,
                         color: COLOR_UNIT_TEXT,
                         ..default()
                     },
@@ -1911,7 +1911,7 @@ pub(crate) fn sync_friend_ui(
                     ..
                 }) => {
                     txt.text = format!("{name} ({online_count}/{total_count})");
-                    txt.size = 12;
+                    txt.size = UiFont::XS;
                     txt.color = if hot { COLOR_GROUP_OVER } else { COLOR_GROUP_TEXT };
                 }
                 Some(ListRow::Member {
@@ -1926,7 +1926,7 @@ pub(crate) fn sync_friend_ui(
                     } else {
                         name.clone()
                     };
-                    txt.size = 13;
+                    txt.size = UiFont::SM;
                     txt.color = member_color(*online, sel, hot);
                 }
                 None => {

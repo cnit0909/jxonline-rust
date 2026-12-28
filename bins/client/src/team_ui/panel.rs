@@ -1,6 +1,6 @@
 //! Party panel on `P` (`UiTeamManage.ini`) with the VLOFFLINE art.
 
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{BitmapText, UiFont};
 use super::*;
 
 impl TeamState {
@@ -267,7 +267,7 @@ pub fn spawn_team_panel(
                                 overflow: Overflow::clip(),
                                 ..default()
                             },
-                            BitmapText::label("", 12.0, LIST_COLOR),
+                            BitmapText::label("", UiFont::SM_F32, LIST_COLOR),
                             BackgroundColor(Color::NONE),
                             TeamPanelRow(i),
                         ));
@@ -293,7 +293,7 @@ pub fn spawn_team_panel(
                                 overflow: Overflow::clip(),
                                 ..default()
                             },
-                            BitmapText::label("", 12.0, LIST_COLOR),
+                            BitmapText::label("", UiFont::SM_F32, LIST_COLOR),
                             BackgroundColor(Color::NONE),
                             TeamPanelNearRow(i),
                         ));
@@ -312,7 +312,7 @@ pub fn spawn_team_panel(
                     align_items: AlignItems::Center,
                     ..default()
                 },
-                BitmapText::label("", 12.0, LIST_COLOR),
+                BitmapText::label("", UiFont::SM_F32, LIST_COLOR),
                 TeamPanelCap,
             ));
             for (btn, frames) in buttons {

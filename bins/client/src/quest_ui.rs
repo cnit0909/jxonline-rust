@@ -5,7 +5,7 @@ use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{BitmapText, UiFont};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
@@ -357,7 +357,7 @@ fn spawn_coord_buttons(
                 .with_children(|button| {
                     button.spawn(BitmapText::label(
                         format!("({}, {})", target.coord.0, target.coord.1),
-                        11.5,
+                        UiFont::XS_F32,
                         if same { TEXT_CYAN } else { TEXT_MUTED },
                     ));
                 })
@@ -793,7 +793,7 @@ pub fn sync_quest_ui(
 
             if active_entries.is_empty() {
                 body.spawn((
-                    BitmapText::label("Hiện không có nhiệm vụ nào chưa hoàn thành.", 12.0, list_green)
+                    BitmapText::label("Hiện không có nhiệm vụ nào chưa hoàn thành.", UiFont::SM_F32, list_green)
                         .wrapped(wrap_w),
                 ));
             } else {
@@ -810,19 +810,19 @@ pub fn sync_quest_ui(
                     ))
                     .with_children(|card| {
                         card.spawn((
-                            BitmapText::label(format!("{badge} {}", q.title), 12.0, badge_color)
+                            BitmapText::label(format!("{badge} {}", q.title), UiFont::SM_F32, badge_color)
                                 .wrapped(wrap_w),
                         ));
                         if !q.location.is_empty() {
                             card.spawn((
-                                BitmapText::label(format!("Vị trí: {}", q.location), 11.5, TEXT_GOLD)
+                                BitmapText::label(format!("Vị trí: {}", q.location), UiFont::SM_F32, TEXT_GOLD)
                                     .wrapped(wrap_w),
                             ));
                         }
                         spawn_coord_buttons(card, &q.location, &q.waypoints, &ctx);
                         if !q.desc.is_empty() {
                             card.spawn((
-                                BitmapText::label(q.desc.clone(), 11.5, list_green)
+                                BitmapText::label(q.desc.clone(), UiFont::SM_F32, list_green)
                                     .wrapped(wrap_w),
                             ));
                             spawn_coord_buttons(card, &q.desc, &[], &ctx);
@@ -834,13 +834,13 @@ pub fn sync_quest_ui(
         QuestTab::Personal => {
             if state.notes.is_empty() {
                 body.spawn((
-                    BitmapText::label("Chưa có ghi chú cá nhân nào.", 12.0, list_green)
+                    BitmapText::label("Chưa có ghi chú cá nhân nào.", UiFont::SM_F32, list_green)
                         .wrapped(wrap_w),
                 ));
             } else {
                 for note in &state.notes {
                     body.spawn((
-                        BitmapText::label(note.clone(), 12.0, list_green)
+                        BitmapText::label(note.clone(), UiFont::SM_F32, list_green)
                             .wrapped(wrap_w),
                     ));
                     spawn_coord_buttons(body, note, &[], &ctx);
@@ -855,13 +855,13 @@ pub fn sync_quest_ui(
                 .collect();
             if done_entries.is_empty() {
                 body.spawn((
-                    BitmapText::label("Chưa có nhiệm vụ nào hoàn thành.", 12.0, list_green)
+                    BitmapText::label("Chưa có nhiệm vụ nào hoàn thành.", UiFont::SM_F32, list_green)
                         .wrapped(wrap_w),
                 ));
             } else {
                 for q in done_entries {
                     body.spawn((
-                        BitmapText::label(format!("[Hoàn thành] {}", q.title), 12.0, TEXT_CYAN)
+                        BitmapText::label(format!("[Hoàn thành] {}", q.title), UiFont::SM_F32, TEXT_CYAN)
                             .wrapped(wrap_w),
                     ));
                 }

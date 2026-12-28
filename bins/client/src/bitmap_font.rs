@@ -368,8 +368,36 @@ pub fn wrap_words(text: &str, columns: usize) -> Vec<String> {
     lines
 }
 
+/// Standardized UI typography scale (Bootstrap-style semantic tokens) backed 1:1 by the
+/// 5 Vietnamese TCVN3 bitmap `.fnt` assets in `data/client/font/`:
+/// `12` (`gbk_fs12.fnt`), `14` (`gbk_fs14.fnt`), `16` (`gbk_fs16.fnt`),
+/// `17` (`vt_readable17.fnt`), and `18` (`vt_readable18.fnt`).
+pub struct UiFont;
+
+impl UiFont {
+    /// `12px` — Badges, micro labels, tight unscaled `.spr` slots (e.g. `F6` 13px unit tabs, chat 800×600 rows, stack counts).
+    pub const XS: u32 = 12;
+    /// `14px` — Default readable UI body text (lists, tooltips, context menus, confirm bar, quest journal, prompts).
+    pub const SM: u32 = 14;
+    /// `16px` — Prominent dialog buttons, notices, modal headings, emphasis labels.
+    pub const MD: u32 = 16;
+    /// `17px` — Large panel headings and subtitles.
+    pub const LG: u32 = 17;
+    /// `18px` — Primary banners, death & login screen titles.
+    pub const XL: u32 = 18;
+
+    /// All 5 scale tokens in strictly ascending order, matching `FontSet` sizes 1:1.
+    pub const ALL: [u32; 5] = [Self::XS, Self::SM, Self::MD, Self::LG, Self::XL];
+
+    pub const XS_F32: f32 = Self::XS as f32;
+    pub const SM_F32: f32 = Self::SM as f32;
+    pub const MD_F32: f32 = Self::MD as f32;
+    pub const LG_F32: f32 = Self::LG as f32;
+    pub const XL_F32: f32 = Self::XL as f32;
+}
+
 /// Sizes in `[FontList]` whose width is the size. 13 is the font of 12.
-const SIZES: [u32; 5] = [12, 14, 16, 17, 18];
+const SIZES: [u32; 5] = UiFont::ALL;
 
 /// Fonts by the size the ini files ask for (`UiPubLicSetting.ini` `[FontList]`).
 #[derive(Resource, Default)]
@@ -499,7 +527,7 @@ impl Default for BitmapText {
     fn default() -> Self {
         Self {
             text: String::new(),
-            size: 12,
+            size: UiFont::XS,
             color: Color::WHITE,
             border: Color::BLACK,
             align: Align::Left,
@@ -942,5 +970,32 @@ mod tests {
         assert_eq!(bitmap_sampler(1.25), ImageSampler::nearest());
         assert_eq!(bitmap_sampler(1.5), ImageSampler::nearest());
         assert_eq!(bitmap_sampler(2.0), ImageSampler::nearest());
+    }
+
+    #[test]
+    fn uifont_scale_is_strictly_ascending_and_matches_sizes_739() {
+        assert_eq!(UiFont::ALL, SIZES);
+        for w in UiFont::ALL.windows(2) {
+            assert!(w[0] < w[1], "UiFont scale must be strictly ascending: {w:?}");
+        }
+        assert_eq!(UiFont::XS_F32, UiFont::XS as f32);
+        assert_eq!(UiFont::SM_F32, UiFont::SM as f32);
+        assert_eq!(UiFont::MD_F32, UiFont::MD as f32);
+        assert_eq!(UiFont::LG_F32, UiFont::LG as f32);
+        assert_eq!(UiFont::XL_F32, UiFont::XL as f32);
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn uifont_levels_all_load_exact_glyph_sizes_from_client_739() {
+        let fonts = FontSet::load(&client_files());
+        for size in UiFont::ALL {
+            let font = fonts.get(size).unwrap_or_else(|| panic!("missing .fnt for UiFont size {size}"));
+            assert_eq!(
+                (font.width as u32, font.height as u32),
+                (size, size),
+                "UiFont size {size} must resolve to an exact {size}x{size} bitmap font"
+            );
+        }
     }
 }

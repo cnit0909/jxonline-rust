@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{BitmapText, UiFont};
 use crate::audio::{Audio, UiSound};
 use crate::chat_ui::ChatState;
 use crate::dialog_ui::DialogState;
@@ -350,7 +350,7 @@ pub fn spawn_world_map_ui(
                 ))
                 .with_children(|st| {
                     st.spawn((
-                        BitmapText::label("Nhấp vào ô địa danh để dịch chuyển nhanh", 12.0, TEXT_MUTED),
+                        BitmapText::label("Nhấp vào ô địa danh để dịch chuyển nhanh", UiFont::SM_F32, TEXT_MUTED),
                         WorldMapStatusText,
                     ));
                 });
@@ -382,7 +382,7 @@ pub fn spawn_world_map_ui(
                     ))
                     .with_children(|btn| {
                         btn.spawn((
-                            BitmapText::label(b.node.name, 11.0, text_col),
+                            BitmapText::label(b.node.name, UiFont::XS_F32, text_col),
                             WorldMapBtnLabel {
                                 world_id: b.node.world_id,
                             },
@@ -432,7 +432,7 @@ pub fn spawn_world_map_ui(
                     close_ent.insert(ImageNode::new(c));
                 } else {
                     close_ent.with_children(|b| {
-                        b.spawn(BitmapText::label("Đóng [G / Esc]", 12.0, TEXT_GOLD));
+                        b.spawn(BitmapText::label("Đóng [G / Esc]", UiFont::SM_F32, TEXT_GOLD));
                     });
                 }
             });

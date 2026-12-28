@@ -14,7 +14,7 @@
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bitmap_font::{Align, BitmapText};
+use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::files::Files;
 use crate::friend_ui::wire_token;
 use crate::hud_ui::{InGameUiState, UiBlocker};
@@ -498,7 +498,7 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     b.spawn((
                         BitmapText {
                             text: String::new(),
-                            size: 11,
+                            size: UiFont::XS,
                             color: Color::WHITE,
                             align: Align::Center,
                             ..default()
@@ -508,7 +508,7 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 });
             });
 
-            // Hover preview bar (`[MsgText]`, `Color=0,255,0`, `Font=12`) right below the icon.
+            // Hover preview bar (`[MsgText]`, `Color=0,255,0`) right below the icon.
             root.spawn((
                 Node {
                     display: Display::None,
@@ -528,7 +528,7 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 bar.spawn((
                     BitmapText {
                         text: String::new(),
-                        size: 12,
+                        size: UiFont::SM,
                         color: COLOR_MSG_TEXT,
                         align: Align::Right,
                         ..default()
@@ -571,7 +571,7 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             bar.spawn((
                 BitmapText {
                     text: String::new(),
-                    size: 12,
+                    size: UiFont::SM,
                     color: COLOR_DIALOG_TEXT,
                     align: Align::Left,
                     ..default()
@@ -593,7 +593,7 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                     BackgroundColor(BTN_BG),
                     BitmapText {
                         text: btn.label().into(),
-                        size: 12,
+                        size: UiFont::SM,
                         color: COLOR_BTN_TEXT,
                         align: Align::Center,
                         ..default()

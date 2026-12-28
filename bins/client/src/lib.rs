@@ -407,6 +407,7 @@ struct NpcHpFill {
 struct FloatingText {
     ttl: f32,
     max_ttl: f32,
+    y: f32,
 }
 
 #[derive(Resource, Default)]
@@ -2143,6 +2144,13 @@ fn network(
     }
 }
 
+/// Snaps a world scene `(x, y)` coordinate to integer virtual-screen pixels `(x, -y / 2)`
+/// so nearest-neighbor sprites and `WorldText` labels always sample texel centers instead of
+/// landing on `*.5` texel boundaries when the camera or entity stops at a fractional offset.
+fn snap_world_xy(x: f32, y: f32) -> (f32, f32) {
+    (x.round(), (-y * 0.5).round())
+}
+
 /// Start streaming the spawn map.
 fn enter_game(
     mut commands: Commands,
@@ -2169,8 +2177,7 @@ fn enter_game(
     let Some((wid, x, y)) = f.spawn else { return };
     audio.play_ui(audio::UiSound::WndOpenClose);
     audio.play_map_music(wid);
-    let cam_x = x as f32;
-    let cam_y = -(y as f32) / 2.0;
+    let (cam_x, cam_y) = snap_world_xy(x as f32, y as f32);
     if let Ok(mut t) = cam.single_mut() {
         t.translation = Vec3::new(cam_x, cam_y, 0.0);
     }
@@ -2228,13 +2235,13 @@ fn enter_game(
     wm.current_world = wid;
     commands.spawn((
         Sprite::from_color(Color::srgba(0.98, 0.80, 0.25, 0.45), Vec2::new(42.0, 22.0)),
-        Transform::from_xyz(x as f32, -(y as f32) / 2.0 - 6.0, world::depth(y as f32 / 2.0) - 0.0002),
+        Transform::from_xyz(cam_x, cam_y - 6.0, world::depth(y as f32 / 2.0) - 0.0002),
         Visibility::Hidden,
         jx_features::HorseAura,
     ));
     commands
         .spawn((
-            Transform::from_xyz(x as f32, -(y as f32) / 2.0, world::depth(y as f32 / 2.0) + 0.0001),
+            Transform::from_xyz(cam_x, cam_y, world::depth(y as f32 / 2.0) + 0.0001),
             Visibility::Visible,
             Player {
                 pos: Vec2::new(x as f32, y as f32),
@@ -2309,7 +2316,7 @@ fn enter_game(
                 PlayerHpFill { max_w: SHOW_LIFE_WIDTH },
             ));
             parent.spawn((
-                WorldText::new(f.role.clone(), 12, hud_ui::camp_name_color(0)),
+                WorldText::new(f.role.clone(), bitmap_font::UiFont::XS, hud_ui::camp_name_color(0)),
                 bevy::sprite::Anchor::CENTER,
                 Transform::from_xyz(0.0, 82.0, 150.0),
                 PlayerNameTag,
@@ -2349,8 +2356,7 @@ fn handle_warp(
     let world_changed = f.spawn.map(|s| s.0) != Some(wid);
     f.spawn = Some((wid, x, y));
     let new_pos = Vec2::new(x as f32, y as f32);
-    let cam_x = x as f32;
-    let cam_y = -(y as f32) / 2.0;
+    let (cam_x, cam_y) = snap_world_xy(x as f32, y as f32);
     if let Ok((mut p, mut pt)) = q.player.single_mut() {
         let prev_pos = p.pos;
         let old_goal = p.path_goal;
@@ -2371,7 +2377,7 @@ fn handle_warp(
                 minimap_state.pending_move_target = Some(goal);
             }
         }
-        pt.translation = Vec3::new(cam_x, cam_y, world::depth(-cam_y) + 0.0001);
+        pt.translation = Vec3::new(cam_x, cam_y, world::depth(y as f32 / 2.0) + 0.0001);
     }
     if let Ok(mut ct) = q.cam.single_mut() {
         ct.translation.x = cam_x;
@@ -2810,9 +2816,10 @@ fn walk(
         // The server refuses every other position while a window is open.
         if let Some(Snap { pos, .. }) = sync.snap.take() {
             p.pos = pos;
-            pt.translation = Vec3::new(pos.x, -pos.y / 2.0, world::depth(pos.y / 2.0) + 0.0001);
-            ct.translation.x = pos.x;
-            ct.translation.y = -pos.y / 2.0;
+            let (sx, sy) = snap_world_xy(pos.x, pos.y);
+            pt.translation = Vec3::new(sx, sy, world::depth(pos.y / 2.0) + 0.0001);
+            ct.translation.x = sx;
+            ct.translation.y = sy;
         }
         return;
     }
@@ -4174,9 +4181,10 @@ fn walk(
         p.running = false;
     }
 
-    pt.translation = Vec3::new(p.pos.x, -p.pos.y / 2.0, world::depth(p.pos.y / 2.0) + 0.0001);
-    ct.translation.x = p.pos.x;
-    ct.translation.y = -p.pos.y / 2.0;
+    let (sx, sy) = snap_world_xy(p.pos.x, p.pos.y);
+    pt.translation = Vec3::new(sx, sy, world::depth(p.pos.y / 2.0) + 0.0001);
+    ct.translation.x = sx;
+    ct.translation.y = sy;
 
     ui_state.player_coords = (p.pos.x as i32, p.pos.y as i32);
     ui_state.map_name = view
@@ -4372,7 +4380,7 @@ fn animate_player(
         let fpd = (spr.frames.len() / dirs).max(1);
         let frame_idx = (dir % dirs) * fpd + (((frac * fpd as f32) as usize) % fpd);
         apply_spr_frame(&spr, path, frame_idx, local_z, cache, images, sprite, tf, vis);
-        tf.translation.y += lift_y;
+        tf.translation.y += lift_y.round();
     };
 
     for (mut sp, mut tf, mut vis) in &mut shadow_q {
@@ -4485,7 +4493,7 @@ fn tick_player_afterimages(
             apply_spr_frame(&spr, path, frame_idx, local_z, &mut cache, &mut images, &mut sp, &mut tf, &mut vis);
             // `apply_spr_frame` sets `Visibility::Inherited` on success (`Visibility::Hidden` on failure).
             if vis != Visibility::Hidden {
-                tf.translation.y += snap.jump_h;
+                tf.translation.y += snap.jump_h.round();
                 sp.color = Color::srgba(BLUR_RGB.0, BLUR_RGB.1, BLUR_RGB.2, AFTERIMAGE_BASE_ALPHA);
                 rendered_parts.push((sp, tf));
             }
@@ -4493,11 +4501,12 @@ fn tick_player_afterimages(
         if rendered_parts.is_empty() {
             continue;
         }
+        let (ax, ay) = snap_world_xy(snap.pos.x, snap.pos.y);
         commands
             .spawn((
                 Transform::from_xyz(
-                    snap.pos.x,
-                    -snap.pos.y / 2.0,
+                    ax,
+                    ay,
                     world::depth(snap.pos.y / 2.0) - 0.0002,
                 ),
                 Visibility::Visible,
@@ -4670,7 +4679,8 @@ fn show_npcs(
                 let move_dist = (target - mark.render_pos).length();
                 if move_dist > 384.0 {
                     mark.render_pos = target;
-                    tf.translation = Vec3::new(target.x, -target.y * 0.5, world::depth(target.y * 0.5));
+                    let (sx, sy) = snap_world_xy(target.x, target.y);
+                    tf.translation = Vec3::new(sx, sy, world::depth(target.y * 0.5));
                 } else if dx != 0 || dy != 0 {
                     // Estimate constant travel speed (scene px/s) to match `KNpc::ServeMove`
                     // over the 0.10s sync cadence without exponential "dash-then-brake" jitter.
@@ -4727,7 +4737,8 @@ fn show_npcs(
                     let f0 = spr.frame((n.cur_frame.max(0) as usize) % spr.frames.len().max(1))?;
                     Some(((cy - f0.offset_y as i32) as f32 + 12.0).clamp(55.0, 95.0))
                 })
-                .unwrap_or(75.0);
+                .unwrap_or(75.0)
+                .round();
             let phase = ((n.x.wrapping_mul(31) ^ n.y.wrapping_mul(17)) as u32 % 100) as f32 * 0.02;
             let elite = p0_ui::elite_rank_of(&n.name);
             let label_str = if n.kind == 0 {
@@ -4745,9 +4756,10 @@ fn show_npcs(
                 Color::srgb(1.0, 1.0, 0.6)
             };
 
+            let (sx, sy) = snap_world_xy(n.x as f32, n.y as f32);
             let e = commands
                 .spawn((
-                    Transform::from_xyz(n.x as f32, -(n.y as f32) / 2.0, world::depth(n.y as f32 / 2.0)),
+                    Transform::from_xyz(sx, sy, world::depth(n.y as f32 / 2.0)),
                     Visibility::Visible,
                     NpcMark {
                         id: n.id,
@@ -4827,7 +4839,7 @@ fn show_npcs(
                         ));
                     }
                     parent.spawn((
-                        WorldText::new(label_str, 12, base_color),
+                        WorldText::new(label_str, bitmap_font::UiFont::XS, base_color),
                         Transform::from_xyz(0.0, label_y, 150.0),
                         NpcLabel { id: n.id },
                     ));
@@ -4898,8 +4910,8 @@ fn show_npcs(
         commands.spawn((
             WorldText::new(msg, px, color),
             bevy::sprite::Anchor::CENTER,
-            Transform::from_xyz(wx, wy, 210.0),
-            FloatingText { ttl: 1.6, max_ttl: 1.6 },
+            Transform::from_xyz(wx.round(), wy.round(), 210.0),
+            FloatingText { ttl: 1.6, max_ttl: 1.6, y: wy },
         ));
     };
 
@@ -5005,9 +5017,10 @@ fn interpolate_npcs(time: Res<Time>, mut q: Query<(&mut NpcMark, &mut Transform)
                 mark.render_pos += (delta / dist) * max_step;
             }
         }
+        let (sx, sy) = snap_world_xy(mark.render_pos.x, mark.render_pos.y);
         tf.translation = Vec3::new(
-            mark.render_pos.x,
-            -mark.render_pos.y * 0.5,
+            sx,
+            sy,
             world::depth(mark.render_pos.y * 0.5),
         );
     }
@@ -5185,11 +5198,12 @@ fn sync_map_objs(
                 o.id,
                 map_obj_hitbox(spr_metrics.map(|(_, b, _)| b), label_y, o.name.chars().count()),
             );
+            let (sx, sy) = snap_world_xy(o.x as f32, o.y as f32);
             let e = commands
                 .spawn((
                     Transform::from_xyz(
-                        o.x as f32,
-                        -(o.y as f32) * 0.5,
+                        sx,
+                        sy,
                         world::depth(o.y as f32 * 0.5) - 0.0001,
                     ),
                     Visibility::Visible,
@@ -5221,8 +5235,8 @@ fn sync_map_objs(
                         ));
                     }
                     parent.spawn((
-                        WorldText::new(o.name.clone(), 12, base_color),
-                        Transform::from_xyz(0.0, label_y, 148.0),
+                        WorldText::new(o.name.clone(), bitmap_font::UiFont::XS, base_color),
+                        Transform::from_xyz(0.0, label_y.round(), 148.0),
                         MapObjLabel { id: o.id },
                     ));
                 })
@@ -5282,11 +5296,12 @@ fn sync_ground_drops(
                 .get(&d.obj_idx)
                 .and_then(|p| files.spr(p).and_then(|spr| cache.get_or_insert(&mut images, p, &spr, 0)));
             let base_color = drop_label_color(d.is_money, d.quality);
+            let (sx, sy) = snap_world_xy(d.x as f32, d.y as f32);
             let e = commands
                 .spawn((
                     Transform::from_xyz(
-                        d.x as f32,
-                        -(d.y as f32) * 0.5,
+                        sx,
+                        sy,
                         world::depth(d.y as f32 * 0.5) - 0.0002,
                     ),
                     Visibility::Visible,
@@ -5308,7 +5323,7 @@ fn sync_ground_drops(
                         ));
                     }
                     parent.spawn((
-                        WorldText::new(d.name.clone(), 12, base_color),
+                        WorldText::new(d.name.clone(), bitmap_font::UiFont::XS, base_color),
                         Transform::from_xyz(0.0, 24.0, 145.0),
                     ));
                 })
@@ -5442,6 +5457,7 @@ fn sync_player_hp_bar(
         })
         .unwrap_or((0.0, 0.0));
     let (hp_y, name_y) = player_overhead_y(stats.horse, sit_drop, jump_h);
+    let (hp_y, name_y) = (hp_y.round(), name_y.round());
     for (mut tf, mut vis) in &mut bg_q {
         tf.translation.y = hp_y;
         *vis = if options.show_player_life {
@@ -5533,7 +5549,8 @@ fn animate_floating_text(
         if ft.ttl <= 0.0 {
             commands.entity(e).despawn();
         } else {
-            tf.translation.y += 50.0 * dt;
+            ft.y += 50.0 * dt;
+            tf.translation.y = ft.y.round();
             let u = (ft.ttl / ft.max_ttl).clamp(0.0, 1.0);
             let a = (u * 2.2).min(1.0);
             label.color = label.color.with_alpha(a);
@@ -6001,9 +6018,11 @@ fn sync_remote_players(
         remote.render_positions.insert(rp.id, pos);
         let init_sit = if rp.mstate == "sit" { PLAYER_SIT_DROP } else { 0.0 };
         let (hp_y, name_y) = player_overhead_y(rp.horse, init_sit, 0.0);
+        let (hp_y, name_y) = (hp_y.round(), name_y.round());
+        let (rx, ry) = snap_world_xy(pos.x, pos.y);
         let ent = commands
             .spawn((
-                Transform::from_xyz(pos.x, -pos.y / 2.0, world::depth(pos.y / 2.0) + 0.0001),
+                Transform::from_xyz(rx, ry, world::depth(pos.y / 2.0) + 0.0001),
                 Visibility::Visible,
                 RemotePlayerMark {
                     id: rp.id,
@@ -6070,7 +6089,7 @@ fn sync_remote_players(
                     RemotePlayerHpFill(rp.id),
                 ));
                 parent.spawn((
-                    WorldText::new(rp.name.clone(), 12, hud_ui::camp_name_color(rp.camp)),
+                    WorldText::new(rp.name.clone(), bitmap_font::UiFont::XS, hud_ui::camp_name_color(rp.camp)),
                     bevy::sprite::Anchor::BOTTOM_CENTER,
                     Transform::from_xyz(0.0, name_y, 150.0),
                     RemotePlayerName(rp.id),
@@ -6158,7 +6177,7 @@ fn sync_remote_player_name_colors(
         let camp = remote.camps.get(&name.0).copied().unwrap_or(0);
         recolor(&mut label, hud_ui::camp_name_color(camp));
         if let Some(&(_, name_y)) = overhead.get(&name.0) {
-            tf.translation.y = name_y;
+            tf.translation.y = name_y.round();
         }
         *vis = if options.show_player_name {
             Visibility::Visible
@@ -6171,7 +6190,7 @@ fn sync_remote_player_name_colors(
         let other_pk = remote.pk_modes.get(&bg.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&bg.0);
         if let Some(&(hp_y, _)) = overhead.get(&bg.0) {
-            tf.translation.y = hp_y;
+            tf.translation.y = hp_y.round();
         }
         *vis = if options.show_player_life && !dead && !can_fight(bg.0, camp, other_pk) {
             Visibility::Visible
@@ -6184,7 +6203,7 @@ fn sync_remote_player_name_colors(
         let other_pk = remote.pk_modes.get(&fill.0).copied().unwrap_or(0);
         let dead = remote.dead.contains(&fill.0);
         if let Some(&(hp_y, _)) = overhead.get(&fill.0) {
-            tf.translation.y = hp_y;
+            tf.translation.y = hp_y.round();
         }
         if options.show_player_life && !dead && !can_fight(fill.0, camp, other_pk) {
             let (hp, hp_max) = remote.hps.get(&fill.0).copied().unwrap_or((1, 1));
@@ -6286,9 +6305,11 @@ fn animate_remote_players(
         }
 
         remote.render_positions.insert(m.id, m.render_pos);
+        let (rx, _) = snap_world_xy(m.render_pos.x, m.render_pos.y);
+        let ry = (-m.render_pos.y * 0.5 + jump_h).round();
         tf.translation = Vec3::new(
-            m.render_pos.x,
-            -m.render_pos.y / 2.0 + jump_h,
+            rx,
+            ry,
             world::depth(m.render_pos.y / 2.0) + 0.0001,
         );
 
@@ -6776,5 +6797,19 @@ mod tests {
         assert!((quantize_melee_anim_frac(0.60, dur_325, true) - 0.50).abs() < 1e-4);
         // Ordinary attack (no melee blur) stays continuous
         assert!((quantize_melee_anim_frac(0.60, 1.0, false) - 0.60).abs() < 1e-4);
+    }
+
+    #[test]
+    fn snap_world_xy_keeps_camera_and_entities_on_integer_pixels() {
+        // Odd world Y (`y = 3201`) gives `-1600.5` unrounded, which lands on a texel seam
+        // for nearest-neighbor `WorldText` sprites; snapping guarantees exact integer pixels.
+        let (cam_x, cam_y) = snap_world_xy(51234.49, 102469.1);
+        let (npc_x, npc_y) = snap_world_xy(51400.0, 102501.0);
+        assert_eq!(cam_x.fract(), 0.0);
+        assert_eq!(cam_y.fract(), 0.0);
+        assert_eq!(npc_x.fract(), 0.0);
+        assert_eq!(npc_y.fract(), 0.0);
+        assert_eq!((npc_x - cam_x).fract(), 0.0);
+        assert_eq!((npc_y - cam_y).fract(), 0.0);
     }
 }

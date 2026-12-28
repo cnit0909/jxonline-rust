@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bitmap_font::{Align, BitmapText};
+use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::chat_ui::ChatState;
 use crate::files::Files;
 use crate::friend_ui::{blacklist_add_command, friend_invite_command, FriendState};
@@ -373,7 +373,7 @@ pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets
                     BackgroundColor(Color::NONE),
                     BitmapText {
                         text: item.label().into(),
-                        size: 12,
+                        size: UiFont::SM,
                         color: MENU_TEXT,
                         align: Align::Center,
                         ..default()
@@ -425,7 +425,7 @@ pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets
             TeamInviteRoot,
         ))
         .with_children(|root| {
-            root.spawn((BitmapText::label("", 16.0, TEXT_MAIN), TeamInviteText));
+            root.spawn((BitmapText::label("", UiFont::MD_F32, TEXT_MAIN), TeamInviteText));
             root.spawn(Node { column_gap: Val::Px(16.0), ..default() }).with_children(|row| {
                 for (accept, label) in [(true, "Đồng ý"), (false, "Từ chối")] {
                     row.spawn((
@@ -443,7 +443,7 @@ pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets
                         TeamInviteBtn(accept),
                     ))
                     .with_children(|b| {
-                        b.spawn(BitmapText::label(label, 15.0, TEXT_MAIN));
+                        b.spawn(BitmapText::label(label, UiFont::SM_F32, TEXT_MAIN));
                     });
                 }
             });

@@ -9,7 +9,7 @@ use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bitmap_font::{text_columns, BitmapText};
+use crate::bitmap_font::{text_columns, BitmapText, UiFont};
 use crate::chat_emotes::{
     load_quick_phrases, ChatEmoteCatalog, ChatLine, ChatSegment, FacePickerConfig,
     QUICK_PHRASE_COUNT, SHXT_EMOTE_COUNT,
@@ -21,7 +21,7 @@ use crate::ui::{load_spr_frames, Ini, Rect4, H};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net};
 
-const FONT: u32 = 12;
+const FONT: u32 = UiFont::XS;
 const LINE_H: f32 = 13.0;
 const CHAR_W: f32 = 6.0;
 /// Visual size of an inline emote icon (`16 px` + `1 px` margin each side = `18 px` = `3 * CHAR_W`).
@@ -265,7 +265,6 @@ impl Default for ChatState {
             drag: None,
         };
         state.push_sys("Chào mừng đến với Võ Lâm Truyền Kỳ!");
-        state.push_sys("Enter: Chat, Alt+0..9: Câu nhanh, H: Lên ngựa, G: Bản đồ, I: Hành trang, 1-9: Uống thuốc");
         state
     }
 }

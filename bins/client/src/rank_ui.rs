@@ -10,7 +10,7 @@ use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bitmap_font::{Align, BitmapText};
+use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::files::Files;
 use crate::hud_ui::UiBlocker;
 use crate::rich_text::{Slider, SliderPart};
@@ -486,7 +486,7 @@ pub fn sync_rank_ui(
             (node.left, node.top) = (Val::Px(p.x), Val::Px(p.y));
             for child in children {
                 if let Ok(mut text) = texts.p3().get_mut(*child) {
-                    text.set_if_neq(BitmapText::label(tip.clone(), 12.0, Color::WHITE));
+                    text.set_if_neq(BitmapText::label(tip.clone(), UiFont::SM_F32, Color::WHITE));
                 }
             }
         }

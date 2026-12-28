@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use jx_role::{normalize_series_sex, series_starter_stats, MAX_ROLES_PER_ACCOUNT};
 use jx_spr::Spr;
 
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{BitmapText, UiFont};
 use crate::audio::{Audio, UiSound};
 use crate::files::{full_frame_image, rgba_image, Files};
 use crate::{Form, Net};
@@ -987,7 +987,7 @@ fn spawn_char_screen(
                                     ));
                                 } else {
                                     b.spawn((
-                                        BitmapText::label(series_name(s), 15.0, series_color(s)),
+                                        BitmapText::label(series_name(s), UiFont::SM_F32, series_color(s)),
                                         CharTextTag::BtnLabel(CharBtnKind::Series(s)),
                                     ));
                                 }
@@ -1011,7 +1011,7 @@ fn spawn_char_screen(
                         ))
                         .with_children(|prev| {
                             prev.spawn((
-                                BitmapText::label("", 12.5, TEXT_MAIN).wrapped(440.0),
+                                BitmapText::label("", UiFont::SM_F32, TEXT_MAIN).wrapped(440.0),
                                 CharTextTag::LoreAndStats,
                             ));
                         });
@@ -1029,7 +1029,7 @@ fn spawn_char_screen(
                         })
                         .with_children(|box_n| {
                             box_n.spawn((
-                                BitmapText::label("_", 16.0, Color::srgb_u8(255, 252, 178)),
+                                BitmapText::label("_", UiFont::MD_F32, Color::srgb_u8(255, 252, 178)),
                                 CharTextTag::NameInput,
                             ));
                         });
@@ -1073,7 +1073,7 @@ fn spawn_char_screen(
                     })
                     .with_children(|st| {
                         st.spawn((
-                            BitmapText::label("", 13.0, TEXT_JADE).wrapped(590.0),
+                            BitmapText::label("", UiFont::SM_F32, TEXT_JADE).wrapped(590.0),
                             CharTextTag::Status,
                         ));
                     });
