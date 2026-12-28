@@ -1380,6 +1380,7 @@ fn register_jx_api(st: &LuaState) {
         ("SetPKFlag", cb_noop_zero),
         ("ForbidChangePK", cb_forbid_change_pk),
         ("SetCreateTeam", cb_set_create_team),
+        ("SetChatFlag", cb_set_chat_flag),
         ("AskClientForNumber", cb_ask_client_for_number),
         ("GetPlayerRev", cb_get_player_rev),
         ("AddLeadExp", cb_add_lead_exp),

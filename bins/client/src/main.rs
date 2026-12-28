@@ -17,6 +17,7 @@ mod dialog_ui;
 mod esc_menu;
 mod team_ui;
 mod files;
+mod friend_ui;
 mod hotkeys;
 mod hud_ui;
 mod inv_ui;
@@ -740,6 +741,7 @@ fn main() {
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(esc_menu::EscMenuState::default())
         .insert_resource(team_ui::TeamState::default())
+        .insert_resource(friend_ui::FriendState::default())
         .insert_resource(PreGameEntities::default())
         .insert_resource(quest_ui::QuestJournalState::default())
         .init_resource::<rank_ui::RankState>()
@@ -821,7 +823,7 @@ fn main() {
                         minimap::update_minimap_input,
                         chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                         team_ui::update_team_ui,
-                        (team_ui::update_team_panel, nearby_ui::update).chain(),
+                        (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui).chain(),
                         rank_ui::update_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                         esc_menu::update_esc_menu,
                         ui_manager::handle_escape_key,
@@ -866,7 +868,7 @@ fn main() {
                         esc_menu::sync_esc_menu,
                         team_ui::sync_team_ui,
                         team_ui::sync_team_panel,
-                        team_ui::sync_team_hp,
+                        (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays).chain(),
                         nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                         rank_ui::sync_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                     )
@@ -1055,6 +1057,9 @@ fn spawn_net_reader(
                         || l.starts_with("pleave ")
                         || l.starts_with("trade_")
                         || l.starts_with("team_")
+                        || l.starts_with("friend_")
+                        || l.starts_with("enemy_")
+                        || l.starts_with("blacklist_")
                         || l.starts_with("lead ")
                         || l.starts_with("role ")
                         || l.starts_with("server ")
@@ -1141,6 +1146,7 @@ struct NetExtras<'w> {
     audio: Res<'w, audio::Audio>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
+    friend: ResMut<'w, friend_ui::FriendState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
     rank: ResMut<'w, rank_ui::RankState>,
     net_health: ResMut<'w, hud_ui::NetHealth>,
@@ -1168,6 +1174,7 @@ fn network(
         audio,
         skill_catalog,
         mut team,
+        mut friend,
         mut pregame,
         mut rank,
         mut net_health,
@@ -1579,8 +1586,19 @@ fn network(
             let sender = it.next().unwrap_or("Người chơi");
             let body = it.next().unwrap_or("");
             chat.push(ch, sender, body);
+            if ch == "whisper" {
+                friend.record_whisper(sender, body);
+            }
             audio.play_ui(audio::UiSound::ChatMsg);
             continue;
+        }
+        match friend.handle_line(&msg) {
+            friend_ui::FriendNetEvent::FriendCameOnline => {
+                audio.play_ui(audio::UiSound::FriendOnline);
+                continue;
+            }
+            friend_ui::FriendNetEvent::Handled => continue,
+            friend_ui::FriendNetEvent::Ignored => {}
         }
         if let Some(rest) = msg.strip_prefix("dlg_text ") {
             sync.incoming_dlg_text = Some(vi::dialog_text(rest));
@@ -1874,6 +1892,8 @@ fn network(
                     | ["ok", "datau_cancel"]
                     | ["ok", "say"]
                     | ["ok", "chat_filter", ..]
+                    | ["ok", "friend_list" | "friend_invite" | "friend_accept" | "friend_refuse" | "friend_delete" | "friend_group_add" | "friend_group_rename" | "friend_group_delete" | "friend_move" | "friend_invisible", ..]
+                    | ["ok", "blacklist_add" | "blacklist_remove" | "enemy_delete", ..]
                     | ["ok", "trade" | "trade_accept" | "trade_decline" | "trade_cancel" | "trade_offer" | "trade_move"]
                     | ["ok", "trade_remove" | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"]
             )
@@ -2151,6 +2171,7 @@ fn enter_game(
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
     nearby_ui::spawn(&mut commands, &files, &mut images);
     team_ui::spawn_team_hp(&mut commands);
+    friend_ui::spawn_friend_ui(&mut commands, &files, &mut images);
     wm.current_world = wid;
     commands.spawn((
         Sprite::from_color(Color::srgba(0.98, 0.80, 0.25, 0.45), Vec2::new(42.0, 22.0)),
@@ -2989,7 +3010,13 @@ fn walk(
         let people_click = right_click && ctrl && hovered_remote.is_some();
         if people_click {
             if let (Some((rid, _)), Some(pos)) = (hovered_remote, ui_pointer.cursor_logical) {
-                nav.team.menu = Some(team_ui::PeopleMenu { target: rid, pos, invite: nav.team.can_invite(&f.role) });
+                let target_name = nav.remote.names.get(&rid).cloned().unwrap_or_default();
+                nav.team.menu = Some(team_ui::PeopleMenu {
+                    target: rid,
+                    target_name,
+                    pos,
+                    invite: nav.team.can_invite(&f.role),
+                });
             }
         }
         let right_click = right_click && !people_click;
@@ -5524,6 +5551,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(world::MapView::default());
     world.insert_resource(esc_menu::EscMenuState::default());
     world.insert_resource(team_ui::TeamState::default());
+    world.insert_resource(friend_ui::FriendState::default());
     if let Some(mut remote) = world.get_resource_mut::<RemotePlayers>() {
         remote.revenge = None;
     }

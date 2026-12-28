@@ -2224,6 +2224,8 @@ pub struct CharacterStats {
     pub logout_rv: bool,
     /// Spouse character name (`KPlayer::m_szMateName`, max 31 bytes).
     pub mate_name: String,
+    /// Persistent social relations (`KPlayerChat`, `CChatFriendTeam`, `PR_Brother`, `PR_Enemy`, blacklist).
+    pub social: jx_role::SocialData,
     /// `SetDeathScript(path)`: script executed on player death (e.g. inside a mission).
     pub death_script: String,
     /// `SetPunish(flag)` (`0x081228f0`): whether death applies EXP/money/item penalties (`KNpc::DeathPunish`).
@@ -2232,6 +2234,8 @@ pub struct CharacterStats {
     pub forbid_change_pk: bool,
     /// `SetCreateTeam(flag)` (`0x0812e710`): whether the player may create/invite into a team.
     pub allow_create_team: bool,
+    /// `SetChatFlag(flag)` (`0x0813a3f0`, `KPlayer + 0x20394` bit `0x1`): blocks chat in `KServerCore::PayForSpeech` (`0x0804e920`).
+    pub chat_forbidden: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2445,10 +2449,12 @@ impl CharacterStats {
             timer_rest_frames: 0,
             logout_rv: false,
             mate_name: String::new(),
+            social: jx_role::SocialData::default(),
             death_script: String::new(),
             death_punish: true,
             forbid_change_pk: false,
             allow_create_team: true,
+            chat_forbidden: false,
         }
     }
 

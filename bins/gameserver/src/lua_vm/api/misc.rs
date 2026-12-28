@@ -249,6 +249,20 @@ lua_cb!(cb_set_create_team, |ctx, lib, l| {
     0
 });
 
+// `LuaSetPlayerChatForbiddenFlag` (`0x0813a3f0`, Lua `SetChatFlag`):
+// Sets (`flag != 0`) or clears (`flag == 0`) bit `0x1` at `KPlayer + 0x20394` (`chat_forbidden`),
+// checked by `KServerCore::PayForSpeech` (`0x0804e920`). No-op if called with 0 arguments.
+lua_cb!(cb_set_chat_flag, |ctx, lib, l| {
+    if (lib.gettop)(l) < 1 {
+        return 0;
+    }
+    let flag = (lib.tonumberx)(l, 1, ptr::null_mut()) as i32;
+    if let Some(slot) = ctx.cur_slot_mut(l) {
+        slot.view.stats.chat_forbidden = flag != 0;
+    }
+    0
+});
+
 fn parse_ini_data(text: &str) -> IniFileData {
     let mut sections: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut cur = String::new();

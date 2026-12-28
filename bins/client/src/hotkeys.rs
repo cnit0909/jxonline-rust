@@ -14,6 +14,7 @@ pub enum HotkeyAction {
     ToggleInventory,
     ToggleSkills,
     ToggleQuests,
+    ToggleFriends,
     ToggleTeam,
     ToggleMinimap,
     ToggleWorldMap,
@@ -114,6 +115,10 @@ pub fn is_action_pressed(keys: &ButtonInput<KeyCode>, set: ShortcutSet, action: 
             ShortcutSet::Mix => keys.just_pressed(KeyCode::KeyE),
         },
         HotkeyAction::ToggleQuests => !ctrl && keys.just_pressed(KeyCode::F12),
+        HotkeyAction::ToggleFriends => match set {
+            ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::F6),
+            ShortcutSet::Mix => !ctrl && keys.just_pressed(KeyCode::KeyF),
+        },
         HotkeyAction::ToggleTeam => !ctrl && keys.just_pressed(KeyCode::KeyP),
         HotkeyAction::ToggleMinimap => match set {
             ShortcutSet::Default => !ctrl && keys.just_pressed(KeyCode::Tab),
@@ -191,12 +196,13 @@ impl Hotkeys<'_> {
 mod tests {
     use super::*;
 
-    const ALL_ACTIONS: [HotkeyAction; 16] = [
+    const ALL_ACTIONS: [HotkeyAction; 17] = [
         HotkeyAction::OpenOptions,
         HotkeyAction::ToggleStatus,
         HotkeyAction::ToggleInventory,
         HotkeyAction::ToggleSkills,
         HotkeyAction::ToggleQuests,
+        HotkeyAction::ToggleFriends,
         HotkeyAction::ToggleTeam,
         HotkeyAction::ToggleMinimap,
         HotkeyAction::ToggleWorldMap,
@@ -242,6 +248,7 @@ mod tests {
             (KeyCode::F3, HotkeyAction::ToggleStatus),
             (KeyCode::F4, HotkeyAction::ToggleInventory),
             (KeyCode::F5, HotkeyAction::ToggleSkills),
+            (KeyCode::F6, HotkeyAction::ToggleFriends),
             (KeyCode::F12, HotkeyAction::ToggleQuests),
             (KeyCode::KeyP, HotkeyAction::ToggleTeam),
             (KeyCode::Tab, HotkeyAction::ToggleMinimap),
@@ -302,6 +309,7 @@ mod tests {
             (KeyCode::KeyV, true, HotkeyAction::ToggleMinimap),
             (KeyCode::Tab, false, HotkeyAction::ToggleMinimap),
             (KeyCode::F12, false, HotkeyAction::ToggleQuests),
+            (KeyCode::KeyF, false, HotkeyAction::ToggleFriends),
             (KeyCode::KeyP, false, HotkeyAction::ToggleTeam),
             (KeyCode::KeyG, false, HotkeyAction::ToggleWorldMap),
             (KeyCode::KeyM, false, HotkeyAction::ToggleHorse),

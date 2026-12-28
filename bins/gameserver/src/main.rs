@@ -41,6 +41,7 @@ mod quest_walk;
 mod replenish;
 #[cfg(feature = "simbot")]
 mod simbot;
+mod social;
 mod team;
 mod trade;
 mod region;

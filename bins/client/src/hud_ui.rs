@@ -1542,6 +1542,7 @@ pub struct HudActions {
     pub toggle_quests: bool,
     pub trigger_jump: bool,
     pub toggle_horse: bool,
+    pub toggle_friends: bool,
     pub toggle_team: bool,
     pub open_system_menu: bool,
     pub open_shop: bool,
@@ -1599,6 +1600,7 @@ pub enum HudBtnAction {
     Bag(crate::bag_layout::BagBtn),
     ToggleHorse,
     TogglePk,
+    ToggleFriends,
     ToggleTeam,
     OpenSystemMenu,
     OpenShop,
@@ -1798,7 +1800,7 @@ const TOOL_BUTTONS: [(&str, Option<HudBtnAction>); 15] = [
     ("ItemEx", None),
     ("Skills", Some(HudBtnAction::ToggleSkills)),
     ("Task", Some(HudBtnAction::ToggleQuests)),
-    ("Friend", None),
+    ("Friend", Some(HudBtnAction::ToggleFriends)),
     ("Team", Some(HudBtnAction::ToggleTeam)),
     ("Faction", None),
     ("ChatRoom", None),
@@ -2676,6 +2678,7 @@ pub fn update_ui_input(
                 HudBtnAction::OpenInventory => {
                     ui_state.inventory_open = true;
                 }
+                HudBtnAction::ToggleFriends => actions.toggle_friends = true,
                 HudBtnAction::ToggleTeam => actions.toggle_team = true,
                 HudBtnAction::OpenSystemMenu => actions.open_system_menu = true,
                 HudBtnAction::ToggleHorse => actions.toggle_horse = true,
