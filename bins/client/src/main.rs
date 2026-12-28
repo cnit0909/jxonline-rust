@@ -18,6 +18,7 @@ mod esc_menu;
 mod team_ui;
 mod files;
 mod friend_ui;
+mod sysmsg_ui;
 mod hotkeys;
 mod hud_ui;
 mod inv_ui;
@@ -742,6 +743,8 @@ fn main() {
         .insert_resource(esc_menu::EscMenuState::default())
         .insert_resource(team_ui::TeamState::default())
         .insert_resource(friend_ui::FriendState::default())
+        .insert_resource(sysmsg_ui::SysMsgState::default())
+        .insert_resource(sysmsg_ui::SysMsgAssets::default())
         .insert_resource(PreGameEntities::default())
         .insert_resource(quest_ui::QuestJournalState::default())
         .init_resource::<rank_ui::RankState>()
@@ -823,7 +826,7 @@ fn main() {
                         minimap::update_minimap_input,
                         chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                         team_ui::update_team_ui,
-                        (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui).chain(),
+                        (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
                         rank_ui::update_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                         esc_menu::update_esc_menu,
                         ui_manager::handle_escape_key,
@@ -868,7 +871,7 @@ fn main() {
                         esc_menu::sync_esc_menu,
                         team_ui::sync_team_ui,
                         team_ui::sync_team_panel,
-                        (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays).chain(),
+                        (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
                         nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                         rank_ui::sync_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                     )
@@ -1144,9 +1147,11 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
 struct NetExtras<'w> {
     remote_players: ResMut<'w, RemotePlayers>,
     audio: Res<'w, audio::Audio>,
+    time: Res<'w, Time>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
     friend: ResMut<'w, friend_ui::FriendState>,
+    sysmsg: ResMut<'w, sysmsg_ui::SysMsgState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
     rank: ResMut<'w, rank_ui::RankState>,
     net_health: ResMut<'w, hud_ui::NetHealth>,
@@ -1172,13 +1177,16 @@ fn network(
     let NetExtras {
         mut remote_players,
         audio,
+        time,
         skill_catalog,
         mut team,
         mut friend,
+        mut sysmsg,
         mut pregame,
         mut rank,
         mut net_health,
     } = extras;
+    let now_s = time.elapsed_secs_f64();
     let rx = net.rx.lock().unwrap();
     while let Ok(msg) = rx.try_recv() {
         if msg == "fail no reply" || msg == "bye" {
@@ -1213,8 +1221,10 @@ fn network(
             continue;
         }
         if team.handle_line(&msg) {
-            if msg.starts_with("team_invited ") {
-                audio.play_ui(audio::UiSound::PopupOutgameWnd);
+            if let Some((leader_id, leader_name)) = team.invite.take() {
+                if sysmsg.push_team_invite(leader_id, leader_name, now_s) {
+                    audio.play_ui(audio::UiSound::PopupOutgameWnd);
+                }
             }
             continue;
         }
@@ -1242,19 +1252,28 @@ fn network(
             continue;
         }
         if msg == "quests_end" {
+            let prev_dirty = quests.dirty;
+            let prev_len = quests.entries.len();
             quests.commit_incoming();
+            if stats.synced && quests.dirty && !prev_dirty && quests.entries.len() >= prev_len && !quests.entries.is_empty() {
+                sysmsg.push_mission_notice("Nhật ký nhiệm vụ (F12) có cập nhật mới!", now_s);
+            }
             continue;
         }
         let parts: Vec<&str> = msg.split_whitespace().collect();
         if parts.first().is_some_and(|k| k.starts_with("trade_")) {
-            team.trade_invite = match parts[..] {
+            match parts[..] {
                 ["trade_request", _, from, ..] => {
-                    audio.play_ui(audio::UiSound::PopupOutgameWnd);
-                    Some(from.replace('_', " "))
+                    if sysmsg.push_trade_invite(from.replace('_', " "), now_s) {
+                        audio.play_ui(audio::UiSound::PopupOutgameWnd);
+                    }
                 }
-                ["trade_open" | "trade_closed", ..] => None,
-                _ => team.trade_invite.take(),
-            };
+                ["trade_open" | "trade_closed", ..] => {
+                    team.trade_invite = None;
+                    sysmsg.clear_trade_invites();
+                }
+                _ => {}
+            }
             if let Some(text) = p0.trade.handle_line(&parts) {
                 chat.push_sys(text);
             }
@@ -1280,6 +1299,7 @@ fn network(
             }
             if leveled {
                 audio.play_game(audio::GameSound::LevelUp);
+                sysmsg.push_level_up(stats.level, now_s);
             }
             continue;
         }
@@ -1597,7 +1617,14 @@ fn network(
                 audio.play_ui(audio::UiSound::FriendOnline);
                 continue;
             }
-            friend_ui::FriendNetEvent::Handled => continue,
+            friend_ui::FriendNetEvent::Handled => {
+                while let Some(requester) = friend.pending_invites.pop_front() {
+                    if sysmsg.push_friend_invite(requester, now_s) {
+                        audio.play_ui(audio::UiSound::PopupOutgameWnd);
+                    }
+                }
+                continue;
+            }
             friend_ui::FriendNetEvent::Ignored => {}
         }
         if let Some(rest) = msg.strip_prefix("dlg_text ") {
@@ -2167,11 +2194,12 @@ fn enter_game(
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
     chat_ui::spawn_chat_ui(&mut commands, &files, &mut images);
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
-    team_ui::spawn_team_ui(&mut commands);
+    team_ui::spawn_team_ui(&mut commands, &files, &mut images);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
     nearby_ui::spawn(&mut commands, &files, &mut images);
     team_ui::spawn_team_hp(&mut commands);
     friend_ui::spawn_friend_ui(&mut commands, &files, &mut images);
+    sysmsg_ui::spawn_sysmsg_ui(&mut commands, &files, &mut images);
     wm.current_world = wid;
     commands.spawn((
         Sprite::from_color(Color::srgba(0.98, 0.80, 0.25, 0.45), Vec2::new(42.0, 22.0)),
@@ -5552,6 +5580,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(esc_menu::EscMenuState::default());
     world.insert_resource(team_ui::TeamState::default());
     world.insert_resource(friend_ui::FriendState::default());
+    world.insert_resource(sysmsg_ui::SysMsgState::default());
     if let Some(mut remote) = world.get_resource_mut::<RemotePlayers>() {
         remote.revenge = None;
     }

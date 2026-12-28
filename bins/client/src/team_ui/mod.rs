@@ -11,9 +11,11 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{Align, BitmapText};
 use crate::chat_ui::ChatState;
+use crate::files::Files;
 use crate::friend_ui::{blacklist_add_command, friend_invite_command, FriendState};
+use crate::ui::load_spr_frame;
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net, RemotePlayers};
 
@@ -22,6 +24,13 @@ const BORDER_GOLD: Color = Color::srgba(0.86, 0.70, 0.36, 0.85);
 const PANEL_BG: Color = Color::srgba(0.08, 0.07, 0.05, 0.96);
 const HOVER_BG: Color = Color::srgba(0.70, 0.56, 0.28, 0.35);
 const INVITE_W: f32 = 300.0;
+
+// Exact SHXT 2006 `弹出说明文字.ini` `[Menu]` palette & ornamental top/bottom border (`12×9`).
+const MENU_BORDER_SPR: &str = r"\Spr\Ui\物品装备说明菜单\物品装备说明菜单边条3.spr";
+const MENU_BG: Color = Color::srgba(0.0, 30.0 / 255.0, 19.0 / 255.0, 0.86);
+const MENU_SEL_BG: Color = Color::srgba(0.0, 50.0 / 255.0, 0.0, 0.96);
+const MENU_TEXT: Color = Color::srgb_u8(125, 255, 216);
+const MENU_SEL_TEXT: Color = Color::srgb_u8(0, 255, 0);
 
 /// Writes a component field only when the value differs. Writing through Bevy's `Mut` marks the
 /// component changed (and the UI layout dirty) even when the value is the same.
@@ -311,34 +320,84 @@ pub struct TeamInviteText;
 #[derive(Component, Clone, Copy)]
 pub struct TeamInviteBtn(bool);
 
-pub fn spawn_team_ui(commands: &mut Commands) {
+pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
+    let border_tile = load_spr_frame(files, images, MENU_BORDER_SPR, 0);
 
+    // Authentic SHXT 2006 `KPopupMenu` (`弹出说明文字.ini` `[Menu]`):
+    // emerald-green `rgb(0,30,19)`, mint-cyan text `rgb(125,255,216)`, Font=12,
+    // top/bottom tiled `物品装备说明菜单边条3.spr` (12x9).
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                padding: UiRect::all(Val::Px(3.0)),
-                border: UiRect::all(Val::Px(1.0)),
+                min_width: Val::Px(96.0),
+                border: UiRect::horizontal(Val::Px(1.0)),
                 flex_direction: FlexDirection::Column,
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(PANEL_BG),
-            BorderColor::all(BORDER_GOLD),
+            BackgroundColor(MENU_BG),
+            BorderColor::all(Color::BLACK),
             GlobalZIndex(UiLayer::POPUP),
             UiSurface::new(UiSurfaceKind::TeamMenu, UiLayer::POPUP),
             TeamMenuRoot,
         ))
         .with_children(|menu| {
+            if let Some(tile) = border_tile.clone() {
+                menu.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(9.0),
+                        ..default()
+                    },
+                    ImageNode {
+                        image: tile,
+                        image_mode: NodeImageMode::Tiled {
+                            tile_x: true,
+                            tile_y: false,
+                            stretch_value: 1.0,
+                        },
+                        ..default()
+                    },
+                ));
+            }
             for item in PeopleItem::ALL {
                 menu.spawn((
-                    Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)), ..default() },
+                    Node {
+                        width: Val::Percent(100.0),
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(2.0)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
                     BackgroundColor(Color::NONE),
+                    BitmapText {
+                        text: item.label().into(),
+                        size: 12,
+                        color: MENU_TEXT,
+                        align: Align::Center,
+                        ..default()
+                    },
                     item,
-                ))
-                .with_children(|node| {
-                    node.spawn(BitmapText::label(item.label(), 15.0, TEXT_MAIN));
-                });
+                ));
+            }
+            if let Some(tile) = border_tile {
+                menu.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(9.0),
+                        ..default()
+                    },
+                    ImageNode {
+                        image: tile,
+                        image_mode: NodeImageMode::Tiled {
+                            tile_x: true,
+                            tile_y: false,
+                            stretch_value: 1.0,
+                        },
+                        ..default()
+                    },
+                ));
             }
         });
 
@@ -478,27 +537,29 @@ pub fn sync_team_ui(
     friend: Res<FriendState>,
     layout: Res<UiLayoutMetrics>,
     mut menu_q: Query<&mut Node, (With<TeamMenuRoot>, Without<TeamInviteRoot>, Without<PeopleItem>)>,
-    mut item_q: Query<(&PeopleItem, &mut Node, &mut BackgroundColor), Without<TeamInviteBtn>>,
+    mut item_q: Query<(&PeopleItem, &mut Node, &mut BackgroundColor, &mut BitmapText), (Without<TeamInviteBtn>, Without<TeamInviteText>)>,
     mut invite_q: Query<&mut Node, (With<TeamInviteRoot>, Without<TeamMenuRoot>, Without<PeopleItem>)>,
-    mut text_q: Query<&mut BitmapText, With<TeamInviteText>>,
+    mut text_q: Query<&mut BitmapText, (With<TeamInviteText>, Without<PeopleItem>)>,
     mut btn_q: Query<(&TeamInviteBtn, &mut BackgroundColor), Without<PeopleItem>>,
 ) {
     for mut n in &mut menu_q {
         match &team.menu {
             Some(m) => {
                 set_if_neq!(n.display, Display::Flex);
-                let x = (m.pos.x + 2.0).clamp(4.0, (layout.win_w - 140.0).max(4.0)).floor();
-                let y = (m.pos.y + 2.0).clamp(4.0, (layout.win_h - 175.0).max(4.0)).floor();
+                let x = (m.pos.x + 2.0).clamp(4.0, (layout.win_w - 120.0).max(4.0)).floor();
+                let y = (m.pos.y + 2.0).clamp(4.0, (layout.win_h - 150.0).max(4.0)).floor();
                 set_if_neq!(n.left, Val::Px(x));
                 set_if_neq!(n.top, Val::Px(y));
             }
             None => set_if_neq!(n.display, Display::None),
         }
     }
-    for (item, mut n, mut bg) in &mut item_q {
+    for (item, mut n, mut bg, mut txt) in &mut item_q {
         let shown = team.menu.as_ref().is_some_and(|m| item.is_visible(m, &friend));
         set_if_neq!(n.display, if shown { Display::Flex } else { Display::None });
-        set_if_neq!(bg.0, if team.menu_hovered == Some(*item) { HOVER_BG } else { Color::NONE });
+        let hot = team.menu_hovered == Some(*item);
+        set_if_neq!(bg.0, if hot { MENU_SEL_BG } else { Color::NONE });
+        set_if_neq!(txt.color, if hot { MENU_SEL_TEXT } else { MENU_TEXT });
     }
     for mut n in &mut invite_q {
         set_if_neq!(n.display, if team.invite_text().is_some() { Display::Flex } else { Display::None });

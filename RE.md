@@ -1772,5 +1772,48 @@ Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nh
 | `KPlayer::ChatFriendOnLine` / `KPlayerChat::OffLine` / `SyncFriendData` | `0x080c5aa0` / `0x081df540` / `0x081df3f0` | Đồng bộ danh sách khi đăng nhập và đẩy thông báo bạn bè lên/xuống mạng (ẩn khi bật `invisible`). | `social.rs` (`format_sync_lines`, `notify_presence_change`), `listen/commands.rs` (`enter_role`, `friend_invisible`), `listen/mod.rs` (`disconnect_session`) |
 | `KPlayer::PkPunish` → `KPlayerChat::MakeEnemy` | `0x080cd5f9` → `0x081de8e0` | Khi bị người chơi khác giết trong PK, gửi quan hệ một chiều `[7, 7, 0, "PR_Enemy\n", victim, killer]` thêm kẻ giết vào danh sách cừu nhân của nạn nhân. | `pk.rs` (`settle_death`) → `social.rs` (`make_enemy_on_pk_death`) |
 
+---
+
+## Phần 30: Trung tâm thông báo hệ thống & lời mời góc phải dưới (`KUiSysMsgCentre`, `#383`)
+
+- **Nguồn RE:** `re/dump/game_y_unpacked.exe` (unpacked SHXT 2006 client) + `data/client/ui/ui3/系统消息.ini` + `data/client/spr/ui/系统消息图标/*.spr` + `data/client/ui/setting.ini`.
+- **Singleton & kích thước:** `KUiSysMsgCentre::m_pSelf` tại `0x005515c8`, kích thước đối tượng `0xd7c` byte.
+
+### 30.1 Các hàm chính của `KUiSysMsgCentre` (`0x43ff30..0x44151c`)
+
+| Hàm C++ gốc (`game_y_unpacked.exe`) | Địa chỉ | Kết luận từ disassembly |
+|---|---|---|
+| `KUiSysMsgCentre::OpenWindow` | `0x0043ff30` | Khởi tạo singleton `0x5515c8` (`0xd7c` byte), gọi `Initialize()` và hiển thị cửa sổ. |
+| `KUiSysMsgCentre::Initialize` | `0x0043ffc0` | Đọc `SysMsgMoveInterval` (`0x53a08c`, mặc định `20ms`, `data/client/ui/setting.ini` đặt `4`) và `SysMsgDisappearInterval` (`0x53a074`, mặc định `0x7530 = 30000ms = 30s`). |
+| `KUiSysMsgCentre::LoadScheme` | `0x00440180` | Nạp `系统消息.ini` (`0x53a0a0`): `[Main]` (`Left=560, Top=500, Width=240, Height=50`), `[MsgText]` (`0x53a0d8`, `Color=0,255,0`, `Font=12`), `NormalMsgColor` (`0x53a0b0`, `255,0,0`), và vòng lặp `MsgIcon_%d` (`0x53a0c0`, 6 slot `MsgIcon_1..6` tại `0x44027b`). |
+| `KUiSysMsgCentre::WndProc` | `0x004402f0` | Xử lý 1 nút duy nhất `m_MsgIconBtn` (`esi+0x17c`): **rê chuột** (`0x44039a`) hiện `[MsgText]`; **rời chuột** (`0x4403fb`) xoá `[MsgText]`; **click trái** (`0x440384`) gọi `PopupMsg(heap, 0, false)`; **click phải** (`0x440338`, `0x567`) gọi `DeleteMsgInHeap(heap, 0)` bỏ qua nhanh. |
+| `KUiSysMsgCentre::OnConfirmOperFinished` | `0x004404e0` | Xử lý kết quả 3 nút xác nhận (`0 = Đồng ý`, `1 = Cự tuyệt`, `2 = Xem nhẹ`): nút `2` chỉ xoá tin khỏi hàng đợi; nút `0/1` gửi phản hồi về server (mời đội `0x0d`, xin vào đội `0x0c`, kết bạn `0x27`, giao dịch `0x10`, bang hội `0x04/0x05`) rồi gọi `DeleteMsgInHeap`. |
+| `KUiSysMsgCentre::Breathe` | `0x00440740` | Quét 6 hàng đợi mỗi frame: chỉ các tin `byConfirmType == 1` (`SMCT_NONE`) tự hết hạn sau `(byPriority + 1) * SysMsgDisappearInterval` (`30s`); tin cần xác nhận (`byConfirmType != 1`) giữ nguyên cho tới khi người chơi xử lý. Đồng thời trượt icon mới vào từ mép phải (`-24px` mỗi `SysMsgMoveInterval`). |
+| `KUiSysMsgCentre::AMessageArrival` | `0x004407f0` | Nhận `KSystemMessage` (`0x88` byte + payload): `eType == 0` chuyển thẳng khung chat (`0x435e50`); `byConfirmType == 3` mở thẳng hộp thoại hồi sinh (`"Bạn đã bị trọng thương!"` / `"Về thành dưỡng sức"`); còn lại lọc trùng qua `FilterSameMsg` (`0x440950`) và đưa vào hàng đợi trượt vào góc phải dưới. |
+| `KUiSysMsgCentre::PopupMsg` | `0x00440d60` | Bảng nhảy `0x440f98` (`byConfirmType = 2..=16`): mở hộp thoại xác nhận 3 nút (`0x433240`) hoặc mở trực tiếp cửa sổ Trạng thái (`0x418050`), Kỹ năng (`0x41f060`), Tổ đội (`0x434730`), Chat riêng (`0x4178e0`). |
+| `KUiSysMsgCentre::DeleteMsgInHeap` | `0x00440fe0` | Xoá tin tại `(heap, idx)`, dồn hàng đợi và tự động hiện tin kế tiếp nếu còn. |
+| `KUiSysMsgCentre::PaintWindow` / `GetHighestPriorityHeap` | `0x00441260` / `0x004414e0` | Chỉ vẽ **1 nút tròn `24×24`** duy nhất ứng với hàng đợi có `byPriority` cao nhất: `byConfirmType != 1` **nhấp nháy** giữa Frame 0 (xanh lá) và Frame 1 (đỏ cam); `byConfirmType == 1` đứng yên Frame 0. Khi rê chuột vẽ nền đen mờ `0x10000000` phía sau `[MsgText]`. |
+
+### 30.2 Ánh xạ `eType` (biểu tượng) và `byConfirmType` (hành vi click)
+
+| `eType` | INI / Asset (`\Spr\Ui\系统消息图标\`) | Mô tả biểu tượng (2 frame `24×24`) | `byConfirmType` tiêu biểu |
+|---:|---|---|---|
+| `0` | *(chuyển thẳng khung chat)* | — | `SMT_NORMAL` |
+| `1` | `MsgIcon_1` — `系统.spr` | Dấu **`!`** màu vàng | `1` (thông báo tự tắt sau 30s), `2` (`SMCT_MSG_BOX`) |
+| `2` | `MsgIcon_2` — `升级.spr` | Hình người + mũi tên lên | `4` (mở `F3`), `5` (mở `F5`), `6` (mở cả `F3` + `F5`) |
+| `3` | `MsgIcon_3` — `组队.spr` | 2 hình người | `7` (`"%s mời Bạn gia nhập nhóm của họ"`), `8` (`"%s xin phép gia nhập nhóm của Bạn"`), `9` (mở `P`) |
+| `4` | `MsgIcon_4` — `聊天.spr` | Phong thư | `10` (chat riêng), `11` (`"%s hy vọng cùng với Bạn trở thành hảo hữu"`) |
+| `5` | `MsgIcon_5` — `任务.spr` | Lệnh bài nhiệm vụ | Tin cập nhật nhiệm vụ |
+| `6` | `MsgIcon_6` — `帮会.spr` | Cờ bang hội | `14` (xin vào bang), `15` (liên minh bang) |
+| `7` | `MsgIcon_7` — `交易.spr` *(có sẵn trong `系统消息.ini`)* | Túi tiền giao dịch | `12` (`"%s hy vọng cùng với Bạn giao dịch"`) |
+
+### 30.3 Thanh xác nhận 1 dòng ở góc phải dưới (`KUiInformation3`, `提示3.ini`)
+
+- **Gọi từ `KUiSysMsgCentre::PopupMsg`:** `0x440f47` gọi `0x433240` → `KUiInformation3::Show` (`0x4334f0..0x4337fc`, singleton `0x005505c8`), nạp `Ui/ui3/提示3.ini` (`0x0053969c`, chiết xuất từ `~/SHXT 2006/data/update01.pak`).
+- **Bố cục 1 dòng ngang duy nhất (`Height=18` trong `提示3.ini`):** đặt nối tiếp trên cùng một hàng ngang: `[Info]` (`Font=14`, `Color=202,230,171`) → `[FirstBtn]` (`Đồng ý`) → `[SecondBtn]` (`Cự tuyệt`) → `[BtnClose]` (`Xem nhẹ`), mỗi nút rộng `56`, `Font=14`, `Color=255,252,178`, rê chuột `OverColor=255,253,122` + viền đỏ `OverBorderColor=255,0,0`.
+- **Vị trí động (`0x433796..0x4337dd`):** gọi `Wnd_GetCursorPos` (`0x40da80`) rồi đặt `x = max(0, cursor_x - width)`, `y = max(0, cursor_y - height)` — tức thanh xác nhận hiện **ngay góc phải dưới phía trên biểu tượng thông báo**, không bao giờ bật bảng lớn giữa màn hình.
+
+
+
 
 

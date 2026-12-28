@@ -87,6 +87,8 @@ pub enum UiSurfaceKind {
     FriendPanel,
     FriendPopup,
     WhisperWindow,
+    SysMsgIcon,
+    SysMsgConfirm,
     NearbyPanel,
     RankPanel,
 }
@@ -678,7 +680,10 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
 /// key first; then one Esc closes all windows, and the system menu opens only when none was
 /// open. Other systems must not close a window on Esc: this one runs after them in the same
 /// frame, so it would then open the menu at once.
-pub fn handle_escape_key(mut p: EscapeParams) {
+pub fn handle_escape_key(
+    mut p: EscapeParams,
+    sysmsg: Res<crate::sysmsg_ui::SysMsgState>,
+) {
     if !p.f.in_game || !p.keys.just_pressed(KeyCode::Escape) {
         return;
     }
@@ -735,7 +740,12 @@ pub fn handle_escape_key(mut p: EscapeParams) {
     }
     // Both need an answer, and the original gives them the keyboard and ignores Esc
     // (`KUiMsgSel` for the NPC dialog, `KUiInformation` for the invite).
-    if p.dialog.open || p.team.invite.is_some() || p.team.trade_invite.is_some() || !p.friend.pending_invites.is_empty() {
+    if p.dialog.open
+        || p.team.invite.is_some()
+        || p.team.trade_invite.is_some()
+        || !p.friend.pending_invites.is_empty()
+        || sysmsg.active_confirm.is_some()
+    {
         return;
     }
     if !close_windows_in_game(&mut p) {
@@ -957,6 +967,7 @@ mod tests {
         world.init_resource::<QuestJournalState>();
         world.init_resource::<crate::team_ui::TeamState>();
         world.init_resource::<crate::friend_ui::FriendState>();
+        world.init_resource::<crate::sysmsg_ui::SysMsgState>();
         world.init_resource::<crate::rank_ui::RankState>();
         let mut schedule = Schedule::default();
         schedule.add_systems((crate::hud_ui::update_ui_input, handle_escape_key).chain());
