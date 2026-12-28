@@ -1,0 +1,2 @@
+Map	NoTeam	NoTownPortal	SafeX	SafeY	SafeRadius
+175	0	0	53440	101440	480

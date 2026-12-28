@@ -4256,6 +4256,7 @@ fn apply_spr_frame(
     };
     if sprite.image != img {
         sprite.image = img;
+        sprite.custom_size = files::draw_size(f);
     }
     let (cx, cy) = spr.ref_spot();
     tf.translation = Vec3::new(
@@ -5335,10 +5336,14 @@ fn sync_ground_drops(
             if loot.active.contains_key(&d.id) {
                 continue;
             }
-            let img_opt = obj_cat
+            let sprite_opt = obj_cat
                 .images
                 .get(&d.obj_idx)
-                .and_then(|p| files.spr(p).and_then(|spr| cache.get_or_insert(&mut images, p, &spr, 0)));
+                .and_then(|p| {
+                    let spr = files.spr(p)?;
+                    let img = cache.get_or_insert(&mut images, p, &spr, 0)?;
+                    Some(Sprite { custom_size: files::draw_size(spr.frame(0)?), ..Sprite::from_image(img) })
+                });
             let base_color = drop_label_color(d.is_money, d.quality);
             let (sx, sy) = snap_world_xy(d.x as f32, d.y as f32);
             let e = commands
@@ -5352,9 +5357,9 @@ fn sync_ground_drops(
                     GroundDropRoot,
                 ))
                 .with_children(|parent| {
-                    if let Some(img) = img_opt {
+                    if let Some(sprite) = sprite_opt {
                         parent.spawn((
-                            Sprite::from_image(img),
+                            sprite,
                             bevy::sprite::Anchor::CENTER,
                             Transform::from_xyz(0.0, 6.0, 0.0),
                         ));

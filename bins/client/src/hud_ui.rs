@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use crate::audio::{Audio, UiSound};
 use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::dialog_ui::DialogState;
-use crate::files::{full_frame_image, Files};
+use crate::files::{window_image, Files};
 use crate::ui::{Rect4, Section};
 use crate::ui_manager::{
     UiLayer, UiSurface, UiSurfaceKind, BOTTOM_HUD_H,
@@ -1766,7 +1766,7 @@ pub(crate) fn load_icon(
         return Some(h.clone());
     }
     let spr = files.spr(vpath)?;
-    let img = full_frame_image(&spr, 0)?;
+    let img = window_image(&spr, 0)?;
     let h = images.add(img);
     cache.insert(vpath.to_string(), h.clone());
     Some(h)

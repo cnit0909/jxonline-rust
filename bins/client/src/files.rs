@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use jx_data::Layer;
 use jx_pak::PakFile;
-use jx_spr::Spr;
+use jx_spr::{Sheet, Spr, SprFrame};
 
 /// Cheap to clone: region decoding runs on worker threads.
 #[derive(Resource, Clone)]
@@ -123,6 +124,31 @@ fn files_in(root: &Path) -> Vec<(String, PathBuf)> {
     found
 }
 
+/// The path of the RON file that can take the place of a `.spr` file.
+fn sheet_of(vpath: &str) -> Option<String> {
+    let (name, format) = vpath.rsplit_once('.')?;
+    format.eq_ignore_ascii_case("spr").then(|| format!("{name}.ron"))
+}
+
+/// The frames of a PNG file, with the RON text that describes them.
+fn read_sheet(png: &[u8], ron: &str) -> Result<Spr, String> {
+    let sheet = Sheet::parse(ron)?;
+    let image = Image::from_buffer(
+        png,
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::Default,
+        RenderAssetUsages::default(),
+    )
+    .map_err(|err| err.to_string())?;
+    let image = match image.texture_descriptor.format {
+        TextureFormat::Rgba8UnormSrgb => image,
+        _ => image.convert(TextureFormat::Rgba8UnormSrgb).ok_or("the colors of the picture are not supported")?,
+    };
+    sheet.cut(image.width(), image.height(), image.data.as_deref().unwrap_or_default())
+}
+
 impl Files {
     pub fn scan(root: &Path) -> Self {
         Self::scan_layers(&[], root)
@@ -148,12 +174,16 @@ impl Files {
         let mut index = HashMap::new();
         let mut hidden = HashSet::new();
         for layer in upper {
-            for (key, path) in files_in(&layer.dir) {
+            let files = files_in(&layer.dir);
+            // A `.spr` file of this layer also wins over a RON file of the lower layers.
+            let covered: Vec<String> = files.iter().filter_map(|(key, _)| sheet_of(key)).collect();
+            for (key, path) in files {
                 if !hidden.contains(&key) {
                     index.entry(key).or_insert(path);
                 }
             }
             hidden.extend(layer.hide.iter().cloned());
+            hidden.extend(covered);
         }
         let mut stack = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
@@ -257,7 +287,7 @@ impl FilesInner {
 
     pub fn exists(&self, vpath: &str) -> bool {
         let k = key(vpath);
-        if self.index.contains_key(&k) {
+        if self.index.contains_key(&k) || sheet_of(&k).is_some_and(|ron| self.index.contains_key(&ron)) {
             return true;
         }
         if self.hidden.contains(&k) {
@@ -315,6 +345,15 @@ impl FilesInner {
         self.read(vpath).map(|b| jx_data::decode_text_utf8_first(&b))
     }
 
+    /// `path/name.png` with `path/name.ron` takes the place of `path/name.spr`.
+    fn sheet(&self, vpath: &str) -> Option<Result<Spr, String>> {
+        let ron_path = sheet_of(vpath)?;
+        self.find(&ron_path)?;
+        let ron = self.text(&ron_path)?;
+        let png = self.read(&format!("{}png", ron_path.strip_suffix("ron")?));
+        Some(png.ok_or_else(|| "the PNG file is missing".to_string()).and_then(|png| read_sheet(&png, &ron)))
+    }
+
     /// Decode (and cache) a sprite without holding the cache lock during I/O or RLE decode.
     pub fn spr(&self, vpath: &str) -> Option<Arc<Spr>> {
         if vpath.trim().is_empty() {
@@ -324,18 +363,16 @@ impl FilesInner {
         if let Some(hit) = self.sprites.read().unwrap().get(&k) {
             return hit.clone();
         }
-        let loaded = match self.read(vpath) {
+        let loaded = match self.sheet(vpath).or_else(|| Some(jx_spr::decode(&self.read(vpath)?))) {
             None => {
                 warn!("missing sprite {vpath}");
                 None
             }
-            Some(b) => match jx_spr::decode(&b) {
-                Ok(s) => Some(Arc::new(s)),
-                Err(e) => {
-                    warn!("bad sprite {vpath}: {e}");
-                    None
-                }
-            },
+            Some(Ok(s)) => Some(Arc::new(s)),
+            Some(Err(e)) => {
+                warn!("bad sprite {vpath}: {e}");
+                None
+            }
         };
         let mut cache = self.sprites.write().unwrap();
         cache.entry(k).or_insert_with(|| loaded.clone()).clone()
@@ -352,13 +389,26 @@ pub fn rgba_image(w: u32, h: u32, data: Vec<u8>) -> Image {
     )
 }
 
-/// Tight frame image (`frame.width x frame.height`).
+/// The size on the screen of a frame whose image has another number of pixels.
+pub fn draw_size(f: &SprFrame) -> Option<Vec2> {
+    f.sharp.as_ref().map(|_| Vec2::new(f.width as f32, f.height as f32))
+}
+
+/// Tight frame image (`frame.width x frame.height`), or the sharp one. Draw it with [`draw_size`].
 pub fn frame_image(s: &Spr, frame: usize) -> Option<Image> {
     let f = s.frame(frame)?;
     if f.width == 0 || f.height == 0 {
         return None;
     }
+    if let Some(sharp) = &f.sharp {
+        return Some(rgba_image(sharp.width, sharp.height, sharp.rgba.clone()));
+    }
     Some(rgba_image(f.width as u32, f.height as u32, f.rgba.clone()))
+}
+
+/// Image for a window, which gives it a size: the sharp one, or else the full canvas.
+pub fn window_image(s: &Spr, frame: usize) -> Option<Image> {
+    if s.frame(frame)?.sharp.is_some() { frame_image(s, frame) } else { full_frame_image(s, frame) }
 }
 
 /// Full sprite canvas (`spr.width x spr.height`) with the frame placed at `(offset_x, offset_y)`.
@@ -422,6 +472,49 @@ mod tests {
         assert!(files.text("settings/MapList.ini").unwrap().contains("Cave"));
         assert!(!files.exists(r"\settings\goods.txt"));
         assert!(files.read(r"\settings\goods.txt").is_none() && files.find("settings/goods.txt").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A PNG file with one row of pixels.
+    fn png(rgba: &[u8]) -> Vec<u8> {
+        let image = rgba_image((rgba.len() / 4) as u32, 1, rgba.to_vec());
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.try_into_dynamic().unwrap().write_to(&mut out, bevy::image::ImageFormat::Png.as_image_crate_format().unwrap()).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn a_png_with_a_ron_file_takes_the_place_of_a_spr() {
+        let dir = std::env::temp_dir().join(format!("jx-client-sheet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let picture = png(&[200, 0, 0, 255, 200, 0, 0, 255, 0, 0, 100, 255, 0, 0, 100, 255]);
+        let ron = b"(frame: (2, 1), columns: 2, frames: 2, scale: 0.5, anchor: (2, 0))".as_slice();
+        for (path, bytes) in [
+            ("top/spr/old.spr", b"SPR".as_slice()),
+            ("low/spr/wolf.spr", b"SPR"),
+            ("low/spr/wolf.ron", ron),
+            ("low/spr/wolf.png", &picture),
+            ("low/spr/new.ron", ron),
+            ("low/spr/new.png", &picture),
+            ("low/spr/old.ron", ron),
+            ("low/spr/old.png", &picture),
+            ("low/spr/half.ron", ron),
+        ] {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let files = Files::mount(&[Layer { dir: dir.join("top"), hide: Default::default() }], &dir.join("low"), None);
+
+        let wolf = files.spr(r"\Spr\Wolf.spr").unwrap();
+        assert_eq!((wolf.width, wolf.height, wolf.frames.len(), wolf.ref_spot()), (1, 1, 2, (1, 0)));
+        assert_eq!(wolf.frames[1].rgba, [0, 0, 100, 255]);
+        assert_eq!(frame_image(&wolf, 1).unwrap().size(), UVec2::new(2, 1));
+        assert_eq!(draw_size(&wolf.frames[1]), Some(Vec2::new(1.0, 1.0)));
+
+        assert!(files.exists("spr/new.spr") && files.spr("spr/new.spr").is_some());
+        assert!(files.spr("spr/old.spr").is_none(), "the upper layer wins, and its file is not complete");
+        assert!(files.spr("spr/half.spr").is_none(), "the PNG file is missing");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use crate::files::{full_frame_image, Files};
+use crate::files::{full_frame_image, window_image, Files};
 
 pub const W: f32 = 800.0;
 pub const H: f32 = 600.0;
@@ -102,7 +102,7 @@ pub fn load_spr_frame(
     frame: usize,
 ) -> Option<Handle<Image>> {
     let spr = files.spr(vpath)?;
-    let img = full_frame_image(&spr, frame)?;
+    let img = window_image(&spr, frame)?;
     Some(images.add(img))
 }
 
@@ -116,7 +116,7 @@ pub fn load_spr_frames(
         return Vec::new();
     };
     (0..spr.frames.len())
-        .filter_map(|f| full_frame_image(&spr, f))
+        .filter_map(|f| window_image(&spr, f))
         .map(|im| images.add(im))
         .collect()
 }

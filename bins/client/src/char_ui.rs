@@ -15,7 +15,7 @@ use jx_spr::Spr;
 
 use crate::bitmap_font::{BitmapText, UiFont};
 use crate::audio::{Audio, UiSound};
-use crate::files::{full_frame_image, rgba_image, Files};
+use crate::files::{full_frame_image, rgba_image, window_image, Files};
 use crate::{Form, Net};
 
 const BG_BACKDROP: Color = Color::srgba(0.02, 0.02, 0.025, 0.72);
@@ -98,7 +98,7 @@ fn load_spr_single(
     vpath: &str,
 ) -> Option<Handle<Image>> {
     let spr = files.spr(vpath)?;
-    let img = full_frame_image(&spr, 0)?;
+    let img = window_image(&spr, 0)?;
     Some(images.add(img))
 }
 
@@ -108,9 +108,9 @@ fn load_spr_btn3(
     vpath: &str,
 ) -> Option<[Handle<Image>; 3]> {
     let spr = files.spr(vpath)?;
-    let f0 = full_frame_image(&spr, 0)?;
-    let f1 = full_frame_image(&spr, 1).or_else(|| full_frame_image(&spr, 0))?;
-    let f2 = full_frame_image(&spr, 2).or_else(|| full_frame_image(&spr, 0))?;
+    let f0 = window_image(&spr, 0)?;
+    let f1 = window_image(&spr, 1).or_else(|| window_image(&spr, 0))?;
+    let f2 = window_image(&spr, 2).or_else(|| window_image(&spr, 0))?;
     Some([images.add(f0), images.add(f1), images.add(f2)])
 }
 

@@ -12,7 +12,7 @@ use bevy::sprite::Anchor;
 use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
 use jx_spr::Spr;
 
-use crate::files::{frame_image, rgba_image, Files};
+use crate::files::{draw_size, frame_image, rgba_image, Files};
 
 pub const REGION_W: i32 = 512;
 pub const REGION_H: i32 = 512; // on screen
@@ -531,6 +531,11 @@ fn cached_frame_image(
     Some(h)
 }
 
+/// Draws the image of a frame in the size of the frame.
+fn frame_sprite(spr: &Spr, frame: usize, image: Handle<Image>) -> Sprite {
+    Sprite { custom_size: spr.frame(frame).and_then(draw_size), ..Sprite::from_image(image) }
+}
+
 fn anim_interval_secs(spr: &Spr) -> f32 {
     // SPR interval is milliseconds. Legacy foliage/tree sprites store 1 as "no explicit
     // interval", so use a gentle default sway speed for those.
@@ -690,7 +695,7 @@ fn spawn_prepared(
             };
             let idx = if cov.frame < handles.len() { cov.frame } else { 0 };
             let mut ent = commands.spawn((
-                Sprite::from_image(handles[idx].clone()),
+                frame_sprite(&spr, idx, handles[idx].clone()),
                 Anchor::TOP_LEFT,
                 Transform::from_translation(pos),
             ));
@@ -706,7 +711,7 @@ fn spawn_prepared(
             };
             let child = commands
                 .spawn((
-                    Sprite::from_image(handle),
+                    frame_sprite(&spr, cov.frame, handle),
                     Anchor::TOP_LEFT,
                     Transform::from_translation(pos),
                 ))
@@ -737,7 +742,7 @@ fn spawn_prepared(
                 continue;
             };
             let mut ent = commands.spawn((
-                Sprite::from_image(handles[idx].clone()),
+                frame_sprite(&spr, idx, handles[idx].clone()),
                 Anchor::TOP_LEFT,
                 Transform::from_translation(pos),
             ));
@@ -751,7 +756,7 @@ fn spawn_prepared(
             };
             commands
                 .spawn((
-                    Sprite::from_image(handle),
+                    frame_sprite(&spr, idx, handle),
                     Anchor::TOP_LEFT,
                     Transform::from_translation(pos),
                 ))

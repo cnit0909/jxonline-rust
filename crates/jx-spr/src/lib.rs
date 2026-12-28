@@ -4,12 +4,24 @@
 //! its own `width * height` RGBA buffer (for FRAME_DRAW / RU_T_IMAGE_4), keeping
 //! `offset_x`/`offset_y` so callers that need full-canvas placement can apply it.
 
+mod sheet;
+
+pub use sheet::Sheet;
+
 pub struct SprFrame {
     pub width: u16,
     pub height: u16,
     pub offset_x: i16,
     pub offset_y: i16,
     /// Tight RGBA8 pixels: `width as usize * height as usize * 4` bytes.
+    pub rgba: Vec<u8>,
+    /// The same picture with another number of pixels. It is only for drawing.
+    pub sharp: Option<Sharp>,
+}
+
+pub struct Sharp {
+    pub width: u32,
+    pub height: u32,
     pub rgba: Vec<u8>,
 }
 
@@ -18,6 +30,8 @@ pub struct Spr {
     pub height: u16,
     pub center_x: i16,
     pub center_y: i16,
+    /// The center counts also when it is (0, 0).
+    pub anchored: bool,
     pub directions: u16,
     pub interval: u16,
     pub frames: Vec<SprFrame>,
@@ -40,7 +54,7 @@ impl Spr {
 
     /// Reference spot (`RUIMAGE_RENDER_FLAG_REF_SPOT`), matching KRepresentShell2.cpp.
     pub fn ref_spot(&self) -> (i32, i32) {
-        if self.center_x != 0 || self.center_y != 0 {
+        if self.anchored || self.center_x != 0 || self.center_y != 0 {
             (self.center_x as i32, self.center_y as i32)
         } else if self.width > 160 {
             (160, 192)
@@ -101,6 +115,7 @@ pub fn decode(d: &[u8]) -> Result<Spr, String> {
             offset_x: 0,
             offset_y: 0,
             rgba: Vec::new(),
+            sharp: None,
         };
         if let Some(fd) = d.get(base + off..(base + off + len).min(d.len())) {
             if fd.len() >= 8 {
@@ -144,6 +159,7 @@ pub fn decode(d: &[u8]) -> Result<Spr, String> {
                     offset_x: ox,
                     offset_y: oy,
                     rgba,
+                    sharp: None,
                 };
             }
         }
@@ -154,6 +170,7 @@ pub fn decode(d: &[u8]) -> Result<Spr, String> {
         height,
         center_x,
         center_y,
+        anchored: false,
         directions,
         interval,
         frames,

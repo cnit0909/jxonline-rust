@@ -1,0 +1,8 @@
+{
+  "id": "sample",
+  "name": "Làng mẫu",
+  "base": "jx",
+  "start": { "map": 175, "x": 53440, "y": 101440 },
+  "server": ["server"],
+  "modules": []
+}
