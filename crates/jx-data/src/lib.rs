@@ -9,6 +9,7 @@ mod obstacle;
 mod pack;
 mod skill_names;
 mod tab;
+pub mod ten_file;
 mod text;
 mod vfs;
 

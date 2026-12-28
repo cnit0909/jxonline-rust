@@ -31,7 +31,7 @@ fn find_package_ini(dir: &Path) -> Option<PathBuf> {
 }
 
 fn pak_id(vpath: &str) -> u32 {
-    let mut s = vpath.replace('/', "\\");
+    let mut s = jx_data::ten_file::to_original(vpath).replace('/', "\\");
     while s.contains("\\\\") {
         s = s.replace("\\\\", "\\");
     }

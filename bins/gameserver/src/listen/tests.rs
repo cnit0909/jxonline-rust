@@ -1853,28 +1853,28 @@ fn useobj_original_showladder_signboards_emit_expected_boards() {
     };
     let board1 = objs
         .iter()
-        .find(|o| o.world == 53 && o.script.contains("巴陵县-告示牌1.lua"))
-        .expect("map 53 phải có vật thể cáo thị 巴陵县-告示牌1.lua")
+        .find(|o| o.world == 53 && o.script.contains("ba_lang_huyen-cao_thi_bai_1.lua"))
+        .expect("map 53 phải có vật thể cáo thị ba_lang_huyen-cao_thi_bai_1.lua")
         .clone();
     let board2 = objs
         .iter()
-        .find(|o| o.world == 53 && o.script.contains("巴陵县-告示牌2.lua"))
-        .expect("map 53 phải có vật thể cáo thị 巴陵县-告示牌2.lua")
+        .find(|o| o.world == 53 && o.script.contains("ba_lang_huyen-cao_thi_bai_2.lua"))
+        .expect("map 53 phải có vật thể cáo thị ba_lang_huyen-cao_thi_bai_2.lua")
         .clone();
     world.map_objs = objs;
 
     let mut next_id = world.map_objs.iter().map(|o| o.id).max().unwrap_or(0) + 1;
     let extra_cases = [
         (
-            r"\script\两湖区\南岳镇\obj\南岳镇-告示牌1.lua",
+            r"\script\luong_ho_khu\nam_nhac_tran\obj\nam_nhac_tran-cao_thi_bai_1.lua",
             "ladder_open 4 15",
         ),
         (
-            r"\script\西南北区\唐门\唐门\obj\西南北区-唐门-告示牌5.lua",
+            r"\script\tay_nam_bac_khu\duong_mon\duong_mon\obj\tay_nam_bac_khu-duong_mon-cao_thi_bai_5.lua",
             "ladder_open 7 18",
         ),
         (
-            r"\script\西南北区\江津村\地图obj\西南北区-江津村-告示牌4.lua",
+            r"\script\tay_nam_bac_khu\giang_tan_thon\dia_do_obj\tay_nam_bac_khu-giang_tan_thon-cao_thi_bai_4.lua",
             "ladder_open 2 3 7 9 18 20",
         ),
     ];
@@ -1908,7 +1908,7 @@ fn useobj_original_showladder_signboards_emit_expected_boards() {
     assert!(
         board2_resp.lines().next() == Some("ladder_open 2 3 6 17")
             && board2_resp.ends_with("dlg_close\nok useobj\n"),
-        "unexpected response for 巴陵县-告示牌2.lua:\n{board2_resp}"
+        "unexpected response for ba_lang_huyen-cao_thi_bai_2.lua:\n{board2_resp}"
     );
     for (id, expected, script) in extra_objs {
         let resp = ask(&format!("useobj {id}"));
@@ -1930,7 +1930,7 @@ fn useobj_original_showladder_signboards_emit_expected_boards() {
         board1_resp.contains("dlg_text Nha môn thông cáo\n")
             && board1_resp.contains("dlg_end\n")
             && board1_resp.ends_with("ok useobj\n"),
-        "unexpected response for 巴陵县-告示牌1.lua:\n{board1_resp}"
+        "unexpected response for ba_lang_huyen-cao_thi_bai_1.lua:\n{board1_resp}"
     );
 
     let mut boards = vec![Vec::new(); LADDER_COUNT];

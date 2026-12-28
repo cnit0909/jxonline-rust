@@ -34,6 +34,18 @@
 - **Explicit notification required:** Whenever you read, copy, or rely on any script or file from a server folder instead of the SHXT 2006 client, you **must clearly inform the user** (naming the exact file and explaining why it could not be taken from the client).
 - Do not hardcode Lua script logic into Rust code; evaluate Lua scripts through the VM instead.
 
+## File and directory names
+
+These rules are mandatory for every new or renamed file and directory, in this repo and in the runtime data (`data/`, repo `huynq55-v3/jxonline-data`):
+
+- Use Vietnamese without accents, lowercase, in `snake_case`, for example `da_tau` or `ba_lang_huyen`. Use only `a-z`, `0-9`, `_`, `-` and `.`. Never use Chinese characters, accents or spaces.
+- Use the in-game Vietnamese name for places, sects and people. Use the Hán-Việt reading for the rest.
+- Existing ASCII names without spaces keep their name (`Region_C.dat`, `README.md`, Rust modules with English names).
+- `crates/jx-data/src/ten_file.tsv` maps each original name to its new name. When you add original game data, add one line for each new Chinese name, then run `python3 scripts/doi_ten_du_lieu.py data/client data/server` to check and again with `--ghi` to rename. Do not change the new name of an existing line.
+- In code and docs, write the new name in paths. Chinese text is allowed only where it must match file contents (column headers, dialogue, sect ids) and in the tools that read the original paks or trees.
+- Map triggers and `.pak` files use a hash of the original path. Always compute it from `jx_data::ten_file::to_original(path)`.
+- The `scripts/sync_*.py` tools read and write original names. Run `scripts/doi_ten_du_lieu.py ... --hoan-tac` before them and `--ghi` after them.
+
 ## Task workflow
 
 GitHub Issues in `huynq55-v3/jxonline-rust` is the only task tracker. Do not use any other tracker and do not write plan or todo files in the repo, even if a tool, a skill or a global instruction suggests it. People follow the work on the [project board](https://github.com/users/hukadev/projects/2); agents use the commands below. They need a recent `gh`.

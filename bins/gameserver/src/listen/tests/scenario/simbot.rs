@@ -387,7 +387,7 @@ fn cash_of(sc: &ScenarioWorld) -> i32 {
 fn bot_walks_through_an_exit_to_its_training_map() {
     // Nam Nhạc trấn, where the exit script of Ba Lăng huyện puts a player.
     let Some(mut sc) = traveller(&[53, 54], 20, 0) else { return };
-    let script = sc.world.root.lock().unwrap().read_text(r"\script\两湖区\巴陵县\trap\巴陵县to南岳镇.lua").unwrap();
+    let script = sc.world.root.lock().unwrap().read_text(r"\script\luong_ho_khu\ba_lang_huyen\trap\ba_lang_huyen_to_nam_nhac_tran.lua").unwrap();
     let args = script.split("NewWorld").nth(1).unwrap().split(['(', ')']).nth(1).unwrap().to_string();
     let to: Vec<i32> = args.split(',').map(|v| v.trim().parse().unwrap()).collect();
     assert_eq!(to[0], 54);
@@ -418,10 +418,10 @@ fn bot_walks_through_an_exit_to_its_training_map() {
         crate::module::simbot::lock_host(&sc.world).as_mut().unwrap().snapshot.bots[i].level = 20;
     }
 
-    let gates: Vec<(i32, i32)> = ["东", "南", "西", "北"]
+    let gates: Vec<(i32, i32)> = ["dong", "nam", "tay", "bac"]
         .iter()
         .flat_map(|side| {
-            let path = format!(r"\script\两湖区\巴陵县\trap\巴陵县{side}门.lua");
+            let path = format!(r"\script\luong_ho_khu\ba_lang_huyen\trap\ba_lang_huyen_{side}_mon.lua");
             let text = sc.world.root.lock().unwrap().read_text(&path).unwrap();
             text.lines().filter_map(parse_set_pos_args).map(|(x, y)| (x * 32, y * 32)).collect::<Vec<_>>()
         })

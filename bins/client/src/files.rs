@@ -37,8 +37,9 @@ pub struct FilesInner {
     sprites: RwLock<HashMap<String, Option<Arc<Spr>>>>,
 }
 
+/// Khóa chung cho tên gốc và tên mới của cùng một file.
 pub fn key(vpath: &str) -> String {
-    let mut s = vpath.replace('\\', "/").to_lowercase();
+    let mut s = jx_data::ten_file::to_new(vpath).replace('\\', "/").to_lowercase();
     while s.contains("//") {
         s = s.replace("//", "/");
     }
@@ -47,7 +48,7 @@ pub fn key(vpath: &str) -> String {
 
 /// Convert a virtual path (UTF-8, `/` or `\`) into its XPack GBK hash ID (`KPakList::FileNameToId`).
 pub fn pak_id(vpath: &str) -> u32 {
-    let mut s = vpath.replace('/', "\\");
+    let mut s = jx_data::ten_file::to_original(vpath).replace('/', "\\");
     while s.contains("\\\\") {
         s = s.replace("\\\\", "\\");
     }
@@ -278,7 +279,9 @@ impl FilesInner {
         let rel = path.strip_prefix(&self.root).ok()?.to_string_lossy();
         let k = key(&rel);
         if !self.index.contains_key(&k) && !self.hidden.contains(&k) {
-            if let Ok(bytes) = std::fs::read(path) {
+            let names = [jx_data::ten_file::to_new(&rel), jx_data::ten_file::to_original(&rel)];
+            let other = names.iter().map(|name| self.root.join(name.as_ref()));
+            if let Some(bytes) = std::iter::once(path.to_path_buf()).chain(other).find_map(|p| std::fs::read(p).ok()) {
                 return Some(bytes);
             }
         }
@@ -347,7 +350,8 @@ impl FilesInner {
 
     /// `path/name.png` with `path/name.ron` takes the place of `path/name.spr`.
     fn sheet(&self, vpath: &str) -> Option<Result<Spr, String>> {
-        let ron_path = sheet_of(vpath)?;
+        // By the key: a map file can name the sprite with its original name.
+        let ron_path = sheet_of(&key(vpath))?;
         self.find(&ron_path)?;
         let ron = self.text(&ron_path)?;
         let png = self.read(&format!("{}png", ron_path.strip_suffix("ron")?));
@@ -499,6 +503,8 @@ mod tests {
             ("low/spr/old.ron", ron),
             ("low/spr/old.png", &picture),
             ("low/spr/half.ron", ron),
+            ("low/spr/tuyet_thach.ron", ron),
+            ("low/spr/tuyet_thach.png", &picture),
         ] {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -515,6 +521,7 @@ mod tests {
         assert!(files.exists("spr/new.spr") && files.spr("spr/new.spr").is_some());
         assert!(files.spr("spr/old.spr").is_none(), "the upper layer wins, and its file is not complete");
         assert!(files.spr("spr/half.spr").is_none(), "the PNG file is missing");
+        assert!(files.spr(r"\spr\雪石.spr").is_some(), "a map file names the sprite with its original name");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -537,6 +544,13 @@ mod tests {
         assert_eq!(pak_id(r"\settings\武器物理攻击对照表.txt"), 0x4330_f15f);
         assert_eq!(pak_id("settings/武器物理攻击对照表.txt"), 0x4330_f15f);
         assert_eq!(pak_id(r"\\SETTINGS//武器物理攻击对照表.TXT"), 0x4330_f15f);
+    }
+
+    #[test]
+    fn new_names_share_key_and_pak_id_with_original_names() {
+        let (old, new) = (r"\maps\两湖区\巴陵县\a.dat", "maps/luong_ho_khu/ba_lang_huyen/a.dat");
+        assert_eq!(key(old), key(new));
+        assert_eq!(pak_id(old), pak_id(new));
     }
 
     #[test]

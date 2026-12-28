@@ -22,7 +22,7 @@ fn money(role: &RoleData) -> i64 {
     i64::from(role.cash) + i64::from(role.store_cash)
 }
 
-/// Offset of a sect in its block of boards, in the order of the titles in `\Ui\排名ID.ini`:
+/// Offset of a sect in its block of boards, in the order of the titles in `\Ui\bai_danh_id.ini`:
 /// Shaolin, no sect, then the other nine. The original put characters without a sect on the
 /// Shaolin board and left theirs empty.
 fn sect_offset(role: &RoleData) -> usize {

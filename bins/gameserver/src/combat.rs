@@ -4066,8 +4066,8 @@ mod tests {
             level: 30,
             cur_frame: 0,
             kind: 0,
-            script: r"\script\江南区\罗霄山\罗霄山
-pc\战斗_wul20_罗宵七鬼.lua".into(),
+            script: r"\script\giang_nam_khu\la_tieu_son\la_tieu_son
+pc\chien_dau_wul20_la_tieu_that_quy.lua".into(),
             hp: 5,
             hp_max: 500,
             exp: 350,
@@ -4179,8 +4179,8 @@ pc\战斗_wul20_罗宵七鬼.lua".into(),
         assert_eq!(deaths[0].exp, 350);
         assert_eq!(
             deaths[0].script,
-            r"\script\江南区\罗霄山\罗霄山
-pc\战斗_wul20_罗宵七鬼.lua"
+            r"\script\giang_nam_khu\la_tieu_son\la_tieu_son
+pc\chien_dau_wul20_la_tieu_that_quy.lua"
         );
         assert!(deaths[0].has_drops);
     }

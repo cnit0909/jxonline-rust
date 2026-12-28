@@ -250,7 +250,7 @@ pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
         if script_len > 128 || pos + script_len > blob.len() {
             break;
         }
-        let script = text_field(&blob[pos..pos + script_len]);
+        let script = jx_data::ten_file::to_new(&text_field(&blob[pos..pos + script_len])).into_owned();
         pos += script_len;
         npcs.push(NpcSpawn {
             template,
@@ -292,7 +292,7 @@ pub fn objs_in_region(bytes: &[u8]) -> Vec<MapObjSpawn> {
         if script_len > 256 || pos + script_len > blob.len() {
             break;
         }
-        let script = text_field(&blob[pos..pos + script_len]);
+        let script = jx_data::ten_file::to_new(&text_field(&blob[pos..pos + script_len])).into_owned();
         pos += script_len;
         out.push(MapObjSpawn {
             data_id,

@@ -289,7 +289,7 @@ pub struct SocialData {
     /// Blacklist (`UnitBtnOther` / "Sổ bìa đen"): blocks whispers and friend invites.
     #[serde(default)]
     pub blacklist: Vec<String>,
-    /// Invisible status toggle (`Invisible` in `聊天主窗口.ini`).
+    /// Invisible status toggle (`Invisible` in `lieu_thien_chu_song_khau.ini`).
     #[serde(default)]
     pub invisible: bool,
 }

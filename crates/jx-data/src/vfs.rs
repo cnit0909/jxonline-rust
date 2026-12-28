@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::pack::Layer;
+use crate::ten_file;
 use crate::text::decode_text_utf8_first;
 
 #[derive(Debug)]
@@ -86,6 +87,12 @@ impl DataRoot {
         self.resolve(virtual_path)
     }
 
+    /// Filesystem path for a virtual folder, with the same lookup as [`Self::path`].
+    pub fn dir(&self, virtual_path: &str) -> Option<PathBuf> {
+        let key = normalize(virtual_path);
+        self.layers.iter().find_map(|layer| find_under(&layer.dir, &key).filter(|path| path.is_dir()))
+    }
+
     pub fn read(&self, virtual_path: &str) -> Result<Vec<u8>, DataError> {
         let path = self
             .resolve(virtual_path)
@@ -97,7 +104,7 @@ impl DataRoot {
         Ok(decode_text_utf8_first(&self.read(virtual_path)?))
     }
 
-    /// Relative paths under `prefix`, using `/`, lowercase. Walks only that folder.
+    /// Relative paths under `prefix`, using `/`, lowercase, with the names of `ten_file`. Walks only that folder.
     pub fn list_under(&self, prefix: &str) -> Vec<String> {
         let mut found: Vec<String> = self.files_under(prefix).into_iter().map(|(key, _)| key).collect();
         found.sort_unstable();
@@ -114,6 +121,9 @@ impl DataRoot {
             let mut files = Vec::new();
             if let Some(dir) = find_under(&layer.dir, &prefix).filter(|path| path.is_dir()) {
                 let _ = walk_files(&dir, &prefix, &mut files);
+            }
+            for (key, _) in &mut files {
+                *key = normalize(key);
             }
             files.retain(|(key, _)| !taken.contains(key));
             taken.extend(files.iter().map(|(key, _)| key.clone()));
@@ -146,9 +156,14 @@ fn find_under(root: &Path, key: &str) -> Option<PathBuf> {
         if part == "." || part == ".." {
             return None;
         }
-        current = find_child(&current, part)?;
+        current = find_named(&current, part)?;
     }
     Some(current)
+}
+
+/// Tìm theo đúng tên, rồi theo tên còn lại trong bảng `ten_file` (tên gốc hoặc tên mới).
+fn find_named(dir: &Path, name: &str) -> Option<PathBuf> {
+    find_child(dir, name).or_else(|| find_child(dir, ten_file::other_name(name)?))
 }
 
 fn find_child(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -191,9 +206,9 @@ fn walk_files(dir: &Path, prefix: &str, found: &mut Vec<(String, PathBuf)>) -> i
     Ok(())
 }
 
+/// Khóa chung của một file: chữ thường, dấu `/`, tên mới theo `ten_file`.
 pub fn normalize(virtual_path: &str) -> String {
-    virtual_path
-        .trim()
+    ten_file::to_new(virtual_path.trim())
         .trim_matches(['\\', '/'])
         .replace('\\', "/")
         .to_ascii_lowercase()
@@ -273,6 +288,22 @@ mod tests {
         let gone = Layer { dir: std::env::temp_dir().join("jx-data-no-such-layer"), hide: HashSet::new() };
         assert!(DataRoot::open_layers(vec![gone]).is_err());
         assert!(DataRoot::open_layers(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn original_and_new_names_open_the_same_file() {
+        for (on_disk, asked) in [("巴陵县", "ba_lang_huyen"), ("ba_lang_huyen", "巴陵县")] {
+            let dir = std::env::temp_dir().join(format!("jx-data-vfs-ten-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("maps").join(on_disk)).unwrap();
+            fs::write(dir.join("maps").join(on_disk).join("a.txt"), b"ok").unwrap();
+            let root = DataRoot::open(&dir).unwrap();
+            for name in [on_disk, asked] {
+                assert_eq!(root.read_text(&format!(r"\maps\{name}\a.txt")).unwrap(), "ok");
+                assert_eq!(root.list_under(&format!("maps/{name}")).len(), 1);
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

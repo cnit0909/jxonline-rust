@@ -44,8 +44,8 @@ pub fn load_worlds(root: &DataRoot) -> Vec<WorldSlot> {
         let id = worldset.get_int("World", &format!("World{index:02}"), 0);
         let folder = maplist
             .get("List", &id.to_string())
-            .unwrap_or("")
-            .to_string();
+            .map(|f| jx_data::ten_file::to_new(f).into_owned())
+            .unwrap_or_default();
         let state = if folder.is_empty() {
             WorldState::NoFolder
         } else {

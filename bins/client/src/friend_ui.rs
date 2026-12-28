@@ -1,9 +1,9 @@
-//! Authentic SHXT 2006 Friend window (`F6` / HUD `"Friend"`, `聊天主窗口.ini` / `KUiChatCentre`)
-//! and 1-on-1 private chat dialog (`你一句我一句聊天.ini`, `MaxLen = 245`).
+//! Authentic SHXT 2006 Friend window (`F6` / HUD `"Friend"`, `lieu_thien_chu_song_khau.ini` / `KUiChatCentre`)
+//! and 1-on-1 private chat dialog (`ni_nhat_cu_nga_nhat_cu_lieu_thien.ini`, `MaxLen = 245`).
 //!
 //! RE reference: `re/dump/game_y_unpacked.exe` (`RE.md` Phần 29.2):
 //! - 4 unit tabs: `Hảo hữu`, `Thân nhân` (brothers + mate), `Cừu nhân`, `Khác` (blacklist).
-//! - Member colors from `聊天主窗口.ini` `[MemberList]`: online `(255, 255, 0)`, offline `(0, 135, 133)`.
+//! - Member colors from `lieu_thien_chu_song_khau.ini` `[MemberList]`: online `(255, 255, 0)`, offline `(0, 135, 133)`.
 //! - Two 3-item right-click menus (`0x5391e8..0x5391ff`):
 //!   - Group: `Nhóm mới lập`, `Nhóm trùng tên`, `Lược bỏ nhóm`.
 //!   - Member: `Gửi tin tức`, `Lược bỏ`, `Di động đến nhóm khác`.
@@ -30,7 +30,7 @@ use crate::{Form, Net};
 pub const DEFAULT_FRIEND_GROUP: &str = "Hảo hữu";
 pub const WHISPER_MAX_LEN: usize = 245;
 
-// Exact SHXT 2006 `聊天主窗口.ini` colors.
+// Exact SHXT 2006 `lieu_thien_chu_song_khau.ini` colors.
 pub const COLOR_ONLINE: Color = Color::srgb_u8(255, 255, 0);
 pub const COLOR_OFFLINE: Color = Color::srgb_u8(0, 135, 133);
 const COLOR_SELECTED: Color = Color::srgb_u8(0, 255, 0);
@@ -48,12 +48,12 @@ const PANEL_BG: Color = Color::srgba(0.07, 0.07, 0.06, 0.96);
 const BORDER_GOLD: Color = Color::srgba(0.86, 0.70, 0.36, 0.90);
 const HOVER_BG: Color = Color::srgba(0.70, 0.56, 0.28, 0.35);
 
-// Exact geometry from `聊天主窗口.ini` & real `.spr` frame headers:
-// - `好友qq－上部分.spr`: 124x80 (y=0..24 "LIÊN LẠC", y=27..40 & 46..59 4 unit slots, y=67..77 ScrollUp)
-// - `好友qq－中部分.spr`: 120x14 (clean interior rows y=1..12 tiled into a seamless 124x140 body)
-// - `好友qq－下部分.spr`: 124x76, cropped from y=13..76 (63px starting on the black bar above ScrollDown:
+// Exact geometry from `lieu_thien_chu_song_khau.ini` & real `.spr` frame headers:
+// - `hao_huu_qq-thuong_bo_phan.spr`: 124x80 (y=0..24 "LIÊN LẠC", y=27..40 & 46..59 4 unit slots, y=67..77 ScrollUp)
+// - `hao_huu_qq-trung_bo_phan.spr`: 120x14 (clean interior rows y=1..12 tiled into a seamless 124x140 body)
+// - `hao_huu_qq-ha_bo_phan.spr`: 124x76, cropped from y=13..76 (63px starting on the black bar above ScrollDown:
 //   y=3..13 ScrollDown, y=17..35 Invisible, y=41..59 Find/Close)
-// - `通用拖动条.spr`: 13x27 scrollbar thumb on the right edge of the list (x=108..118).
+// - `thong_dung_tha_dong_dieu.spr`: 13x27 scrollbar thumb on the right edge of the list (x=108..118).
 const SCALE: f32 = 1.24;
 const MAIN_W: f32 = 124.0;
 const TOP_H: f32 = 80.0;
@@ -71,20 +71,20 @@ const SCROLL_THUMB_H: f32 = 22.0;
 const PANEL_TOP_BELOW_MINIMAP: f32 = 188.0;
 const PANEL_LAYER: i32 = UiLayer::POPUP - 1;
 
-const SPR_TOP: &str = r"\Spr\Ui3\好友qq\好友QQ－上部分.spr";
-const SPR_MID: &str = r"\Spr\Ui3\好友qq\好友QQ－中部分.spr";
-const SPR_TAIL: &str = r"\Spr\Ui3\好友qq\好友QQ－下部分.spr";
-const SPR_GROUP: &str = r"\Spr\Ui3\好友qq\好友QQ－组按钮.spr";
-const SPR_FIND: &str = r"\Spr\Ui3\好友qq\好友－查找.spr";
-const SPR_CLOSE: &str = r"\Spr\Ui3\好友qq\好友－关闭.spr";
-const SPR_SCROLL_UP: &str = r"\Spr\Ui3\好友qq\QQ主界面向上按钮.spr";
-const SPR_SCROLL_DOWN: &str = r"\Spr\Ui3\好友qq\QQ主界面向下按钮.spr";
-const SPR_INVISIBLE: &str = r"\Spr\Ui3\好友qq\好友－隐身.spr";
-const SPR_SCROLL_THUMB: &str = r"\Spr\Ui3\好友qq\通用拖动条.spr";
+const SPR_TOP: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu_qq-thuong_bo_phan.spr";
+const SPR_MID: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu_qq-trung_bo_phan.spr";
+const SPR_TAIL: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu_qq-ha_bo_phan.spr";
+const SPR_GROUP: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu_qq-to_nut.spr";
+const SPR_FIND: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu-tra_trao.spr";
+const SPR_CLOSE: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu-quan_be.spr";
+const SPR_SCROLL_UP: &str = r"\Spr\Ui3\hao_huu_qq\qq_chu_gioi_dien_huong_thuong_nut.spr";
+const SPR_SCROLL_DOWN: &str = r"\Spr\Ui3\hao_huu_qq\qq_chu_gioi_dien_huong_ha_nut.spr";
+const SPR_INVISIBLE: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu-an_than.spr";
+const SPR_SCROLL_THUMB: &str = r"\Spr\Ui3\hao_huu_qq\thong_dung_tha_dong_dieu.spr";
 
 const WHISPER_ROWS: usize = 8;
 
-/// The 4 SHXT 2006 relationship units in `聊天主窗口.ini`.
+/// The 4 SHXT 2006 relationship units in `lieu_thien_chu_song_khau.ini`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FriendUnit {
     #[default]
@@ -107,7 +107,7 @@ impl FriendUnit {
     }
 
     fn rect(self) -> (f32, f32, f32, f32) {
-        // Exact `[UnitBtn*]` coordinates inside `好友qq－上部分.spr` (124x80) from `聊天主窗口.ini`.
+        // Exact `[UnitBtn*]` coordinates inside `hao_huu_qq-thuong_bo_phan.spr` (124x80) from `lieu_thien_chu_song_khau.ini`.
         match self {
             Self::Friend => (5.0, 27.0, 55.0, 13.0),
             Self::Brother => (64.0, 27.0, 55.0, 13.0),
@@ -264,7 +264,7 @@ pub fn decode_wire_token(s: &str) -> String {
     s.trim().replace('_', " ")
 }
 
-/// Returns the authentic SHXT 2006 color for a member row (`聊天主窗口.ini` `[MemberList]`).
+/// Returns the authentic SHXT 2006 color for a member row (`lieu_thien_chu_song_khau.ini` `[MemberList]`).
 pub fn member_color(online: bool, selected: bool, hovered: bool) -> Color {
     if selected {
         COLOR_SELECTED
@@ -305,7 +305,7 @@ impl FriendState {
         false
     }
 
-    /// Opens the 1-on-1 whisper dialog (`你一句我一句聊天.ini`) for `peer` and prefills `/<peer> ` in main chat.
+    /// Opens the 1-on-1 whisper dialog (`ni_nhat_cu_nga_nhat_cu_lieu_thien.ini`) for `peer` and prefills `/<peer> ` in main chat.
     pub fn open_whisper_for(&mut self, peer: &str, chat: &mut ChatState) {
         let clean = decode_wire_token(peer);
         if clean.is_empty() {
@@ -766,9 +766,9 @@ fn s(v: f32) -> f32 {
     (v * SCALE).round()
 }
 
-/// Builds a seamless `124 x h_px` middle body image from `好友QQ－中部分.spr` (120x14):
+/// Builds a seamless `124 x h_px` middle body image from `hao_huu_qq-trung_bo_phan.spr` (120x14):
 /// pads 2 transparent pixels on left & right so the outer black border aligns pixel-for-pixel
-/// with `好友QQ－上部分.spr` and `好友QQ－下部分.spr` (124px wide), and repeats only the clean
+/// with `hao_huu_qq-thuong_bo_phan.spr` and `hao_huu_qq-ha_bo_phan.spr` (124px wide), and repeats only the clean
 /// interior rows (`y = 1..13`) so no dark horizontal splice seams appear between rows.
 fn build_seamless_mid_image(files: &Files, images: &mut Assets<Image>, h_px: u32) -> Handle<Image> {
     let Some(spr) = files.spr(SPR_MID) else {
@@ -837,7 +837,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
     let tail_h_px = s(TAIL_CROP_H);
     let panel_h_px = tail_y_px + tail_h_px;
 
-    // 1. Main Friend Panel (`聊天主窗口.ini`), positioned cleanly below the minimap.
+    // 1. Main Friend Panel (`lieu_thien_chu_song_khau.ini`), positioned cleanly below the minimap.
     commands
         .spawn((
             Node {
@@ -855,7 +855,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             FriendPanelRoot,
         ))
         .with_children(|root| {
-            // Top frame art (`好友QQ－上部分.spr`, 124 x 80: header "LIÊN LẠC" + 4 unit slots + ScrollUp strip).
+            // Top frame art (`hao_huu_qq-thuong_bo_phan.spr`, 124 x 80: header "LIÊN LẠC" + 4 unit slots + ScrollUp strip).
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -879,7 +879,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 },
                 ImageNode { image: mid_img, ..default() },
             ));
-            // Bottom frame art (`好友QQ－下部分.spr` cropped from y=13..76: black bar + ScrollDown + Invisible + Find/Close).
+            // Bottom frame art (`hao_huu_qq-ha_bo_phan.spr` cropped from y=13..76: black bar + ScrollDown + Invisible + Find/Close).
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -892,7 +892,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 ImageNode { image: tail_img, ..default() },
             ));
 
-            // Buttons placed at exact `聊天主窗口.ini` pixel coordinates inside Top (80px) & Tail (y=13..76).
+            // Buttons placed at exact `lieu_thien_chu_song_khau.ini` pixel coordinates inside Top (80px) & Tail (y=13..76).
             let mut spawn_spr_btn = |btn: FriendPanelBtn, left: f32, top_exact: f32, w: f32, h: f32, frames: Vec<Handle<Image>>| {
                 let first = frames.first().cloned().unwrap_or_default();
                 root.spawn((
@@ -958,7 +958,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 });
             }
 
-            // Right-edge vertical scrollbar track + draggable `通用拖动条.spr` thumb.
+            // Right-edge vertical scrollbar track + draggable `thong_dung_tha_dong_dieu.spr` thumb.
             let track_h_px = mid_h_px - 4.0;
             root.spawn((
                 Node {
@@ -989,7 +989,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 ));
             });
 
-            // 4 Unit tabs sitting transparently inside the 4 recessed dark slots of `好友QQ－上部分.spr`.
+            // 4 Unit tabs sitting transparently inside the 4 recessed dark slots of `hao_huu_qq-thuong_bo_phan.spr`.
             for unit in FriendUnit::ALL {
                 let (x, y, w, h) = unit.rect();
                 root.spawn((
@@ -1082,7 +1082,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             });
         });
 
-    // 3. Right-click Context Menu (SHXT `弹出说明文字.ini` `[Menu]` emerald-green style).
+    // 3. Right-click Context Menu (SHXT `dan_xuat_thuyet_minh_van_tu.ini` `[Menu]` emerald-green style).
     commands
         .spawn((
             Node {
@@ -1204,7 +1204,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             });
         });
 
-    // 5. 1-on-1 Whisper Dialog (`你一句我一句聊天.ini`, 327 x 246, MaxLen=245).
+    // 5. 1-on-1 Whisper Dialog (`ni_nhat_cu_nga_nhat_cu_lieu_thien.ini`, 327 x 246, MaxLen=245).
     commands
         .spawn((
             Node {
@@ -2124,7 +2124,7 @@ pub(crate) fn sync_friend_overlays(
         }
     }
 
-    // 1-on-1 Whisper Dialog (`你一句我一句聊天.ini`).
+    // 1-on-1 Whisper Dialog (`ni_nhat_cu_nga_nhat_cu_lieu_thien.ini`).
     let show_whisper = f.in_game && state.whisper_box.is_some();
     for mut node in &mut whisper_root_q {
         node.display = if show_whisper { Display::Flex } else { Display::None };
@@ -2161,10 +2161,10 @@ pub(crate) fn sync_friend_overlays(
     }
 }
 
-/// Loads `聊天主窗口.ini` to verify SHXT 2006 geometry & color definitions (used in tests).
+/// Loads `lieu_thien_chu_song_khau.ini` to verify SHXT 2006 geometry & color definitions (used in tests).
 #[cfg(test)]
 fn load_friend_ini(files: &Files) -> Ini {
-    Ini::load(files, "聊天主窗口")
+    Ini::load(files, "lieu_thien_chu_song_khau")
 }
 
 #[cfg(test)]
@@ -2189,7 +2189,7 @@ mod tests {
         assert!(st.is_friend("Bob"));
         assert!(st.is_blacklisted("Spammer"));
 
-        // Online/offline colors match `聊天主窗口.ini`: `(255,255,0)` vs `(0,135,133)`.
+        // Online/offline colors match `lieu_thien_chu_song_khau.ini`: `(255,255,0)` vs `(0,135,133)`.
         assert_eq!(member_color(true, false, false), Color::srgb_u8(255, 255, 0));
         assert_eq!(member_color(false, false, false), Color::srgb_u8(0, 135, 133));
 

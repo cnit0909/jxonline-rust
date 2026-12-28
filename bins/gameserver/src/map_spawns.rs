@@ -89,7 +89,7 @@ fn read_row(table: &TabFile, row: usize) -> Option<PlacedNpc> {
         cell_x: text("CellX")?.parse().ok()?,
         cell_y: text("CellY")?.parse().ok()?,
         name: text("Name")?.to_string(),
-        script: text("Script")?.to_string(),
+        script: jx_data::ten_file::to_new(text("Script")?).into_owned(),
     })
 }
 
@@ -124,7 +124,7 @@ mod tests {
         let npc = &maps[0].npcs[0];
         assert_eq!((npc.name.as_str(), npc.template, npc.level, npc.kind), ("Long Ngũ", 663, 80, 3));
         assert_eq!((npc.x, npc.y), (1618 * 32, 3169 * 32));
-        assert_eq!(npc.script, r"\script\task\newtask\education\路人_龙五.lua");
+        assert_eq!(npc.script, r"\script\task\newtask\education\lo_nhan_long_ngu.lua");
     }
 
     #[test]

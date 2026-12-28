@@ -41,7 +41,7 @@ const DRAFT_MAX: usize = 80;
 const MENU_ROW: Vec2 = Vec2::new(134.0, 22.0);
 const CHECK_BTN_SIZE: f32 = 16.0;
 const TAB_H: f32 = 14.0;
-/// Authentic SHXT 2006 `[ChatTab]` bar from `消息集合面板_左.ini`.
+/// Authentic SHXT 2006 `[ChatTab]` bar from `tieu_tuc_tap_hop_dien_ban_ta.ini`.
 const CHAT_TABS: [(&str, f32); 5] = [
     ("Tất cả", 46.0),
     ("Mật", 32.0),
@@ -86,7 +86,7 @@ pub struct Channel {
     label: &'static str,
     /// The label on the button, at most five characters.
     short: &'static str,
-    /// Section of `消息集合面板_左.ini` with the colours.
+    /// Section of `tieu_tuc_tap_hop_dien_ban_ta.ini` with the colours.
     ini: &'static str,
     icon: &'static str,
     /// The server refuses the other ones.
@@ -94,12 +94,12 @@ pub struct Channel {
 }
 
 pub const CHANNELS: [Channel; 6] = [
-    Channel { key: "world", label: "Thế giới", short: "Công", ini: "CH_WORLD", icon: "世界", open: true },
-    Channel { key: "near", label: "Gần", short: "Gần", ini: "CH_NEARBY", icon: "附近", open: true },
-    Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "CH_TEAM", icon: "队伍", open: true },
-    Channel { key: "faction", label: "Phái", short: "Phái", ini: "CH_FACTION", icon: "门派", open: true },
-    Channel { key: "whisper", label: "Mật", short: "Mật", ini: "CH_WHISPER", icon: "密人", open: true },
-    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "城市", open: false },
+    Channel { key: "world", label: "Thế giới", short: "Công", ini: "CH_WORLD", icon: "the_gioi", open: true },
+    Channel { key: "near", label: "Gần", short: "Gần", ini: "CH_NEARBY", icon: "phu_can", open: true },
+    Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "CH_TEAM", icon: "doi_ngu", open: true },
+    Channel { key: "faction", label: "Phái", short: "Phái", ini: "CH_FACTION", icon: "mon_phai", open: true },
+    Channel { key: "whisper", label: "Mật", short: "Mật", ini: "CH_WHISPER", icon: "mat_nhan", open: true },
+    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "thanh_thi", open: false },
 ];
 
 /// One wrapped row of player chat with optional clickable sender name for quick `/<name> ` whisper.
@@ -421,7 +421,7 @@ impl ChatState {
     }
 }
 
-/// `消息集合面板_左.ini`, `Ui/ui3/表情符号选择窗口.ini`, `Ui/autoexec.lua`, and the input row of
+/// `tieu_tuc_tap_hop_dien_ban_ta.ini`, `Ui/ui3/bieu_tinh_phu_hieu_tuyen_trach_song_khau.ini`, `Ui/autoexec.lua`, and the input row of
 /// `UiPlayerBar.ini`, for a window of 800×600.
 #[derive(Resource, Clone)]
 pub struct ChatLayout {
@@ -466,7 +466,7 @@ impl ChatLayout {
     }
 
     fn load_geometry(files: &Files) -> Self {
-        let pad = Ini::load(files, "消息集合面板_左");
+        let pad = Ini::load(files, "tieu_tuc_tap_hop_dien_ban_ta");
         let bar = Ini::load(files, "UiPlayerBar");
         let mut main = pad.rect("Main");
         let mut system = pad.rect("SysRoom");
@@ -507,7 +507,7 @@ impl ChatLayout {
                 .iter()
                 .map(|c| {
                     if c.key == "whisper" {
-                        // Authentic SHXT 2006 `[Main] TextColorFriend` / `TextBorderColorFriend` in `消息集合面板_左.ini`.
+                        // Authentic SHXT 2006 `[Main] TextColorFriend` / `TextBorderColorFriend` in `tieu_tuc_tap_hop_dien_ban_ta.ini`.
                         let fg = pad
                             .find("Main")
                             .and_then(|s| s.color("TextColorFriend"))
@@ -791,7 +791,7 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
             part,
         ));
     }
-    // Emote picker popup surface (`Ui/ui3/表情符号选择窗口.ini`).
+    // Emote picker popup surface (`Ui/ui3/bieu_tinh_phu_hieu_tuyen_trach_song_khau.ini`).
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
@@ -840,21 +840,21 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
         ));
     };
     for (part, name) in [
-        (ChatPart::Bar, "聊天条中部改"),
-        (ChatPart::Size, "聊天条底部改"),
-        (ChatPart::Shade, "聊天条阴影按钮"),
-        (ChatPart::Move, "聊天条顶部改"),
-        (ChatPart::SystemUp, "提示信息窗－上"),
-        (ChatPart::SystemDown, "提示信息窗－下"),
-        (ChatPart::SystemOpen, "提示信息窗－开关"),
+        (ChatPart::Bar, "lieu_thien_dieu_trung_bo_cai"),
+        (ChatPart::Size, "lieu_thien_dieu_de_bo_cai"),
+        (ChatPart::Shade, "lieu_thien_dieu_am_anh_nut"),
+        (ChatPart::Move, "lieu_thien_dieu_dinh_bo_cai"),
+        (ChatPart::SystemUp, "de_thi_tin_tuc_song-thuong"),
+        (ChatPart::SystemDown, "de_thi_tin_tuc_song-ha"),
+        (ChatPart::SystemOpen, "de_thi_tin_tuc_song-khai_quan"),
     ] {
-        art(part, format!(r"\Spr\Ui3\聊天条\{name}.spr"), if part == ChatPart::Bar { 1 } else { 2 });
+        art(part, format!(r"\Spr\Ui3\lieu_thien_dieu\{name}.spr"), if part == ChatPart::Bar { 1 } else { 2 });
     }
-    art(ChatPart::Thumb, r"\Spr\Ui3\好友qq\通用拖动条.spr".into(), 3);
-    art(ChatPart::Face, r"\Spr\Ui3\表情\01.spr".into(), 1);
-    art(ChatPart::Send, r"\Spr\Ui3\主界面\主界面按钮-聊天发送.spr".into(), 1);
+    art(ChatPart::Thumb, r"\Spr\Ui3\hao_huu_qq\thong_dung_tha_dong_dieu.spr".into(), 3);
+    art(ChatPart::Face, r"\Spr\Ui3\bieu_tinh\01.spr".into(), 1);
+    art(ChatPart::Send, r"\Spr\Ui3\chu_gioi_dien\chu_gioi_dien_nut-lieu_thien_phat_tong.spr".into(), 1);
     for (i, channel) in CHANNELS.iter().enumerate() {
-        let path = format!(r"\Spr\Ui3\主界面\主界面按钮-{}频道选择.spr", channel.icon);
+        let path = format!(r"\Spr\Ui3\chu_gioi_dien\chu_gioi_dien_nut-{}_tan_dao_tuyen_trach.spr", channel.icon);
         art(ChatPart::MenuIcon(i), path, 32);
     }
     art(ChatPart::FaceMore, layout.picker.more_img.clone(), 32);
@@ -866,11 +866,11 @@ pub fn spawn_chat_ui(commands: &mut Commands, files: &Files, images: &mut Assets
         commands.spawn((node(), BackgroundColor(Color::NONE), z(31), ChatPart::MenuRow(i)));
         commands.spawn((node(), BitmapText::default(), z(32), ChatPart::MenuLabel(i)));
     }
-    let check_on = load_spr_frames(files, images, r"\Spr\Ui3\主界面\频道开与关a.spr")
+    let check_on = load_spr_frames(files, images, r"\Spr\Ui3\chu_gioi_dien\tan_dao_khai_du_quan_a.spr")
         .into_iter()
         .next()
         .unwrap_or_default();
-    let check_off = load_spr_frames(files, images, r"\Spr\Ui3\主界面\频道开与关b.spr")
+    let check_off = load_spr_frames(files, images, r"\Spr\Ui3\chu_gioi_dien\tan_dao_khai_du_quan_b.spr")
         .into_iter()
         .next()
         .unwrap_or_default();

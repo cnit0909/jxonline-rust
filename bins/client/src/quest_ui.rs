@@ -1,5 +1,5 @@
 //! Quest Guide & Task Journal window (`F12`), matching JX Online `KUiTaskNote`
-//! (`Ui/ui3/任务记事.ini` and its `System`/`Personal` sub-pages).
+//! (`Ui/ui3/nhiem_vu_ky_su.ini` and its `System`/`Personal` sub-pages).
 
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
@@ -73,9 +73,9 @@ const TEXT_JADE: Color = Color::srgb_u8(140, 228, 168);
 const TEXT_AMBER: Color = Color::srgb_u8(255, 206, 92);
 const TEXT_CYAN: Color = Color::srgb_u8(126, 214, 245);
 
-const INI_MAIN: &str = "任务记事";
-const INI_SYSTEM: &str = "任务记事-系统任务分页";
-const INI_PERSONAL: &str = "任务记事-个人记事分页";
+const INI_MAIN: &str = "nhiem_vu_ky_su";
+const INI_SYSTEM: &str = "nhiem_vu_ky_su-he_thong_nhiem_vu_trang";
+const INI_PERSONAL: &str = "nhiem_vu_ky_su-ca_nhan_ky_su_trang";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum QuestTab {
@@ -203,7 +203,7 @@ impl QuestLayout {
         let main_img = main_ini
             .find("Main")
             .and_then(|s| s.str("Image"))
-            .unwrap_or(r"\Spr\Ui3\任务记事\任务记事.spr")
+            .unwrap_or(r"\Spr\Ui3\nhiem_vu_ky_su\nhiem_vu_ky_su.spr")
             .to_string();
 
         let page = sys_ini
@@ -214,7 +214,7 @@ impl QuestLayout {
         let page_img = sys_ini
             .find("Main")
             .and_then(|s| s.str("Image"))
-            .unwrap_or(r"\Spr\Ui3\任务记事\任务记事－分页.spr")
+            .unwrap_or(r"\Spr\Ui3\nhiem_vu_ky_su\nhiem_vu_ky_su-trang.spr")
             .to_string();
 
         let list_outer = sys_ini.find("List").map(|s| s.rect()).unwrap_or_else(|| rect4(2.0, 2.0, 395.0, 233.0));
@@ -229,15 +229,15 @@ impl QuestLayout {
         Self {
             main,
             main_img,
-            close: read_btn(&main_ini, "CloseBtn", rect4(209.0, 277.0, 205.0, 19.0), r"\spr\Ui3\任务记事\任务记事－关闭.spr", false),
-            bulletin: read_btn(&main_ini, "BulletinBtn", rect4(19.0, 24.0, 133.0, 18.0), r"\spr\Ui3\任务记事\游戏更新历史.spr", true),
-            system: read_btn(&main_ini, "SystemBtn", rect4(152.0, 24.0, 129.0, 18.0), r"\spr\Ui3\任务记事\游戏任务记录.spr", true),
-            personal: read_btn(&main_ini, "PersonalBtn", rect4(281.0, 24.0, 129.0, 18.0), r"\spr\Ui3\任务记事\个人游戏记事.spr", true),
+            close: read_btn(&main_ini, "CloseBtn", rect4(209.0, 277.0, 205.0, 19.0), r"\spr\Ui3\nhiem_vu_ky_su\nhiem_vu_ky_su-quan_be.spr", false),
+            bulletin: read_btn(&main_ini, "BulletinBtn", rect4(19.0, 24.0, 133.0, 18.0), r"\spr\Ui3\nhiem_vu_ky_su\du_hy_canh_tan_lich_su.spr", true),
+            system: read_btn(&main_ini, "SystemBtn", rect4(152.0, 24.0, 129.0, 18.0), r"\spr\Ui3\nhiem_vu_ky_su\du_hy_nhiem_vu_ky_luc.spr", true),
+            personal: read_btn(&main_ini, "PersonalBtn", rect4(281.0, 24.0, 129.0, 18.0), r"\spr\Ui3\nhiem_vu_ky_su\ca_nhan_du_hy_ky_su.spr", true),
             page,
             page_img,
             list,
-            delete: read_btn(&sys_ini, "DeleteBtn", rect4(1.0, 235.0, 191.0, 19.0), r"\spr\Ui3\任务记事\任务记事－删除.spr", false),
-            save: read_btn(&per_ini, "SaveBtn", rect4(1.0, 235.0, 191.0, 19.0), r"\spr\Ui3\任务记事\任务记事－保存.spr", false),
+            delete: read_btn(&sys_ini, "DeleteBtn", rect4(1.0, 235.0, 191.0, 19.0), r"\spr\Ui3\nhiem_vu_ky_su\nhiem_vu_ky_su-san_tru.spr", false),
+            save: read_btn(&per_ini, "SaveBtn", rect4(1.0, 235.0, 191.0, 19.0), r"\spr\Ui3\nhiem_vu_ky_su\nhiem_vu_ky_su-bao_ton.spr", false),
         }
     }
 }
