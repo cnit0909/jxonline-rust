@@ -1753,6 +1753,8 @@ dependencies = [
  "bevy_winit",
  "icu_provider",
  "jx-data",
+ "jx-lua",
+ "jx-nav",
  "jx-pak",
  "jx-role",
  "jx-spr",
@@ -2398,9 +2400,11 @@ name = "gameserver"
 version = "0.1.0"
 dependencies = [
  "jx-data",
+ "jx-lua",
+ "jx-nav",
  "jx-pak",
  "jx-role",
- "lua-src",
+ "jx-simbot",
  "serde_json",
 ]
 
@@ -2887,6 +2891,22 @@ name = "jx-data"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "serde_json",
+]
+
+[[package]]
+name = "jx-lua"
+version = "0.1.0"
+dependencies = [
+ "lua-src",
+]
+
+[[package]]
+name = "jx-nav"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "jx-data",
 ]
 
 [[package]]
@@ -2897,6 +2917,15 @@ version = "0.1.0"
 name = "jx-role"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "jx-simbot"
+version = "0.1.0"
+dependencies = [
+ "jx-role",
  "serde",
  "serde_json",
 ]

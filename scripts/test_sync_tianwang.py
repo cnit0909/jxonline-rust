@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sync_quest_data as sync
 import sync_tianwang
+from test_sync_tianwang_graduation import NPC09, NPC10
 
 MANIFEST_PATH = Path(__file__).with_name("tianwang_data_manifest.json")
 OUT_OF_SCOPE_MAPS = {"63", "64", "75"}
@@ -184,7 +185,11 @@ class TianwangManifestTests(unittest.TestCase):
                 ).encode("utf-8"),
             )
 
-            self.assertEqual(len(sync_tianwang.apply_local_patches(srv)), 5)
+            npc9 = self._put(srv, sync_tianwang.TWNPC09, ("\ufeff" + NPC09.replace("\n", "\r\n")).encode())
+            npc10 = self._put(srv, sync_tianwang.TWNPC10, ("\ufeff" + NPC10.replace("\n", "\r\n")).encode())
+            self.assertEqual(len(sync_tianwang.apply_local_patches(srv)), 7)
+            self.assertIn('Talk(1,"","Một ngày làm huynh đệ")', npc9.read_bytes().decode("utf-8-sig"))
+            self.assertIn(b"common_talk()", npc10.read_bytes())
             self.assertIn("add_tw(10)", rec.read_bytes().decode("utf-8-sig"))
             self.assertNotIn("add_tw(GetLevel())", rec.read_bytes().decode("utf-8-sig"))
             st_text = st.read_bytes().decode("utf-8-sig")

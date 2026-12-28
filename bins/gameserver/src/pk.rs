@@ -717,6 +717,7 @@ pub fn settle_death(world: &World, accounts: &mut HashMap<String, Account>, vict
     let trading = crate::trade::is_trading(world, victim);
     let seed = now ^ (fnv1a(victim) as u64) << 21 ^ fnv1a(killer) as u64;
     let falls = settle(accounts, &world.player_tables, victim, killer, trading, seed);
+    crate::social::make_enemy_on_pk_death(accounts, victim, killer);
     crate::trade::close_for_player_locked(world, accounts, victim, "dead");
     let Some(v) = role(accounts, victim) else { return };
     let mut ground = world.ground_items.lock().expect("ground_items");

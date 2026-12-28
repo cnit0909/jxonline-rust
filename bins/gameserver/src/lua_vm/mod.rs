@@ -149,6 +149,15 @@ G_ACTIVITY = { OnMessage = function() end }
 GetLocalDate = function(fmt) return os.date(fmt or "%Y%m%d%H%M") end
 GetExtPoint = function() return 0 end
 GetServerName = function() return "jxonline" end
+-- `LuaGetProductRegion` (`0x08117c70`): name and number of `ProductRegion=4`.
+GetProductRegion = function() return "vn", 4 end
+-- `LuaDynamicExecuteByPlayer` (`0x0813df60`) runs a function of another script for a player. Only the
+-- later-era activity points (`huoyuedu`) use it in SHXT scripts, so those calls do nothing.
+DynamicExecuteByPlayer = function(_, path)
+    if not strfind(strlower(path or ""), "huoyuedu", 1, true) then
+        error("DynamicExecuteByPlayer: " .. tostring(path))
+    end
+end
 GetAccount = function() return "" end
 GetTongName = function() return "", 0 end
 WriteLog = function() end
@@ -295,6 +304,8 @@ unsafe extern "C" fn lua_guard_hook(l: *mut c_void, _ar: *mut c_void) {
         }
     }
 }
+
+use jx_lua as _;
 
 extern "C" {
     fn luaL_newstate() -> *mut c_void;
@@ -1108,6 +1119,12 @@ pub fn push_npc_info(info: HashMap<i32, LuaNpcInfo>) -> NpcInfoGuard {
     NpcInfoGuard(prev)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Seed of Lua `random` for each script run on this thread; `None` = random as in the game.
+    pub static TEST_RANDOM_SEED: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
 pub struct GiveItemsGuard(Vec<u32>);
 
 impl Drop for GiveItemsGuard {
@@ -1295,6 +1312,12 @@ mod enchase;
 pub use enchase::{describe_item, preview_enchase, run_enchase, EnchaseEnv, EnchaseType, MAX_EXTRA, RESULT_UNKNOWN};
 
 mod api;
+
+/// Travel tables for the map graph of simbots.
+#[cfg(feature = "simbot")]
+pub(crate) mod travel_tables {
+    pub(crate) use super::api::world::station_stops;
+}
 use api::*;
 pub use api::dialog::strip_describe_tags;
 
@@ -1359,6 +1382,7 @@ fn register_jx_api(st: &LuaState) {
         ("SetPKFlag", cb_noop_zero),
         ("ForbidChangePK", cb_forbid_change_pk),
         ("SetCreateTeam", cb_set_create_team),
+        ("SetChatFlag", cb_set_chat_flag),
         ("AskClientForNumber", cb_ask_client_for_number),
         ("GetPlayerRev", cb_get_player_rev),
         ("AddLeadExp", cb_add_lead_exp),
@@ -1855,6 +1879,10 @@ fn run_loaded_script_multi(
         (st.lib.setglobal)(st.ptr, c"NTRANSLIFE_MAX".as_ptr());
     }
 
+    #[cfg(test)]
+    if let Some(seed) = TEST_RANDOM_SEED.get() {
+        st.exec_chunk("test_seed", &format!("math.randomseed({seed})"))?;
+    }
     let exec_res = if reload_script {
         st.exec_chunk(script_vpath, code)
     } else {

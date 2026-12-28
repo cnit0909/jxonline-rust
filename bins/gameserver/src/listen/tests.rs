@@ -2,6 +2,8 @@ use super::*;
 use std::path::Path;
 
 mod emei;
+#[cfg(feature = "simbot")]
+mod replay;
 mod scenario;
 mod six_sects;
 
@@ -20,6 +22,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -52,10 +55,14 @@ fn admin_card_redeems_rewards_through_game_commands() {
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
+        map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
     world.tickets.lock().unwrap().insert("cardtest-ticket".into(), PendingTicket {
         account: "cardtest".into(),
@@ -269,6 +276,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -302,9 +310,13 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         laid_traps: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
+        map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
     };
     let (tx, rx) = std::sync::mpsc::channel();
     world.push_txs.lock().unwrap().insert(1, tx);
@@ -442,7 +454,7 @@ fn baling_safe_zone_is_watertight_at_all_gates() {
     assert!(!jx_data::is_blocked(g, cell), "(52100, 97700) must be walkable");
 
     let scripts = index_trap_scripts(&root);
-    let (safe_zones, _) = build_safe_zones(&root, &[map], &scripts);
+    let (safe_zones, _) = build_safe_zones(&root, &[map], &scripts, &MapRules::of_jx());
     let safe = safe_zones.get(&53).expect("world 53 safe zone");
 
     // Spawn + Tangmen guard + all 4 gate IN points are inside safe zone
@@ -534,7 +546,7 @@ fn half_diagonal_wall_keeps_safe_zone_watertight() {
         npcs: Vec::new(),
         objs: Vec::new(),
     };
-    let (safe_zones, _) = build_safe_zones(&root, &[map], &trap_scripts);
+    let (safe_zones, _) = build_safe_zones(&root, &[map], &trap_scripts, &MapRules::of_jx());
     let safe = safe_zones.get(&9999).expect("synthetic safe zone");
 
     // Interior and the open-facing LT diagonal wall cells must be safe
@@ -602,11 +614,13 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+            muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
         last_pushed_sflags: 0,
         team_id: 0,
+        is_simbot: false,
     };
     let base_hp = role.stats.life_max;
     role.stats.add_to_bag(ItemInstance {
@@ -697,11 +711,13 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+            muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
         dir: 0,
         last_pushed_sflags: 0,
         team_id: 0,
+        is_simbot: false,
     };
     role.stats.level = 36;
     (role.stats.pk_value, role.stats.exp) = (7, -50);
@@ -835,7 +851,7 @@ fn starter_villages_99_100_101_have_watertight_safe_zones() {
         maps.push(crate::region::load_map(&root, slot).expect("starter map"));
     }
     let scripts = index_trap_scripts(&root);
-    let (safe_zones, _) = build_safe_zones(&root, &maps, &scripts);
+    let (safe_zones, _) = build_safe_zones(&root, &maps, &scripts, &MapRules::of_jx());
     for (wid, in_pt, out_pt) in cases {
         let safe = safe_zones
             .get(&wid)
@@ -1148,8 +1164,10 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
     pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -1178,8 +1196,11 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         npc_script_params: Default::default(),
         traps: HashMap::new(),
         trap_scripts: HashMap::new(),
+        map_rules: MapRules::of_jx(),
         safe_zones: HashMap::new(),
         toggle_gate_tids: HashSet::new(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     }
 }
 
@@ -4375,6 +4396,335 @@ fn chat_near_cooldown_and_max_len_378() {
 }
 
 #[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_world_cooldown_and_alias_673() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "same_map", "少林派");
+    add_role(&world, "other_map", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let sw = accounts["sender"].role.as_ref().unwrap().world;
+        accounts.get_mut("other_map").unwrap().role.as_mut().unwrap().world = sw + 1;
+    }
+    let mut acct = Some("sender".to_string());
+
+    // 1) `say all` aliases to unified channel `world` and reaches every map once.
+    world.frames.store(1000, Ordering::Relaxed);
+    let reply = command("say all hello_world", &mut acct, 1, &world);
+    assert!(reply.contains("chat world Tester hello_world"), "reply={reply}");
+    assert!(reply.contains("ok say"), "reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        for who in ["same_map", "other_map"] {
+            let evs = &accounts[who].role.as_ref().unwrap().pending_events;
+            assert_eq!(evs.iter().filter(|l| l.contains("hello_world")).count(), 1, "{who}: {evs:?}");
+        }
+    }
+
+    // 2) World cooldown rejects with remaining seconds, without blocking `near`.
+    world.frames.store(1000 + 18 * 10, Ordering::Relaxed); // 10s elapsed -> 50s remaining
+    let blocked = command("say world spam", &mut acct, 1, &world);
+    assert!(blocked.contains("fail world_chat_cooldown 50"), "blocked={blocked}");
+    assert!(blocked.contains("50 giây"), "blocked={blocked}");
+    assert!(command("say near still_allowed", &mut acct, 1, &world).contains("ok say"));
+
+    // 2b) Relogging (replacing Role) does NOT reset the world cooldown.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let old = accounts.get_mut("sender").unwrap().role.as_mut().unwrap();
+        old.last_chat_tick = None;
+    }
+    let blocked_relog = command("say world spam_after_relog", &mut acct, 1, &world);
+    assert!(blocked_relog.contains("fail world_chat_cooldown 50"), "blocked_relog={blocked_relog}");
+
+    // 2c) Bot world chat shares the exact same cooldown helper.
+    assert!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000).is_ok());
+    crate::listen::record_world_chat_tick(&world, "simbot:1", 1000);
+    assert_eq!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000 + 18 * 20), Err(40));
+    assert!(crate::listen::check_world_chat_cooldown(&world, "simbot:1", 1000 + 18 * 60).is_ok());
+
+    // 3) After 60s (1080 ticks), world chat succeeds again.
+    world.frames.store(1000 + 18 * 60, Ordering::Relaxed);
+    assert!(command("say world ok_after_60s", &mut acct, 1, &world).contains("ok say"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn chat_filter_mute_unmute_and_system_never_close_382() {
+    let Some(world) = world_with_role("sender") else { return };
+    add_role(&world, "listener", "少林派");
+    let mut sender = Some("sender".to_string());
+    let mut listener = Some("listener".to_string());
+
+    // System channel cannot be turned off (`NeverClose=1`).
+    let sys_err = command("chat_filter system 0", &mut listener, 1, &world);
+    assert!(sys_err.contains("fail channel_never_close"), "sys_err={sys_err}");
+
+    // Mute `world` channel -> listener does not receive world messages.
+    assert!(command("chat_filter world 0", &mut listener, 1, &world).contains("ok chat_filter world 0"));
+    world.frames.store(1000, Ordering::Relaxed);
+    assert!(command("say world muted_msg", &mut sender, 1, &world).contains("ok say"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["listener"].role.as_ref().unwrap().pending_events.is_empty());
+    }
+
+    // Re-enable `world` channel -> listener receives world messages again.
+    assert!(command("chat_filter world 1", &mut listener, 1, &world).contains("ok chat_filter world 1"));
+    world.frames.store(1000 + 18 * 60, Ordering::Relaxed);
+    assert!(command("say world unmuted_msg", &mut sender, 1, &world).contains("ok say"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["listener"].role.as_ref().unwrap().pending_events.iter().any(|l| l.contains("unmuted_msg")));
+    }
+}
+
+#[test]
+fn whisper_channel_filter_and_chat_forbidden_persistence_726() {
+    let dir = std::env::temp_dir().join(format!(
+        "jx_whisper_726_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let world = world_with_role_from_root("acct_a", DataRoot::open(&dir).unwrap());
+    add_role(&world, "acct_b", "少林派");
+    add_role(&world, "acct_c", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().name = "Alice".into();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().name = "Bob".into();
+        accounts.get_mut("acct_c").unwrap().role.as_mut().unwrap().name = "Charlie".into();
+    }
+    let mut alice = Some("acct_a".to_string());
+    let mut bob = Some("acct_b".to_string());
+
+    // 1) Whisper routes only to Bob, never to Charlie (even on same map/coords).
+    world.frames.store(100, Ordering::Relaxed);
+    let reply = command("say whisper Bob Xin chao Bob", &mut alice, 1, &world);
+    assert!(reply.contains("chat whisper ->Bob Xin chao Bob"), "reply={reply}");
+    assert!(reply.contains("ok say"), "reply={reply}");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let bob_ev = std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events);
+        let charlie_ev = std::mem::take(&mut accounts.get_mut("acct_c").unwrap().role.as_mut().unwrap().pending_events);
+        assert_eq!(bob_ev, vec!["chat whisper Alice Xin chao Bob".to_string()]);
+        assert!(charlie_ev.is_empty(), "Charlie must not see Alice->Bob whisper: {charlie_ev:?}");
+    }
+
+    // 2) Cooldown (20 ticks) enforced; offline target & self-whisper fail cleanly.
+    world.frames.store(110, Ordering::Relaxed);
+    let cd = command("say whisper Bob Qua nhanh", &mut alice, 1, &world);
+    assert!(cd.contains("fail chat_cooldown"), "cd={cd}");
+
+    world.frames.store(120, Ordering::Relaxed);
+    let self_err = command("say whisper Alice Tu noi", &mut alice, 1, &world);
+    assert!(self_err.contains("fail whisper_self"), "self_err={self_err}");
+
+    let off_err = command("say whisper Ghost Khong online", &mut alice, 1, &world);
+    assert!(off_err.contains("fail target_offline"), "off_err={off_err}");
+
+    // Failed whisper to offline target must not burn Alice's cooldown.
+    let ok_after_off = command("say whisper Bob Sau offline", &mut alice, 1, &world);
+    assert!(ok_after_off.contains("ok say"), "ok_after_off={ok_after_off}");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events.clear();
+    }
+
+    // 3) Length cap (>255 bytes).
+    world.frames.store(150, Ordering::Relaxed);
+    let too_long = format!("say whisper Bob {}", "a".repeat(256));
+    let len_err = command(&too_long, &mut alice, 1, &world);
+    assert!(len_err.contains("fail msg_too_long"), "len_err={len_err}");
+
+    // 4) `chat_filter whisper 0` mutes incoming whispers; `1` re-enables.
+    assert!(command("chat_filter whisper 0", &mut bob, 1, &world).contains("ok chat_filter whisper 0"));
+    world.frames.store(160, Ordering::Relaxed);
+    assert!(command("say whisper Bob Bi chan", &mut alice, 1, &world).contains("ok say"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["acct_b"].role.as_ref().unwrap().pending_events.is_empty());
+    }
+    assert!(command("chat_filter whisper 1", &mut bob, 1, &world).contains("ok chat_filter whisper 1"));
+    world.frames.store(180, Ordering::Relaxed);
+    assert!(command("say whisper Bob Mo lai", &mut alice, 1, &world).contains("ok say"));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let bob_ev = std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events);
+        assert_eq!(bob_ev, vec!["chat whisper Alice Mo lai".to_string()]);
+    }
+
+    // 5) `chat_forbidden` (`SetChatFlag(1)`) persists across `to_role_data` -> `from_role_data` and blocks chat.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap();
+        role.stats.chat_forbidden = true;
+        let saved = role.to_role_data("acct_a");
+        assert!(saved.chat_forbidden);
+        let reloaded = Role::from_role_data(
+            &saved,
+            &world.player_tables,
+            &world.item_catalog,
+            &world.obstacles,
+            (world.spawn_world, world.spawn_x, world.spawn_y),
+        );
+        assert!(reloaded.stats.chat_forbidden);
+        accounts.get_mut("acct_a").unwrap().role = Some(reloaded);
+    }
+    world.frames.store(220, Ordering::Relaxed);
+    assert!(command("say whisper Bob Cam chat", &mut alice, 1, &world).contains("fail chat_forbidden"));
+    assert!(command("say near Cam chat", &mut alice, 1, &world).contains("fail chat_forbidden"));
+    assert!(command("say world Cam chat", &mut alice, 1, &world).contains("fail chat_forbidden"));
+
+    // Clearing flag allows chatting again.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().stats.chat_forbidden = false;
+    }
+    world.frames.store(240, Ordering::Relaxed);
+    assert!(command("say whisper Bob Het cam", &mut alice, 1, &world).contains("ok say"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[test]
+fn social_friends_groups_blacklist_enemy_presence_relog_727() {
+    let dir = std::env::temp_dir().join(format!(
+        "jx_social_727_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let world = world_with_role_from_root("acct_a", DataRoot::open(&dir).unwrap());
+    add_role(&world, "acct_b", "少林派");
+    add_role(&world, "acct_c", "唐门");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().name = "Alice".into();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().name = "Bob".into();
+        accounts.get_mut("acct_c").unwrap().role.as_mut().unwrap().name = "Charlie".into();
+    }
+    let mut alice = Some("acct_a".to_string());
+    let mut bob = Some("acct_b".to_string());
+    let mut charlie = Some("acct_c".to_string());
+
+    // 1) Invite -> Refuse: not added and inviter notified.
+    assert!(command("friend_invite Bob", &mut alice, 1, &world).contains("ok friend_invite"));
+    assert!(command("friend_refuse Alice", &mut bob, 2, &world).contains("ok friend_refuse"));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        assert!(accounts["acct_a"].role.as_ref().unwrap().stats.social.friends.is_empty());
+        assert!(accounts["acct_b"].role.as_ref().unwrap().stats.social.friends.is_empty());
+        let a_ev = std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events);
+        assert!(a_ev.iter().any(|e| e == "friend_refused Bob"), "a_ev={a_ev:?}");
+    }
+
+    // 2) Invite -> Accept: mutual friendship + custom group operations.
+    assert!(command("friend_invite Bob", &mut alice, 1, &world).contains("ok friend_invite"));
+    let acc = command("friend_accept Alice", &mut bob, 2, &world);
+    assert!(acc.contains("ok friend_accept"), "acc={acc}");
+    assert!(command("friend_group_add HuynhDe", &mut alice, 1, &world).contains("ok friend_group_add"));
+    assert!(command("friend_move Bob HuynhDe", &mut alice, 1, &world).contains("ok friend_move"));
+    assert!(command("friend_group_rename HuynhDe ChiCot", &mut alice, 1, &world).contains("ok friend_group_rename"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let a_f = &accounts["acct_a"].role.as_ref().unwrap().stats.social.friends;
+        let b_f = &accounts["acct_b"].role.as_ref().unwrap().stats.social.friends;
+        assert_eq!(a_f.len(), 1);
+        assert_eq!(a_f[0].name, "Bob");
+        assert_eq!(a_f[0].group, "ChiCot");
+        assert_eq!(b_f.len(), 1);
+        assert_eq!(b_f[0].name, "Alice");
+    }
+    assert!(command("friend_group_delete ChiCot", &mut alice, 1, &world).contains("ok friend_group_delete"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert_eq!(
+            accounts["acct_a"].role.as_ref().unwrap().stats.social.friends[0].group,
+            jx_role::DEFAULT_FRIEND_GROUP
+        );
+    }
+
+    // 3) Blacklist blocks BOTH whisper and friend_invite; removing restores.
+    assert!(command("blacklist_add Charlie", &mut bob, 2, &world).contains("ok blacklist_add"));
+    assert!(command("friend_invite Bob", &mut charlie, 3, &world).contains("fail blacklisted"));
+    assert!(command("say whisper Bob Xin chao", &mut charlie, 3, &world).contains("fail blacklisted"));
+    assert!(command("blacklist_remove Charlie", &mut bob, 2, &world).contains("ok blacklist_remove"));
+    assert!(command("friend_invite Bob", &mut charlie, 3, &world).contains("ok friend_invite"));
+
+    // 4) PK death (`settle_death`) automatically records killer in victim's enemy list; `enemy_delete` removes.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        crate::pk::settle_death(&world, &mut accounts, "acct_b", "acct_c", 500);
+        let enemies = &accounts["acct_b"].role.as_ref().unwrap().stats.social.enemies;
+        assert_eq!(enemies, &vec!["Charlie".to_string()]);
+    }
+    assert!(command("enemy_delete Charlie", &mut bob, 2, &world).contains("ok enemy_delete"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["acct_b"].role.as_ref().unwrap().stats.social.enemies.is_empty());
+    }
+
+    // 5) Presence notifications + invisible mode + RoleData round-trip persistence.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events.clear();
+    }
+    assert!(command("friend_invisible 1", &mut bob, 2, &world).contains("ok friend_invisible 1"));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let a_ev = std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events);
+        assert!(a_ev.iter().any(|e| e == "friend_offline Bob"), "invisible must push offline: {a_ev:?}");
+    }
+    // Disconnecting while invisible must NOT push another offline alert, and re-enabling visible pushes online.
+    let saved_bob = {
+        let accounts = world.accounts.lock().unwrap();
+        accounts["acct_b"].role.as_ref().unwrap().to_role_data("acct_b")
+    };
+    assert!(saved_bob.social.invisible);
+    assert_eq!(saved_bob.social.friends.len(), 1);
+    disconnect_session(&world, Some("acct_b"), 9);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let a_ev = std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events);
+        assert!(a_ev.is_empty(), "invisible disconnect must not emit extra offline: {a_ev:?}");
+    }
+    // Reload Bob from RoleData with invisible=false and verify online notification + delete_friend.
+    {
+        let mut restored = Role::from_role_data(
+            &saved_bob,
+            &world.player_tables,
+            &world.item_catalog,
+            &world.obstacles,
+            (world.spawn_world, world.spawn_x, world.spawn_y),
+        );
+        assert!(restored.stats.social.invisible);
+        assert_eq!(restored.stats.social.friends[0].name, "Alice");
+        restored.stats.social.invisible = false;
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_b").unwrap().role = Some(restored);
+        accounts.get_mut("acct_b").unwrap().active_session = Some(10);
+        crate::social::notify_presence_change(&mut accounts, "acct_b", "Bob", true);
+        let a_ev = std::mem::take(&mut accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_events);
+        assert!(a_ev.iter().any(|e| e == "friend_online Bob"), "a_ev={a_ev:?}");
+    }
+    assert!(command("friend_delete Bob", &mut alice, 1, &world).contains("ok friend_delete"));
+    {
+        let accounts = world.accounts.lock().unwrap();
+        assert!(accounts["acct_a"].role.as_ref().unwrap().stats.social.friends.is_empty());
+        assert!(accounts["acct_b"].role.as_ref().unwrap().stats.social.friends.is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
     use crate::player::{PlayerSkill, SkillDef};
     if std::env::var_os("JX_LUA_LIB").is_none() {
@@ -4653,6 +5003,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -4685,10 +5036,14 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
+        map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
 
     let (tx_caller, rx_caller) = std::sync::mpsc::channel();
@@ -4783,6 +5138,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -4815,10 +5171,14 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
+        map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
     let role_name = "TempTaskTester";
     let acct = "temptask";
@@ -4925,6 +5285,392 @@ fn test_skill_40_run_attack_mana_once_range_speed_and_jump_rejected() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_skill_40_ground_cast_dashes_without_target() {
+    let Some(world) = world_for_missiles() else { return };
+    let make_weapon = || crate::item::ItemInstance {
+        uid: 9040,
+        name: "Spear".into(),
+        genre: 0,
+        detail: 0,
+        particular: 3,
+        series: 0,
+        level: 1,
+        req_level: 1,
+        req_sex: None,
+        req_str: 0,
+        req_dex: 0,
+        req_vit: 0,
+        req_eng: 0,
+        req_series: None,
+        req_faction: None,
+        quality: 0,
+        price: 100,
+        count: 1,
+        min_dmg: 20,
+        max_dmg: 30,
+        defense: 0,
+        attack_rating_pct: 0,
+        durability: 100,
+        max_durability: 100,
+        width: 1,
+        height: 4,
+        grid_tab: 0,
+        gold_id: 0,
+        ma_levels: [0; 6],
+        gold_set_id: 0,
+        gold_set_total: 0,
+        magic_level_sum: 0,
+        base_price: 0,
+        grid_x: 0,
+        grid_y: 0,
+        obj_idx: 0,
+        icon: String::new(),
+        magic: Vec::new(),
+        magic_times: Vec::new(),
+    };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.stats.faction = "天王帮".into();
+        role.stats.level = 50;
+        role.stats.fight_state = 1;
+        role.stats.life_max = 5000;
+        role.stats.life = 5000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+        role.stats.equipped[2] = Some(make_weapon());
+        role.stats.skills.push(crate::player::PlayerSkill { id: 40, level: 1, exp: 0 });
+    }
+
+    // Check all 4 cardinal directions (East, West, South, North):
+    // both exact-landing (`180px <= 352px`) and child missile `224` heading must match the dash direction.
+    let cases: &[(&str, i32, i32, f64, f64)] = &[
+        ("east", 180, 0, 1.0, 0.0),
+        ("west", -180, 0, -1.0, 0.0),
+        ("south", 0, 180, 0.0, 1.0),
+        ("north", 0, -180, 0.0, -1.0),
+    ];
+    for (idx, &(label, dx, dy, ex, ey)) in cases.iter().enumerate() {
+        let tick = 100 + (idx as u64) * 100;
+        world.frames.store(tick, Ordering::Relaxed);
+        world.missiles.lock().unwrap().clear();
+        world.pending_melee.lock().unwrap().clear();
+        let prev_hp = {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.x = FLY_ORIGIN.0;
+            role.y = FLY_ORIGIN.1;
+            role.reset_action_timers();
+            role.stats.life
+        };
+        let resp = run_cmd(&world, &format!("cast 40 {} {}", FLY_ORIGIN.0 + dx, FLY_ORIGIN.1 + dy));
+        assert!(resp.contains("ok cast 40"), "{label}: resp={resp}");
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+            assert_eq!(role.stats.life, prev_hp - 10, "{label}: deducts HP cost once");
+            if dx != 0 {
+                assert_eq!((role.x - FLY_ORIGIN.0).signum(), dx.signum(), "{label}: dashed x={}", role.x);
+            }
+            if dy != 0 {
+                assert_eq!((role.y - FLY_ORIGIN.1).signum(), dy.signum(), "{label}: dashed y={}", role.y);
+            }
+        }
+        let fire_tick = {
+            let pending = world.pending_melee.lock().unwrap();
+            assert_eq!(pending.len(), 1, "{label}: one child strike");
+            assert_eq!(pending[0].child_skill_id, 224);
+            pending[0].fire_tick
+        };
+        combat_tick::tick_pending_melee(&world, fire_tick);
+        let missiles = world.missiles.lock().unwrap();
+        assert_eq!(missiles.len(), 1, "{label}: child 224 spawned");
+        let m = &missiles[0];
+        assert_eq!(m.skill_id, 224);
+        let speed = (m.vx * m.vx + m.vy * m.vy).sqrt();
+        assert!(speed > 10.0, "{label}: speed={speed}");
+        assert!(
+            (m.vx / speed - ex).abs() < 0.05 && (m.vy / speed - ey).abs() < 0.05,
+            "{label}: missile velocity ({:.2}, {:.2}) did not match expected dir ({ex}, {ey})",
+            m.vx,
+            m.vy
+        );
+    }
+
+    // Equipment abrasion (`KNpc::DoSkill` `0x0809c320`): repeated ground-cast 40 wears down weapon durability.
+    let start_dur = world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.equipped[2]
+        .as_ref()
+        .unwrap()
+        .durability;
+    for i in 0..80u64 {
+        world.frames.store(1000 + i * 50, Ordering::Relaxed);
+        world.pending_melee.lock().unwrap().clear();
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.x = FLY_ORIGIN.0;
+            role.y = FLY_ORIGIN.1;
+            role.reset_action_timers();
+        }
+        let resp = run_cmd(&world, &format!("cast 40 {} {}", FLY_ORIGIN.0 + 180, FLY_ORIGIN.1));
+        assert!(resp.contains("ok cast 40"));
+    }
+    let end_dur = world.accounts.lock().unwrap().get("acc").unwrap().role.as_ref().unwrap().stats.equipped[2]
+        .as_ref()
+        .unwrap()
+        .durability;
+    assert!(end_dur < start_dur, "ground cast 40 must abrade weapon durability: {end_dur} vs {start_dur}");
+}
+
+#[test]
+fn compute_run_attack_ground_aim_handles_short_stop_obstacle_and_self_click_686() {
+    // 1. Clicking on current position keeps facing direction (`cdir = 2` -> West, `cdir = 6` -> East).
+    assert_eq!(
+        commands::compute_run_attack_ground_aim(100, 200, 100, 200, 100, 200, 2, 14),
+        (36, 200)
+    );
+    assert_eq!(
+        commands::compute_run_attack_ground_aim(100, 200, 100, 200, 100, 200, 6, 14),
+        (164, 200)
+    );
+    // 2. Stopping early due to obstacle / out-of-range keeps `(tx, ty)` directly.
+    assert_eq!(
+        commands::compute_run_attack_ground_aim(100, 200, 220, 200, 600, 200, 2, 14),
+        (600, 200)
+    );
+    // 3. Stopping 7px short of clicked point (`168 / 175`) projects far ahead along dash vector.
+    let (ax, ay) = commands::compute_run_attack_ground_aim(100, 200, 268, 200, 275, 200, 2, 14);
+    assert_eq!((ax, ay), (268 + 1024, 200));
+    // 4. Stopping 1px short on diagonal `(77, -151)` preserves the exact original heading.
+    let (dx_aim, dy_aim) =
+        commands::compute_run_attack_ground_aim(0, 0, 76, -150, 77, -151, 1, 14);
+    let orig_angle = (-151.0_f64).atan2(77.0);
+    let proj_angle = ((dy_aim - (-150)) as f64).atan2((dx_aim - 76) as f64);
+    let deg_err = (proj_angle - orig_angle).abs().to_degrees();
+    assert!(deg_err < 0.2, "deg_err={deg_err}");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_skill_40_ground_cast_keeps_heading_after_short_dash_and_walk_686() {
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.stats.faction = "天王帮".into();
+        role.stats.level = 50;
+        role.stats.fight_state = 1;
+        role.stats.life_max = 5000;
+        role.stats.life = 5000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 40, level: 1, exp: 0 });
+    }
+
+    // Issue #686: click 175 px east/west -> dash lands at 168 px -> player walks 40 px further
+    // in the same direction before child skill 224 fires; 224 must still fly in the dash direction.
+    for (idx, &(label, sign)) in [("east", 1i32), ("west", -1i32)].iter().enumerate() {
+        let tick = 200 + (idx as u64) * 100;
+        world.frames.store(tick, Ordering::Relaxed);
+        world.missiles.lock().unwrap().clear();
+        world.pending_melee.lock().unwrap().clear();
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.x = FLY_ORIGIN.0;
+            role.y = FLY_ORIGIN.1;
+            role.reset_action_timers();
+        }
+        let resp = run_cmd(&world, &format!("cast 40 {} {}", FLY_ORIGIN.0 + sign * 175, FLY_ORIGIN.1));
+        assert!(resp.contains("ok cast 40"), "{label}: resp={resp}");
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            assert_eq!(role.x, FLY_ORIGIN.0 + sign * 168, "{label}: expected 168px landing");
+            // Walk 40 px further in the same direction before `tick_pending_melee` fires.
+            role.x += sign * 40;
+        }
+        let fire_tick = {
+            let pending = world.pending_melee.lock().unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].child_skill_id, 224);
+            pending[0].fire_tick
+        };
+        combat_tick::tick_pending_melee(&world, fire_tick);
+        let missiles = world.missiles.lock().unwrap();
+        assert_eq!(missiles.len(), 1, "{label}: child 224 spawned");
+        let m = &missiles[0];
+        assert_eq!(m.skill_id, 224);
+        assert!(
+            m.vx * (sign as f64) > 20.0 && m.vy.abs() < 0.5,
+            "{label}: expected velocity ({}, 0), got ({:.2}, {:.2})",
+            sign * 22,
+            m.vx,
+            m.vy
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_skill_40_ground_cast_diagonal_headings_within_five_degrees_686() {
+    let Some(world) = world_for_missiles() else { return };
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.stats.faction = "天王帮".into();
+        role.stats.level = 50;
+        role.stats.fight_state = 1;
+        role.stats.life_max = 5000;
+        role.stats.life = 5000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+        role.stats.skills.push(crate::player::PlayerSkill { id: 40, level: 1, exp: 0 });
+    }
+
+    let diagonals = [(77, -151), (-130, 90), (110, 145), (-85, -135)];
+    for (idx, &(dx, dy)) in diagonals.iter().enumerate() {
+        let tick = 500 + (idx as u64) * 100;
+        world.frames.store(tick, Ordering::Relaxed);
+        world.missiles.lock().unwrap().clear();
+        world.pending_melee.lock().unwrap().clear();
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+            role.x = FLY_ORIGIN.0;
+            role.y = FLY_ORIGIN.1;
+            role.reset_action_timers();
+        }
+        let resp = run_cmd(&world, &format!("cast 40 {} {}", FLY_ORIGIN.0 + dx, FLY_ORIGIN.1 + dy));
+        assert!(resp.contains("ok cast 40"), "({dx}, {dy}): resp={resp}");
+        let fire_tick = {
+            let pending = world.pending_melee.lock().unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].child_skill_id, 224);
+            pending[0].fire_tick
+        };
+        combat_tick::tick_pending_melee(&world, fire_tick);
+        let missiles = world.missiles.lock().unwrap();
+        assert_eq!(missiles.len(), 1, "({dx}, {dy}): child 224 spawned");
+        let m = &missiles[0];
+        assert_eq!(m.skill_id, 224);
+        let expected_angle = (dy as f64).atan2(dx as f64);
+        let actual_angle = m.vy.atan2(m.vx);
+        let mut diff = (actual_angle - expected_angle).abs();
+        if diff > std::f64::consts::PI {
+            diff = 2.0 * std::f64::consts::PI - diff;
+        }
+        let deg = diff.to_degrees();
+        assert!(
+            deg <= 5.0,
+            "({dx}, {dy}): missile velocity ({:.2}, {:.2}) deviated by {:.2} deg (> 5 deg)",
+            m.vx,
+            m.vy,
+            deg
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_pvp_skill_323_many_attack_schedules_five_child_strikes() {
+    let Some(world) = world_for_missiles() else { return };
+    let mut foe_acct: Option<String> = None;
+    let _ = command("login foe pw", &mut foe_acct, 99, &world);
+    let _ = command("enter Foe", &mut foe_acct, 99, &world);
+    world.frames.store(100, Ordering::Relaxed);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let foe_role = accounts.get_mut("foe").unwrap().role.as_mut().unwrap();
+        foe_role.world = 53;
+        foe_role.x = FLY_ORIGIN.0 + 48;
+        foe_role.y = FLY_ORIGIN.1;
+        foe_role.stats.level = 90;
+        foe_role.stats.fight_state = 1;
+        foe_role.stats.camp = 1;
+        foe_role.stats.cur_camp = 1;
+        foe_role.stats.pk_mode = 1;
+        foe_role.stats.life_max = 5000;
+        foe_role.stats.life = 5000;
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.world = 53;
+        role.x = FLY_ORIGIN.0;
+        role.y = FLY_ORIGIN.1;
+        role.stats.faction = "天王帮".into();
+        role.stats.level = 90;
+        role.stats.fight_state = 1;
+        role.stats.camp = 2;
+        role.stats.cur_camp = 2;
+        role.stats.pk_mode = 1;
+        role.stats.life_max = 5000;
+        role.stats.life = 5000;
+        role.stats.mana_max = 500;
+        role.stats.mana = 500;
+        // Equip a spear (detail=0, particular=3) so `EqtLimit=3` for skill 323 passes.
+        role.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 9323,
+            name: "Spear".into(),
+            genre: 0,
+            detail: 0,
+            particular: 3,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
+            req_faction: None,
+            quality: 0,
+            price: 100,
+            count: 1,
+            min_dmg: 20,
+            max_dmg: 30,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: 30,
+            max_durability: 30,
+            width: 1,
+            height: 4,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
+            grid_x: 0,
+            grid_y: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: Vec::new(),
+            magic_times: Vec::new(),
+        });
+        role.stats.skills.push(crate::player::PlayerSkill { id: 323, level: 1, exp: 0 });
+    }
+    let foe_hash = crate::team::fnv1a("foe");
+    let resp = run_cmd(&world, &format!("attack {foe_hash} 323"));
+    assert!(resp.contains(&format!("ok attack {foe_hash}")), "resp={resp}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.action_ready_frame, 115, "323 DoManyAttack takes 5*3=15 frames");
+        assert_eq!(role.stats.life, 4990, "323 lv1 deducts HP cost (10) once across 5 strikes");
+    }
+    let pending = world.pending_melee.lock().unwrap();
+    assert_eq!(pending.len(), 5, "323 PvP must schedule 5 independent child 327 strikes");
+    let ticks: Vec<u64> = pending.iter().map(|s| s.fire_tick).collect();
+    assert_eq!(ticks, vec![103, 106, 109, 112, 115]);
+    assert!(pending.iter().all(|s| s.child_skill_id == 327 && s.target_player.as_deref() == Some("foe")));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn rev_pos_and_temp_rev_pos_behave_like_original_305() {
     let dir = std::env::temp_dir().join(format!("jx-revpos-305-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("script")).unwrap();
@@ -4977,6 +5723,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5009,10 +5756,14 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
+        map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
 
     let acct = "rev305";
@@ -5235,6 +5986,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5267,10 +6019,14 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
+        map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
 
     let acct = "fac277";
@@ -5640,6 +6396,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5672,10 +6429,14 @@ end
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
+        map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
 
     let (tx1, rx1) = std::sync::mpsc::channel();
@@ -5879,6 +6640,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -5923,10 +6685,14 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
+        map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
 
     let (tx1, _rx1) = std::sync::mpsc::channel();
@@ -6049,6 +6815,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         ladder: Default::default(),
         save_tx: None,
@@ -6092,10 +6859,14 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         pending_casts: Default::default(),
         laid_traps: Default::default(),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
+        map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Default::default(),
     };
     let (tx1, _rx1) = std::sync::mpsc::channel();
     let (tx2, _rx2) = std::sync::mpsc::channel();

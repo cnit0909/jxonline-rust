@@ -6,12 +6,12 @@ use bevy::prelude::*;
 use crate::audio::{Audio, UiSound};
 use crate::rich_text::{self, RichLine, Slider, SliderPart};
 use crate::ui::{Ini, Rect4};
-use crate::bitmap_font::BitmapText;
+use crate::bitmap_font::{BitmapText, UiFont};
 use crate::ui_manager::{HeldClickGuard, UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
 
 /// Font size and line height of both lists.
-const FONT: u32 = 14;
+const FONT: u32 = UiFont::SM;
 const LINE_H: f32 = 15.0;
 /// The black of the art has an alpha of 98 of 255, which the original blends without
 /// linear light. This makes the window as dark as there.
@@ -293,7 +293,7 @@ pub fn spawn_dialog_ui(
                     ))
                     .with_children(|hdr| {
                         hdr.spawn((
-                            BitmapText::label("Bạn đã trọng thương", 18.0, Color::srgb_u8(255, 198, 128)),
+                            BitmapText::label("Bạn đã trọng thương", UiFont::XL_F32, Color::srgb_u8(255, 198, 128)),
                         ));
                     });
 
@@ -312,7 +312,7 @@ pub fn spawn_dialog_ui(
                     ))
                     .with_children(|body| {
                         body.spawn((
-                            BitmapText::label("Nhân vật đã kiệt sức.\nHãy bấm nút bên dưới để về thành dưỡng sức.", 14.0, TEXT_MAIN).wrapped(350.0),
+                            BitmapText::label("Nhân vật đã kiệt sức.\nHãy bấm nút bên dưới để về thành dưỡng sức.", UiFont::SM_F32, TEXT_MAIN).wrapped(350.0),
                             DeathBodyText,
                         ));
                     });
@@ -334,7 +334,7 @@ pub fn spawn_dialog_ui(
                     ))
                     .with_children(|btn| {
                         btn.spawn((
-                            BitmapText::label("Về thành dưỡng sức", 16.0, TEXT_GOLD),
+                            BitmapText::label("Về thành dưỡng sức", UiFont::MD_F32, TEXT_GOLD),
                         ));
                     });
             });

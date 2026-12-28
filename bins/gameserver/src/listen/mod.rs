@@ -24,6 +24,7 @@ use crate::item::{
     EQUIP_SLOT_COUNT, ITEM_GENRE_MAGIC, ITEM_GENRE_MEDICINE, ITEM_GENRE_TOWNPORTAL,
 };
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
+use crate::map_rules::MapRules;
 use crate::player::{
     AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, SkillDef, SkillStateEntry, StatKind,
 };
@@ -86,6 +87,9 @@ pub(crate) struct Role {
     /// `KSkillList::CheckCD` (`0x080fc600`) rejects when `now < NextCastTime`.
     pub skill_next_cast_frame: HashMap<u16, u64>,
     pub last_chat_tick: Option<u64>,
+    /// Bitmask of muted chat channels (`KPlayerChat::SetTakeChannel` `0x081de750`).
+    /// Bit 0=near, 1=world, 2=team, 3=faction, 4=whisper, 5=tong. `system` is never mutable.
+    pub muted_channels: u32,
     /// Unix timestamp (seconds) when the player last switched from Luyện công (`0`) to PK (`1|2`).
     pub pk_switch_at: Option<u64>,
     /// Cừu sát (`KPlayerPK` enmity state). Not saved.
@@ -96,6 +100,8 @@ pub(crate) struct Role {
     pub last_pushed_sflags: u8,
     /// Party id from `World.teams` (0 = no party). Set only by `team::apply`.
     pub team_id: u32,
+    /// True for addon-managed simbot roles (never saved to `goddess` or `bishop`).
+    pub is_simbot: bool,
 }
 
 impl Role {
@@ -358,7 +364,7 @@ pub(crate) fn push_to_world_others_locked(
     }
 }
 
-fn dir8_from_delta(dx: f32, dy_screen: f32) -> u8 {
+pub(crate) fn dir8_from_delta(dx: f32, dy_screen: f32) -> u8 {
     let angle = (-dx).atan2(dy_screen).rem_euclid(std::f32::consts::TAU);
     (((angle / std::f32::consts::TAU) * 8.0).round() as usize % 8) as u8
 }
@@ -571,6 +577,8 @@ impl Role {
             rank: self.stats.rank,
             world_stat: self.stats.world_stat,
             mate_name: self.stats.mate_name.clone(),
+            chat_forbidden: self.stats.chat_forbidden,
+            social: self.stats.social.clone(),
             cash: self.stats.cash,
             fight_state: self.stats.fight_state,
             pk_mode: self.stats.pk_mode,
@@ -677,8 +685,6 @@ impl Role {
         stats.fight_state = data.fight_state;
         stats.pk_mode = data.pk_mode.min(2);
         stats.set_pk_value(data.pk_value);
-        stats.disabled_use_town_p = (242..=248).contains(&data.world);
-        stats.disabled_team = data.world == 208;
         stats.skills = data
             .skills
             .iter()
@@ -724,6 +730,8 @@ impl Role {
         stats.stations = data.stations.clone();
         stats.waypoints = data.waypoints.clone();
         stats.set_mate_name(&data.mate_name);
+        stats.chat_forbidden = data.chat_forbidden;
+        stats.social = data.social.clone();
         stats.lead_level = data.lead_level.clamp(1, crate::player::MAX_LEAD_LEVEL);
         stats.lead_exp = data.lead_exp.max(0);
         if data.quick_potions.iter().all(Option::is_none) {
@@ -813,11 +821,13 @@ impl Role {
             action_ready_frame: 0,
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
+            muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
             team_id: 0,
+            is_simbot: false,
         }
     }
 }
@@ -837,12 +847,50 @@ struct SaveJob {
 
 mod combat_tick;
 pub(crate) use combat_tick::{apply_curse_ar_snapshot, apply_curse_phys_dmg};
-mod commands;
+pub(crate) mod commands;
 mod world_data;
 use combat_tick::*;
 pub(crate) use combat_tick::hit_deadly_pct;
 use commands::*;
 use world_data::*;
+#[cfg(feature = "simbot")]
+pub(crate) use world_data::sync_zone_fight_state;
+
+pub(crate) const WORLD_CHAT_FPS: u64 = 18;
+pub(crate) const DEFAULT_WORLD_CHAT_COOLDOWN_SECS: u64 = 60;
+
+pub(crate) fn world_chat_cooldown_ticks() -> u64 {
+    std::env::var("JX_WORLD_CHAT_COOLDOWN_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_WORLD_CHAT_COOLDOWN_SECS)
+        .saturating_mul(WORLD_CHAT_FPS)
+}
+
+/// Checks whether `key` (player account name or simbot account key) may send a world chat
+/// message at frame `now`. Returns `Err(remaining_seconds)` when still on cooldown.
+pub(crate) fn check_world_chat_cooldown(world: &World, key: &str, now: u64) -> Result<(), u64> {
+    let cd = world_chat_cooldown_ticks();
+    if cd == 0 {
+        return Ok(());
+    }
+    let map = world.world_chat_last_tick.lock().expect("world_chat_last_tick");
+    if let Some(&last) = map.get(key) {
+        let elapsed = now.saturating_sub(last);
+        if elapsed < cd {
+            return Err((cd - elapsed).div_ceil(WORLD_CHAT_FPS).max(1));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn record_world_chat_tick(world: &World, key: &str, now: u64) {
+    world
+        .world_chat_last_tick
+        .lock()
+        .expect("world_chat_last_tick")
+        .insert(key.to_string(), now);
+}
 
 pub(crate) struct World {
     pub(crate) accounts: Mutex<HashMap<String, Account>>,
@@ -853,6 +901,9 @@ pub(crate) struct World {
     pub(crate) frames: AtomicU64,
     next_session: AtomicU64,
     pub(crate) push_txs: Mutex<HashMap<u64, mpsc::Sender<String>>>,
+    /// Last frame (18 FPS) each account/bot sent a world-channel message (`SendMsgInterval=60000`).
+    /// Stored on `World` (not `Role`) so relogging never resets the cooldown.
+    pub(crate) world_chat_last_tick: Mutex<HashMap<String, u64>>,
     goddess: Option<Arc<GoddessClient>>,
     /// Copy of the ranking boards of Goddess (`KLadder`); the board with ID `n` is at `n - 1`.
     ladder: Ladder,
@@ -865,7 +916,7 @@ pub(crate) struct World {
     pub(crate) loaded_worlds: HashMap<i32, (i32, i32)>,
     indoor_worlds: HashSet<i32>,
     /// (world, rev_id) -> (x, y) from `\settings\RevivePos.ini`
-    revive_positions: HashMap<(i32, i32), (i32, i32)>,
+    pub(crate) revive_positions: HashMap<(i32, i32), (i32, i32)>,
     /// world -> first (x, y) entry in `\settings\RevivePos.ini`
     pub(crate) default_revive: HashMap<i32, (i32, i32)>,
     /// Strictly lock `accounts` BEFORE `npcs` BEFORE `ground_items`.
@@ -901,29 +952,372 @@ pub(crate) struct World {
     pub(crate) laid_traps: Mutex<HashMap<u32, LaidTrap>>,
     /// Pending offline unilateral divorces (`offline_spouse_name -> divorcer_name`).
     pub(crate) pending_dismiss_mates: Mutex<HashMap<String, String>>,
+    /// Runtime social state (10-slot pending friend invite rings & offline friend-delete queue).
+    pub(crate) social: Mutex<crate::social::SocialRuntime>,
     /// (world, cell gx, cell gy) -> trap script ID
-    traps: HashMap<(i32, i32, i32), u32>,
+    pub(crate) traps: HashMap<(i32, i32, i32), u32>,
     /// Pak-style filename hash -> virtual Lua script path
-    trap_scripts: HashMap<u32, String>,
+    pub(crate) trap_scripts: HashMap<u32, String>,
+    pub(crate) map_rules: MapRules,
     /// Towns/sects with gate-bounded non-combat safe zones: world_id -> walkable safe cells (gx, gy)
     pub(crate) safe_zones: HashMap<i32, HashSet<(i32, i32)>>,
     /// Trap IDs whose scripts toggle SetFightState(0 <-> 1)
     toggle_gate_tids: HashSet<u32>,
     /// Live NPC & doorway coordinate index for the F12 Quest Guide
     quest_guide: QuestGuideIndex,
+    /// Optional simbot addon host (`--features simbot`, runtime toggle via config).
+    #[cfg(feature = "simbot")]
+    pub(crate) simbot: Mutex<Option<crate::simbot::SimbotHost>>,
 }
 
+/// A test world with the real data of some maps: obstacles, monsters, NPCs, exits and safe zones.
+#[cfg(all(test, feature = "simbot"))]
+pub(crate) fn new_real_test_world(host: crate::simbot::SimbotHost, map_ids: &[i32]) -> World {
+    let mut w = new_simbot_test_world(host);
+    let root = w.root.get_mut().unwrap();
+    let slots = crate::world::load_worlds(root);
+    let maps: Vec<LoadedMap> = map_ids
+        .iter()
+        .map(|id| crate::region::load_map(root, slots.iter().find(|s| s.id == *id).expect("slot")).expect("map"))
+        .collect();
+    w.npc_templates = NpcTemplateTable::load(root);
+    w.gold_templates = NpcGoldTemplateTable::load(root);
+    w.item_catalog = ItemCatalog::load(root);
+    w.repair_params = crate::item::RepairParams::load(root);
+    let mut npcs = build_npcs(root, &maps, &w.npc_templates);
+    for npc in &mut npcs {
+        crate::combat::apply_npc_passive_skill(npc, root, &w.player_tables);
+    }
+    w.map_objs = build_map_objs(root, &maps);
+    w.trap_scripts = index_trap_scripts(root);
+    (w.revive_positions, w.default_revive) = load_revive_positions(root);
+    (w.safe_zones, w.toggle_gate_tids) = build_safe_zones(root, &maps, &w.trap_scripts, &w.map_rules);
+    *w.npcs.get_mut().unwrap() = npcs;
+    for m in &maps {
+        w.traps.extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
+        w.obstacles.extend(m.obstacles.iter().map(|(&(rx, ry), g)| ((m.id, rx, ry), g.clone())));
+        w.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
+    }
+    (w.spawn_world, w.spawn_x, w.spawn_y) = spawn_of(&maps, jx_data::Start { map: 53, at: None });
+    w
+}
+
+/// Receives what the server would save in `goddess`.
+#[cfg(all(test, feature = "simbot"))]
+pub(crate) struct TestSaves(mpsc::Receiver<SaveJob>);
+
+#[cfg(all(test, feature = "simbot"))]
+impl TestSaves {
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.0.try_iter().map(|j| j.data.name).collect()
+    }
+}
+
+#[cfg(all(test, feature = "simbot"))]
+impl World {
+    pub(crate) fn watch_saves(&mut self) -> TestSaves {
+        let (tx, rx) = mpsc::channel();
+        self.save_tx = Some(tx);
+        TestSaves(rx)
+    }
+}
+
+#[cfg(all(test, feature = "simbot"))]
+pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
+    let mut root = DataRoot::open(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
+    )
+    .expect("data/server");
+    let player_tables = PlayerTables::load(&root);
+    let missions = crate::mission::MissionManager::load(&mut root);
+    let quest_guide = QuestGuideIndex::build(&root, &[], &[], &HashMap::new());
+    World {
+        accounts: Mutex::new(HashMap::new()),
+        admin_card_accounts: ["gm".to_string()].into_iter().collect(),
+        spawn_world: 53,
+        spawn_x: 1600,
+        spawn_y: 3200,
+        frames: AtomicU64::new(0),
+        next_session: AtomicU64::new(1),
+        push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
+        goddess: None,
+        ladder: Ladder::default(),
+        save_tx: None,
+        tickets: Arc::new(Mutex::new(HashMap::new())),
+        online_count: Arc::new(AtomicU32::new(0)),
+        bishop_tx: None,
+        root: Mutex::new(root),
+        player_tables,
+        loaded_worlds: HashMap::new(),
+        indoor_worlds: HashSet::new(),
+        revive_positions: HashMap::new(),
+        default_revive: HashMap::new(),
+        npcs: Mutex::new(Vec::new()),
+        npc_script_params: Default::default(),
+        map_objs: Vec::new(),
+        gold_templates: NpcGoldTemplateTable::default(),
+        npc_templates: NpcTemplateTable::default(),
+        item_catalog: ItemCatalog::default(),
+        repair_params: crate::item::RepairParams::default(),
+        ground_items: Mutex::new(Vec::new()),
+        next_uid: AtomicU32::new(1),
+        obstacles: HashMap::new(),
+        trades: Mutex::new(crate::trade::TradeManager::default()),
+        teams: Mutex::new(crate::team::TeamManager::default()),
+        missions: Mutex::new(missions),
+        projectiles: Mutex::new(Vec::new()),
+        missiles: Mutex::new(Vec::new()),
+        pending_melee: Mutex::new(Vec::new()),
+        pending_casts: Mutex::new(Vec::new()),
+        laid_traps: Default::default(),
+        traps: HashMap::new(),
+        trap_scripts: HashMap::new(),
+        map_rules: MapRules::of_jx(),
+        safe_zones: HashMap::new(),
+        toggle_gate_tids: HashSet::new(),
+        quest_guide,
+        simbot: Mutex::new(Some(host)),
+        pending_dismiss_mates: Default::default(),
+        social: Default::default(),
+    }
+}
+
+
+/// Attacks of monsters that are under way between two ticks.
+#[derive(Default)]
+pub(crate) struct NpcFx {
+    projectiles: Vec<crate::combat::PendingNpcProjectile>,
+    casts: Vec<crate::combat::PendingNpcSkillCast>,
+}
+
+/// One frame of the whole game (18 per second). Returns the number of the frame.
+pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
+    let now = world.frames.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut autosave_batch: Vec<RoleData> = Vec::new();
+    let mut accounts = world.accounts.lock().expect("accounts");
+    let mut dot_caster_hits: Vec<(String, String)> = Vec::new();
+    // `(victim, killer)` of this tick.
+    let mut pk_kills: Vec<(String, String)> = Vec::new();
+    for (acct, acc) in accounts.iter_mut() {
+        if let Some(role) = acc.role.as_mut() {
+            if role.stats.tick_potions() {
+                role.stat_dirty = true;
+            }
+            if role.stats.tick_skill_states() {
+                role.stats.recalc_equip_bonuses(&world.player_tables);
+                role.stat_dirty = true;
+            }
+            if role.stats.refresh_passives(&world.player_tables, || world.root.lock().expect("root")) {
+                role.stat_dirty = true;
+            }
+            if role.stats.is_dead() {
+                clear_role_effects_on_death(role);
+            } else {
+                tick_life_replenish(role, now);
+                role.status.prune_curses(now);
+                if role.status.poison_ticks > 0 && now >= role.status.next_poison_tick {
+                    let (_, _, _, _, base_rpois) =
+                        role.stats.resistances(&world.player_tables);
+                    let eff_rpois = (base_rpois
+                        + role.status.curse_res_delta(
+                            now,
+                            Some(crate::player::SkillElement::Poison),
+                        ))
+                    .clamp(-100, 90);
+                    // Only players poison players, so the PK rate always applies.
+                    let pdmg = world
+                        .player_tables
+                        .pk
+                        .scale(role.status.poison_dmg * (100 - eff_rpois) / 100);
+                    role.status.poison_ticks -= 1;
+                    let iv = if role.status.poison_interval > 0 {
+                        role.status.poison_interval
+                    } else {
+                        18
+                    };
+                    role.status.next_poison_tick = now + iv;
+                    let caster = role.status.poison_caster.clone().unwrap_or_default();
+                    let caster_hash = crate::team::fnv1a(&caster);
+                    if role.status.poison_ticks == 0 {
+                        role.status.poison_dmg = 0;
+                        role.status.poison_interval = 0;
+                        role.status.poison_caster = None;
+                    }
+                    let min_hp = if role.stats.fight_state == 0 { 1 } else { 0 };
+                    role.stats.life = (role.stats.life - pdmg).max(min_hp);
+                    role.stat_dirty = true;
+                    role.pending_events
+                        .push(format!("phit {caster_hash} {pdmg}"));
+                    if !caster.is_empty() && caster != *acct {
+                        dot_caster_hits.push((
+                            caster.clone(),
+                            format!(
+                                "hit {} {pdmg} {} {}",
+                                crate::team::fnv1a(acct),
+                                role.stats.life,
+                                role.stats.life_max
+                            ),
+                        ));
+                    }
+                    if role.stats.life <= 0 {
+                        pk_kills.push((acct.clone(), caster));
+                    }
+                }
+            }
+        }
+    }
+    for (caster_acct, hit_line) in dot_caster_hits {
+        if let Some(crole) = accounts.get_mut(&caster_acct).and_then(|a| a.role.as_mut()) {
+            crole.pending_events.push(hit_line);
+        }
+    }
+    if now % 10 == 0 {
+        for acc in accounts.values_mut() {
+            if let Some(role) = acc.role.as_mut() {
+                let prev = (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state);
+                role.stats.tick_update();
+                let changed = role.stats.tick_regen(false);
+                let curse_hp = role.status.curse_life_replenish_v(now);
+                if curse_hp != 0 && !role.stats.is_dead() {
+                    let next = (role.stats.life + curse_hp).clamp(1, role.stats.life_max);
+                    if next != role.stats.life {
+                        role.stats.life = next;
+                        role.stat_dirty = true;
+                    }
+                }
+                if changed || (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state) != prev {
+                    role.stat_dirty = true;
+                }
+            }
+        }
+    }
+    if now % (18 * 30) == 0 && world.save_tx.is_some() {
+        for (acct_name, acc) in accounts.iter() {
+            if let Some(role) = acc.role.as_ref() {
+                if !role.is_simbot {
+                    autosave_batch.push(role.to_role_data(acct_name));
+                }
+            }
+        }
+    }
+    let team_leaders = {
+        let teams = world.teams.lock().expect("teams");
+        teams.leader_map()
+    };
+    let poison_deaths = {
+        let mut npcs = world.npcs.lock().expect("npcs");
+        let mut ground = world.ground_items.lock().expect("ground_items");
+        let deaths = {
+            let root = world.root.lock().expect("root");
+            let mut d = crate::aura::tick_auras(
+                now,
+                &root,
+                &world.player_tables,
+                &world.safe_zones,
+                &mut accounts,
+                &mut npcs,
+                &mut pk_kills,
+                &team_leaders,
+            );
+            d.extend(crate::combat::tick_npc_projectiles(
+                now,
+                &mut fx.projectiles,
+                &mut accounts,
+                &mut npcs,
+                &world.player_tables,
+                &mut ground,
+                &world.next_uid,
+                &team_leaders,
+            ));
+            d.extend(crate::combat::tick_npcs_with_skill_casts(
+                now,
+                Some(&root),
+                &mut fx.projectiles,
+                Some(&mut fx.casts),
+                &mut accounts,
+                &mut npcs,
+                &world.gold_templates,
+                &world.player_tables,
+                &mut ground,
+                &world.next_uid,
+                &world.obstacles,
+                &world.safe_zones,
+                &team_leaders,
+            ));
+            d
+        };
+        deaths
+    };
+    for (victim, killer) in &pk_kills {
+        crate::pk::settle_death(world, &mut accounts, victim, killer, now);
+        if world.save_tx.is_some() {
+            for acct in [victim, killer] {
+                if let Some(role) = accounts.get(acct).and_then(|a| a.role.as_ref()) {
+                    autosave_batch.push(role.to_role_data(acct));
+                }
+            }
+        }
+    }
+    crate::trade::close_for_dead_players_locked(world, &mut accounts, "dead");
+    crate::pk::tick(&mut accounts, now);
+    let mut sflag_pushes: Vec<(i32, String)> = Vec::new();
+    for (acct_name, acc) in accounts.iter_mut() {
+        if let Some(role) = acc.role.as_mut() {
+            let flags = role_status_flags(role, now);
+            if flags != role.last_pushed_sflags {
+                role.last_pushed_sflags = flags;
+                let h = crate::team::fnv1a(acct_name);
+                sflag_pushes.push((role.world, format!("pstatus {h} {flags}\n")));
+            }
+        }
+    }
+    drop(accounts);
+    for (sw, sline) in sflag_pushes {
+        push_to_world_others(world, "", sw, &sline);
+    }
+    for ev in &poison_deaths {
+        finalize_background_npc_death(world, now, ev);
+    }
+    tick_projectiles(world, now);
+    tick_pending_melee(world, now);
+    tick_pending_casts(world, now);
+    for cast in fx.casts.drain(..) {
+        combat_tick::spawn_npc_skill_missiles(world, &cast, 0, now);
+    }
+    tick_missiles(world, now);
+    crate::trade::tick(world, now);
+    crate::team::tick(world, now);
+    tick_player_timers_and_missions(world, now);
+    #[cfg(feature = "simbot")]
+    crate::simbot::tick(world, now);
+    for data in autosave_batch {
+        queue_save_data(world, data);
+    }
+    if now % 90 == 0 {
+        let mut ground = world.ground_items.lock().expect("ground_items");
+        for g in ground.iter_mut() {
+            if g.owner.is_some() && now >= g.belong_until {
+                g.owner = None;
+                g.belong_until = 0;
+            }
+        }
+        ground.retain(|g| now.saturating_sub(g.spawned_tick) < g.life_ticks);
+    }
+    now
+}
 
 pub fn serve(
     port: u16,
     root: DataRoot,
     maps: &[LoadedMap],
+    start: jx_data::Start,
     player_tables: PlayerTables,
     goddess_addr: Option<String>,
     bishop_addr: Option<String>,
     public_host: String,
 ) -> std::io::Result<()> {
-    let (spawn_world, spawn_x, spawn_y) = spawn_of(maps);
+    let (spawn_world, spawn_x, spawn_y) = spawn_of(maps, start);
     let templates = NpcTemplateTable::load(&root);
     let gold_templates = NpcGoldTemplateTable::load(&root);
     let item_catalog = ItemCatalog::load(&root);
@@ -935,7 +1329,8 @@ pub fn serve(
     let loaded_worlds: HashMap<i32, (i32, i32)> = maps.iter().map(|m| (m.id, (m.spawn_x, m.spawn_y))).collect();
     let (revive_positions, default_revive) = load_revive_positions(&root);
     let trap_scripts = index_trap_scripts(&root);
-    let (safe_zones, toggle_gate_tids) = build_safe_zones(&root, maps, &trap_scripts);
+    let map_rules = MapRules::load(&root);
+    let (safe_zones, toggle_gate_tids) = build_safe_zones(&root, maps, &trap_scripts, &map_rules);
     let quest_guide = QuestGuideIndex::build(&root, maps, &npc_instances, &trap_scripts);
     let traps: HashMap<(i32, i32, i32), u32> = maps
         .iter()
@@ -1019,6 +1414,7 @@ pub fn serve(
         frames: AtomicU64::new(0),
         next_session: AtomicU64::new(1),
         push_txs: Mutex::new(HashMap::new()),
+            world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess,
         ladder,
         save_tx,
@@ -1037,6 +1433,7 @@ pub fn serve(
             .collect(),
         traps,
         trap_scripts,
+        map_rules,
         safe_zones,
         toggle_gate_tids,
         quest_guide,
@@ -1057,7 +1454,10 @@ pub fn serve(
         pending_melee: Mutex::new(Vec::new()),
         pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
+        #[cfg(feature = "simbot")]
+        simbot: Mutex::new(Some(crate::simbot::SimbotHost::load_default())),
         pending_dismiss_mates: Default::default(),
+        social: Default::default(),
     });
     #[cfg(unix)]
     crate::admin::spawn(Arc::clone(&world));
@@ -1076,8 +1476,7 @@ pub fn serve(
     let active_conns = Arc::new(AtomicU32::new(0));
     let started = Instant::now();
     let mut next_tick = started;
-    let mut npc_projectiles: Vec<crate::combat::PendingNpcProjectile> = Vec::new();
-    let mut pending_npc_casts: Vec<crate::combat::PendingNpcSkillCast> = Vec::new();
+    let mut npc_fx = NpcFx::default();
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1099,213 +1498,7 @@ pub fn serve(
             Err(err) => return Err(err),
         }
         {
-            let now = world.frames.fetch_add(1, Ordering::Relaxed) + 1;
-            let mut autosave_batch: Vec<RoleData> = Vec::new();
-            let mut accounts = world.accounts.lock().expect("accounts");
-            let mut dot_caster_hits: Vec<(String, String)> = Vec::new();
-            // `(victim, killer)` of this tick.
-            let mut pk_kills: Vec<(String, String)> = Vec::new();
-            for (acct, acc) in accounts.iter_mut() {
-                if let Some(role) = acc.role.as_mut() {
-                    if role.stats.tick_potions() {
-                        role.stat_dirty = true;
-                    }
-                    if role.stats.tick_skill_states() {
-                        role.stats.recalc_equip_bonuses(&world.player_tables);
-                        role.stat_dirty = true;
-                    }
-                    if role.stats.refresh_passives(&world.player_tables, || world.root.lock().expect("root")) {
-                        role.stat_dirty = true;
-                    }
-                    if role.stats.is_dead() {
-                        clear_role_effects_on_death(role);
-                    } else {
-                        tick_life_replenish(role, now);
-                        role.status.prune_curses(now);
-                        if role.status.poison_ticks > 0 && now >= role.status.next_poison_tick {
-                            let (_, _, _, _, base_rpois) =
-                                role.stats.resistances(&world.player_tables);
-                            let eff_rpois = (base_rpois
-                                + role.status.curse_res_delta(
-                                    now,
-                                    Some(crate::player::SkillElement::Poison),
-                                ))
-                            .clamp(-100, 90);
-                            // Only players poison players, so the PK rate always applies.
-                            let pdmg = world
-                                .player_tables
-                                .pk
-                                .scale(role.status.poison_dmg * (100 - eff_rpois) / 100);
-                            role.status.poison_ticks -= 1;
-                            let iv = if role.status.poison_interval > 0 {
-                                role.status.poison_interval
-                            } else {
-                                18
-                            };
-                            role.status.next_poison_tick = now + iv;
-                            let caster = role.status.poison_caster.clone().unwrap_or_default();
-                            let caster_hash = crate::team::fnv1a(&caster);
-                            if role.status.poison_ticks == 0 {
-                                role.status.poison_dmg = 0;
-                                role.status.poison_interval = 0;
-                                role.status.poison_caster = None;
-                            }
-                            let min_hp = if role.stats.fight_state == 0 { 1 } else { 0 };
-                            role.stats.life = (role.stats.life - pdmg).max(min_hp);
-                            role.stat_dirty = true;
-                            role.pending_events
-                                .push(format!("phit {caster_hash} {pdmg}"));
-                            if !caster.is_empty() && caster != *acct {
-                                dot_caster_hits.push((
-                                    caster.clone(),
-                                    format!(
-                                        "hit {} {pdmg} {} {}",
-                                        crate::team::fnv1a(acct),
-                                        role.stats.life,
-                                        role.stats.life_max
-                                    ),
-                                ));
-                            }
-                            if role.stats.life <= 0 {
-                                pk_kills.push((acct.clone(), caster));
-                            }
-                        }
-                    }
-                }
-            }
-            for (caster_acct, hit_line) in dot_caster_hits {
-                if let Some(crole) = accounts.get_mut(&caster_acct).and_then(|a| a.role.as_mut()) {
-                    crole.pending_events.push(hit_line);
-                }
-            }
-            if now % 10 == 0 {
-                for acc in accounts.values_mut() {
-                    if let Some(role) = acc.role.as_mut() {
-                        let prev = (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state);
-                        role.stats.tick_update();
-                        let changed = role.stats.tick_regen(false);
-                        let curse_hp = role.status.curse_life_replenish_v(now);
-                        if curse_hp != 0 && !role.stats.is_dead() {
-                            let next = (role.stats.life + curse_hp).clamp(1, role.stats.life_max);
-                            if next != role.stats.life {
-                                role.stats.life = next;
-                                role.stat_dirty = true;
-                            }
-                        }
-                        if changed || (role.stats.life, role.stats.mana, role.stats.stamina, role.stats.move_state) != prev {
-                            role.stat_dirty = true;
-                        }
-                    }
-                }
-            }
-            if now % (18 * 30) == 0 && world.save_tx.is_some() {
-                for (acct_name, acc) in accounts.iter() {
-                    if let Some(role) = acc.role.as_ref() {
-                        autosave_batch.push(role.to_role_data(acct_name));
-                    }
-                }
-            }
-            let team_leaders = {
-                let teams = world.teams.lock().expect("teams");
-                teams.leader_map()
-            };
-            let poison_deaths = {
-                let mut npcs = world.npcs.lock().expect("npcs");
-                let mut ground = world.ground_items.lock().expect("ground_items");
-                let deaths = {
-                    let root = world.root.lock().expect("root");
-                    let mut d = crate::aura::tick_auras(
-                        now,
-                        &root,
-                        &world.player_tables,
-                        &world.safe_zones,
-                        &mut accounts,
-                        &mut npcs,
-                        &mut pk_kills,
-                        &team_leaders,
-                    );
-                    d.extend(crate::combat::tick_npc_projectiles(
-                        now,
-                        &mut npc_projectiles,
-                        &mut accounts,
-                        &mut npcs,
-                        &world.player_tables,
-                        &mut ground,
-                        &world.next_uid,
-                        &team_leaders,
-                    ));
-                    d.extend(crate::combat::tick_npcs_with_skill_casts(
-                        now,
-                        Some(&root),
-                        &mut npc_projectiles,
-                        Some(&mut pending_npc_casts),
-                        &mut accounts,
-                        &mut npcs,
-                        &world.gold_templates,
-                        &world.player_tables,
-                        &mut ground,
-                        &world.next_uid,
-                        &world.obstacles,
-                        &world.safe_zones,
-                        &team_leaders,
-                    ));
-                    d
-                };
-                deaths
-            };
-            for (victim, killer) in &pk_kills {
-                crate::pk::settle_death(&world, &mut accounts, victim, killer, now);
-                if world.save_tx.is_some() {
-                    for acct in [victim, killer] {
-                        if let Some(role) = accounts.get(acct).and_then(|a| a.role.as_ref()) {
-                            autosave_batch.push(role.to_role_data(acct));
-                        }
-                    }
-                }
-            }
-            crate::trade::close_for_dead_players_locked(&world, &mut accounts, "dead");
-            crate::pk::tick(&mut accounts, now);
-            let mut sflag_pushes: Vec<(i32, String)> = Vec::new();
-            for (acct_name, acc) in accounts.iter_mut() {
-                if let Some(role) = acc.role.as_mut() {
-                    let flags = role_status_flags(role, now);
-                    if flags != role.last_pushed_sflags {
-                        role.last_pushed_sflags = flags;
-                        let h = crate::team::fnv1a(acct_name);
-                        sflag_pushes.push((role.world, format!("pstatus {h} {flags}\n")));
-                    }
-                }
-            }
-            drop(accounts);
-            for (sw, sline) in sflag_pushes {
-                push_to_world_others(&world, "", sw, &sline);
-            }
-            for ev in &poison_deaths {
-                finalize_background_npc_death(&world, now, ev);
-            }
-            tick_projectiles(&world, now);
-            tick_pending_melee(&world, now);
-            tick_pending_casts(&world, now);
-            for cast in pending_npc_casts.drain(..) {
-                combat_tick::spawn_npc_skill_missiles(&world, &cast, 0, now);
-            }
-            tick_missiles(&world, now);
-            crate::trade::tick(&world, now);
-            crate::team::tick(&world, now);
-            tick_player_timers_and_missions(&world, now);
-            for data in autosave_batch {
-                queue_save_data(&world, data);
-            }
-            if now % 90 == 0 {
-                let mut ground = world.ground_items.lock().expect("ground_items");
-                for g in ground.iter_mut() {
-                    if g.owner.is_some() && now >= g.belong_until {
-                        g.owner = None;
-                        g.belong_until = 0;
-                    }
-                }
-                ground.retain(|g| now.saturating_sub(g.spawned_tick) < g.life_ticks);
-            }
+            let now = game_tick(&world, &mut npc_fx);
             if now % (18 * 30) == 0 {
                 println!("tick {}  up {}s", now, started.elapsed().as_secs());
             }
@@ -1321,10 +1514,13 @@ pub fn serve(
     }
 }
 
-fn spawn_of(maps: &[LoadedMap]) -> (i32, i32, i32) {
-    if let Some(map) = maps.iter().find(|map| map.id == 53) {
-        return (map.id, map.spawn_x, map.spawn_y);
+/// Where a new character begins. When the map of the pack is not loaded, it is the first map.
+fn spawn_of(maps: &[LoadedMap], start: jx_data::Start) -> (i32, i32, i32) {
+    if let Some(map) = maps.iter().find(|map| map.id == start.map) {
+        let (x, y) = start.at.unwrap_or((map.spawn_x, map.spawn_y));
+        return (map.id, x, y);
     }
+    eprintln!("the start map {} of the pack is not loaded", start.map);
     if let Some(map) = maps.first() {
         return (map.id, map.spawn_x, map.spawn_y);
     }
@@ -1364,6 +1560,7 @@ fn save_account_snapshot(world: &World, acct_name: &str) {
         accounts
             .get(acct_name)
             .and_then(|a| a.role.as_ref())
+            .filter(|r| !r.is_simbot)
             .map(|r| r.to_role_data(acct_name))
     };
     if let Some(mut data) = data {
@@ -1376,6 +1573,12 @@ fn save_account_snapshot(world: &World, acct_name: &str) {
     }
 }
 
+
+/// Items of `acct` that lie in an open trade, in the save format.
+#[cfg(feature = "simbot")]
+pub(crate) fn escrowed_data(world: &World, acct: &str) -> Vec<ItemData> {
+    crate::trade::escrowed_items_for(world, acct).iter().map(item_to_data).collect()
+}
 
 fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
     world.push_txs.lock().expect("push_txs").remove(&session_id);
@@ -1413,7 +1616,7 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
             );
         }
     }
-    let (data, online) = {
+    let (data, is_simbot, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(acc) = accounts.get_mut(acct_name) else {
             return;
@@ -1422,24 +1625,40 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
             return;
         }
         acc.active_session = None;
-        let data = acc.role.take().map(|r| r.to_role_data(acct_name));
+        let (data, is_simbot) = match acc.role.take() {
+            Some(r) => {
+                let bot = r.is_simbot;
+                (Some(r.to_role_data(acct_name)), bot)
+            }
+            None => (None, false),
+        };
+        if let Some(ref d) = data {
+            if !is_simbot {
+                world.social.lock().expect("social").clear_for_disconnect(&d.name);
+                if !d.social.invisible {
+                    crate::social::notify_presence_change(&mut accounts, acct_name, &d.name, false);
+                }
+            }
+        }
         let online = accounts.values().filter(|a| a.role.is_some()).count() as u32;
-        (data, online)
+        (data, is_simbot, online)
     };
     world.online_count.store(online, Ordering::Relaxed);
     if let Some(data) = data {
         let hash = crate::team::fnv1a(acct_name);
         push_to_world_others(world, acct_name, data.world, &format!("pleave {hash}\n"));
-        if let Some(btx) = &world.bishop_tx {
-            let _ = btx.send(GsToBishop::PlayerState {
-                account: acct_name.to_string(),
-                role: data.name.clone(),
-                online: false,
-            });
-        }
-        if world.save_tx.is_some() {
-            if let Err(err) = save_role_sync(world, data, true) {
-                eprintln!("goddess save+unlock on disconnect failed: {err}");
+        if !is_simbot {
+            if let Some(btx) = &world.bishop_tx {
+                let _ = btx.send(GsToBishop::PlayerState {
+                    account: acct_name.to_string(),
+                    role: data.name.clone(),
+                    online: false,
+                });
+            }
+            if world.save_tx.is_some() {
+                if let Err(err) = save_role_sync(world, data, true) {
+                    eprintln!("goddess save+unlock on disconnect failed: {err}");
+                }
             }
         }
     }

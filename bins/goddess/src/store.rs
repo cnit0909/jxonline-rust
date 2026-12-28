@@ -922,6 +922,8 @@ mod tests {
             timer_rest_frames: 0,
             world_stat: 0,
             mate_name: String::new(),
+            chat_forbidden: false,
+            social: jx_role::SocialData::default(),
             tong_name: String::new(),
             tong_figure: None,
             tong_joined_at_unix: 0,
@@ -1453,6 +1455,56 @@ mod tests {
         assert_eq!(alice.tong_name, "HoaSon");
         assert_eq!(alice.tong_figure, Some(TongFigure::Master));
         assert_eq!(alice.tong_joined_at_unix, 12345);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persists_social_lists_and_invisible_across_reopen_727() {
+        let dir = temp_db("social_727");
+        {
+            let mut store = RoleStore::open(&dir).unwrap();
+            assert!(matches!(
+                store.handle(Request::AuthAccount {
+                    account: "huy".into(),
+                    password: "pw".into(),
+                }),
+                Response::Auth { .. }
+            ));
+            let mut role = make_role("huy", "Alice");
+            role.social = jx_role::SocialData {
+                groups: vec!["ChiCot".into()],
+                friends: vec![jx_role::FriendEntry {
+                    name: "Bob".into(),
+                    group: "ChiCot".into(),
+                }],
+                brothers: vec!["TieuDe".into()],
+                enemies: vec!["AcNhan".into()],
+                blacklist: vec!["Spammer".into()],
+                invisible: true,
+            };
+            let crc = role_crc32(&role);
+            assert!(matches!(
+                store.handle(Request::CreateRole { role: Box::new(role), crc32: crc }),
+                Response::Ok
+            ));
+        }
+
+        let mut reopened = RoleStore::open(&dir).unwrap();
+        let Response::Role { role: loaded } = reopened.handle(Request::LoadRole {
+            name: "Alice".into(),
+            lock_owner: "gs".into(),
+        }) else {
+            panic!("load Alice failed");
+        };
+        assert_eq!(loaded.social.groups, vec!["ChiCot"]);
+        assert_eq!(loaded.social.friends.len(), 1);
+        assert_eq!(loaded.social.friends[0].name, "Bob");
+        assert_eq!(loaded.social.friends[0].group, "ChiCot");
+        assert_eq!(loaded.social.brothers, vec!["TieuDe"]);
+        assert_eq!(loaded.social.enemies, vec!["AcNhan"]);
+        assert_eq!(loaded.social.blacklist, vec!["Spammer"]);
+        assert!(loaded.social.invisible);
 
         let _ = fs::remove_dir_all(&dir);
     }

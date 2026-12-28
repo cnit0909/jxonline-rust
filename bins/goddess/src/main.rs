@@ -1,8 +1,5 @@
 //! Standalone JX RoleDB server (`goddess`), defaulting to TCP `127.0.0.1:5001` and `data/roledb/`.
 
-mod ladder;
-mod store;
-
 use std::env;
 use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -12,10 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use goddess::store::RoleStore;
 use jx_role::net::{constant_time_eq, read_line_capped};
 use jx_role::{Request, Response};
-
-use crate::store::RoleStore;
 
 const BACKUP_INTERVAL: Duration = Duration::from_secs(600);
 /// The original ranks the characters once a day, with its backup.

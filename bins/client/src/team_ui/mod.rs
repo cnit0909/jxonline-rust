@@ -10,8 +10,12 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use crate::bitmap_font::BitmapText;
 use crate::audio::{Audio, UiSound};
+use crate::bitmap_font::{Align, BitmapText, UiFont};
+use crate::chat_ui::ChatState;
+use crate::files::Files;
+use crate::friend_ui::{blacklist_add_command, friend_invite_command, FriendState};
+use crate::ui::load_spr_frame;
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net, RemotePlayers};
 
@@ -20,6 +24,13 @@ const BORDER_GOLD: Color = Color::srgba(0.86, 0.70, 0.36, 0.85);
 const PANEL_BG: Color = Color::srgba(0.08, 0.07, 0.05, 0.96);
 const HOVER_BG: Color = Color::srgba(0.70, 0.56, 0.28, 0.35);
 const INVITE_W: f32 = 300.0;
+
+// Exact SHXT 2006 `弹出说明文字.ini` `[Menu]` palette & ornamental top/bottom border (`12×9`).
+const MENU_BORDER_SPR: &str = r"\Spr\Ui\物品装备说明菜单\物品装备说明菜单边条3.spr";
+const MENU_BG: Color = Color::srgba(0.0, 30.0 / 255.0, 19.0 / 255.0, 0.86);
+const MENU_SEL_BG: Color = Color::srgba(0.0, 50.0 / 255.0, 0.0, 0.96);
+const MENU_TEXT: Color = Color::srgb_u8(125, 255, 216);
+const MENU_SEL_TEXT: Color = Color::srgb_u8(0, 255, 0);
 
 /// Writes a component field only when the value differs. Writing through Bevy's `Mut` marks the
 /// component changed (and the UI layout dirty) even when the value is the same.
@@ -65,33 +76,84 @@ impl TeamMember {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PeopleMenu {
     pub target: u32,
+    pub target_name: String,
     pub pos: Vec2,
     /// Show "Mời vào nhóm" ([`TeamState::can_invite`]).
     pub invite: bool,
 }
 
-/// Items of the player menu (`ACTION_INVITETEAM`, `ACTION_TRADE`, `ACTION_REVENGE`).
+/// Result of clicking one entry in [`PeopleMenu`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PeopleAction {
+    /// Send a wire command to the gameserver.
+    SendCommand(String),
+    /// Focus the chat bar on the whisper channel for this player (`InputNameMsg` `0x417960`).
+    Whisper(String),
+}
+
+/// Items of the player menu (`PopUpContextPeopleMenu` in `re/dump/game_y_unpacked.exe`,
+/// `0x43f940..0x43fc00`, `RE.md` Phần 29): ordered identically to SHXT 2006.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeopleItem {
-    Invite,
+    /// SHXT slot 0 (`tán gẫu`): always shown when target name is known.
+    Chat,
+    /// SHXT slot 1 (`hảo hữu`): shown when target is not yet a friend (`IsFriend == 0`).
+    AddFriend,
+    /// SHXT slot 2 (`giao dịch`).
     Trade,
+    /// SHXT slot 4 (`tổ đội`): shown when player can invite into party.
+    Invite,
+    /// SHXT slot 8 (`sổ bìa đen`): shown when not a friend and not already blacklisted.
+    Blacklist,
+    /// SHXT slot 9 (`giết thù`).
     Revenge,
 }
 
 impl PeopleItem {
-    fn label(self) -> &'static str {
+    pub const ALL: [Self; 6] = [
+        Self::Chat,
+        Self::AddFriend,
+        Self::Trade,
+        Self::Invite,
+        Self::Blacklist,
+        Self::Revenge,
+    ];
+
+    pub fn label(self) -> &'static str {
         match self {
-            PeopleItem::Invite => "Mời vào nhóm",
+            PeopleItem::Chat => "Mật ngữ",
+            PeopleItem::AddFriend => "Kết bạn",
             PeopleItem::Trade => "Giao dịch",
+            PeopleItem::Invite => "Mời vào nhóm",
+            PeopleItem::Blacklist => "Danh sách đen",
             PeopleItem::Revenge => "Cừu sát",
         }
     }
 
-    fn command(self, target: u32) -> String {
+    /// Visibility rules matching SHXT 2006 `PopUpContextPeopleMenu` (`0x43f940..0x43fc00`).
+    pub fn is_visible(self, menu: &PeopleMenu, friend: &FriendState) -> bool {
+        let has_name = !menu.target_name.trim().is_empty();
         match self {
-            PeopleItem::Invite => format!("team_invite {target}"),
-            PeopleItem::Trade => format!("trade {target}"),
-            PeopleItem::Revenge => format!("pk_revenge {target}"),
+            PeopleItem::Chat => has_name,
+            PeopleItem::AddFriend => has_name && !friend.is_friend(&menu.target_name),
+            PeopleItem::Trade | PeopleItem::Revenge => true,
+            PeopleItem::Invite => menu.invite,
+            PeopleItem::Blacklist => {
+                has_name && !friend.is_friend(&menu.target_name) && !friend.is_blacklisted(&menu.target_name)
+            }
+        }
+    }
+
+    /// Resolves the action for clicking this item, delegating social commands to `friend_ui`.
+    pub fn action(self, target: u32, target_name: &str) -> Option<PeopleAction> {
+        let name = target_name.trim();
+        match self {
+            PeopleItem::Chat => (!name.is_empty()).then(|| PeopleAction::Whisper(name.to_string())),
+            PeopleItem::AddFriend => friend_invite_command(name).map(PeopleAction::SendCommand),
+            PeopleItem::Trade => Some(PeopleAction::SendCommand(format!("trade {target}"))),
+            PeopleItem::Invite => Some(PeopleAction::SendCommand(format!("team_invite {target}"))),
+            PeopleItem::Blacklist => blacklist_add_command(name).map(PeopleAction::SendCommand),
+            PeopleItem::Revenge => Some(PeopleAction::SendCommand(format!("pk_revenge {target}"))),
         }
     }
 }
@@ -258,34 +320,84 @@ pub struct TeamInviteText;
 #[derive(Component, Clone, Copy)]
 pub struct TeamInviteBtn(bool);
 
-pub fn spawn_team_ui(commands: &mut Commands) {
+pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
+    let border_tile = load_spr_frame(files, images, MENU_BORDER_SPR, 0);
 
+    // Authentic SHXT 2006 `KPopupMenu` (`弹出说明文字.ini` `[Menu]`):
+    // emerald-green `rgb(0,30,19)`, mint-cyan text `rgb(125,255,216)`, Font=12,
+    // top/bottom tiled `物品装备说明菜单边条3.spr` (12x9).
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                padding: UiRect::all(Val::Px(3.0)),
-                border: UiRect::all(Val::Px(1.0)),
+                min_width: Val::Px(96.0),
+                border: UiRect::horizontal(Val::Px(1.0)),
                 flex_direction: FlexDirection::Column,
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(PANEL_BG),
-            BorderColor::all(BORDER_GOLD),
+            BackgroundColor(MENU_BG),
+            BorderColor::all(Color::BLACK),
             GlobalZIndex(UiLayer::POPUP),
             UiSurface::new(UiSurfaceKind::TeamMenu, UiLayer::POPUP),
             TeamMenuRoot,
         ))
         .with_children(|menu| {
-            for item in [PeopleItem::Invite, PeopleItem::Trade, PeopleItem::Revenge] {
+            if let Some(tile) = border_tile.clone() {
                 menu.spawn((
-                    Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)), ..default() },
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(9.0),
+                        ..default()
+                    },
+                    ImageNode {
+                        image: tile,
+                        image_mode: NodeImageMode::Tiled {
+                            tile_x: true,
+                            tile_y: false,
+                            stretch_value: 1.0,
+                        },
+                        ..default()
+                    },
+                ));
+            }
+            for item in PeopleItem::ALL {
+                menu.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(2.0)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
                     BackgroundColor(Color::NONE),
+                    BitmapText {
+                        text: item.label().into(),
+                        size: UiFont::SM,
+                        color: MENU_TEXT,
+                        align: Align::Center,
+                        ..default()
+                    },
                     item,
-                ))
-                .with_children(|node| {
-                    node.spawn(BitmapText::label(item.label(), 15.0, TEXT_MAIN));
-                });
+                ));
+            }
+            if let Some(tile) = border_tile {
+                menu.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(9.0),
+                        ..default()
+                    },
+                    ImageNode {
+                        image: tile,
+                        image_mode: NodeImageMode::Tiled {
+                            tile_x: true,
+                            tile_y: false,
+                            stretch_value: 1.0,
+                        },
+                        ..default()
+                    },
+                ));
             }
         });
 
@@ -313,7 +425,7 @@ pub fn spawn_team_ui(commands: &mut Commands) {
             TeamInviteRoot,
         ))
         .with_children(|root| {
-            root.spawn((BitmapText::label("", 16.0, TEXT_MAIN), TeamInviteText));
+            root.spawn((BitmapText::label("", UiFont::MD_F32, TEXT_MAIN), TeamInviteText));
             root.spawn(Node { column_gap: Val::Px(16.0), ..default() }).with_children(|row| {
                 for (accept, label) in [(true, "Đồng ý"), (false, "Từ chối")] {
                     row.spawn((
@@ -331,7 +443,7 @@ pub fn spawn_team_ui(commands: &mut Commands) {
                         TeamInviteBtn(accept),
                     ))
                     .with_children(|b| {
-                        b.spawn(BitmapText::label(label, 15.0, TEXT_MAIN));
+                        b.spawn(BitmapText::label(label, UiFont::SM_F32, TEXT_MAIN));
                     });
                 }
             });
@@ -343,12 +455,15 @@ fn under_cursor(pointer: &UiPointerState, cn: &ComputedNode, tf: &UiGlobalTransf
 }
 
 /// Clicks on the player menu and the invite prompt. Runs before `walk`, which opens the menu.
+#[allow(clippy::too_many_arguments)]
 pub fn update_team_ui(
     f: Res<Form>,
     mouse: Res<ButtonInput<MouseButton>>,
     net: Res<Net>,
     audio: Res<Audio>,
     remote: Res<RemotePlayers>,
+    friend: Res<FriendState>,
+    mut chat: ResMut<ChatState>,
     mut team: ResMut<TeamState>,
     mut pointer: ResMut<UiPointerState>,
     item_q: Query<(&PeopleItem, &ComputedNode, &UiGlobalTransform)>,
@@ -363,14 +478,22 @@ pub fn update_team_ui(
         let over_menu = pointer.allows(UiSurfaceKind::TeamMenu);
         team.menu_hovered = item_q
             .iter()
-            .find(|(_, cn, tf)| over_menu && under_cursor(&pointer, cn, tf))
+            .find(|(item, cn, tf)| over_menu && item.is_visible(&menu, &friend) && under_cursor(&pointer, cn, tf))
             .map(|(item, ..)| *item);
         if !remote.positions.contains_key(&menu.target) {
             team.menu = None;
         } else if mouse.just_released(MouseButton::Left) {
             if let Some(item) = team.menu_hovered.filter(|_| pointer.allows_left(UiSurfaceKind::TeamMenu)) {
                 pointer.consume_left();
-                let _ = net.tx.send(item.command(menu.target));
+                match item.action(menu.target, &menu.target_name) {
+                    Some(PeopleAction::SendCommand(cmd)) => {
+                        let _ = net.tx.send(cmd);
+                    }
+                    Some(PeopleAction::Whisper(name)) => {
+                        chat.prefill_whisper(&name);
+                    }
+                    None => {}
+                }
                 audio.play_ui(UiSound::WndOpenClose);
             }
             team.menu = None;
@@ -408,31 +531,35 @@ pub fn update_team_ui(
     }
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_team_ui(
     team: Res<TeamState>,
+    friend: Res<FriendState>,
     layout: Res<UiLayoutMetrics>,
     mut menu_q: Query<&mut Node, (With<TeamMenuRoot>, Without<TeamInviteRoot>, Without<PeopleItem>)>,
-    mut item_q: Query<(&PeopleItem, &mut Node, &mut BackgroundColor), Without<TeamInviteBtn>>,
+    mut item_q: Query<(&PeopleItem, &mut Node, &mut BackgroundColor, &mut BitmapText), (Without<TeamInviteBtn>, Without<TeamInviteText>)>,
     mut invite_q: Query<&mut Node, (With<TeamInviteRoot>, Without<TeamMenuRoot>, Without<PeopleItem>)>,
-    mut text_q: Query<&mut BitmapText, With<TeamInviteText>>,
+    mut text_q: Query<&mut BitmapText, (With<TeamInviteText>, Without<PeopleItem>)>,
     mut btn_q: Query<(&TeamInviteBtn, &mut BackgroundColor), Without<PeopleItem>>,
 ) {
     for mut n in &mut menu_q {
         match &team.menu {
             Some(m) => {
                 set_if_neq!(n.display, Display::Flex);
-                let x = (m.pos.x + 2.0).clamp(4.0, (layout.win_w - 110.0).max(4.0)).floor();
-                let y = (m.pos.y + 2.0).clamp(4.0, (layout.win_h - 90.0).max(4.0)).floor();
+                let x = (m.pos.x + 2.0).clamp(4.0, (layout.win_w - 120.0).max(4.0)).floor();
+                let y = (m.pos.y + 2.0).clamp(4.0, (layout.win_h - 150.0).max(4.0)).floor();
                 set_if_neq!(n.left, Val::Px(x));
                 set_if_neq!(n.top, Val::Px(y));
             }
             None => set_if_neq!(n.display, Display::None),
         }
     }
-    for (item, mut n, mut bg) in &mut item_q {
-        let shown = *item != PeopleItem::Invite || team.menu.as_ref().is_some_and(|m| m.invite);
+    for (item, mut n, mut bg, mut txt) in &mut item_q {
+        let shown = team.menu.as_ref().is_some_and(|m| item.is_visible(m, &friend));
         set_if_neq!(n.display, if shown { Display::Flex } else { Display::None });
-        set_if_neq!(bg.0, if team.menu_hovered == Some(*item) { HOVER_BG } else { Color::NONE });
+        let hot = team.menu_hovered == Some(*item);
+        set_if_neq!(bg.0, if hot { MENU_SEL_BG } else { Color::NONE });
+        set_if_neq!(txt.color, if hot { MENU_SEL_TEXT } else { MENU_TEXT });
     }
     for mut n in &mut invite_q {
         set_if_neq!(n.display, if team.invite_text().is_some() { Display::Flex } else { Display::None });
@@ -477,10 +604,72 @@ mod tests {
     }
 
     #[test]
-    fn people_menu_items_send_their_command() {
-        assert_eq!(PeopleItem::Invite.command(7), "team_invite 7");
-        assert_eq!(PeopleItem::Trade.command(7), "trade 7");
-        assert_eq!(PeopleItem::Revenge.command(7), "pk_revenge 7");
+    fn people_menu_items_send_their_command_and_social_actions_622() {
+        assert_eq!(
+            PeopleItem::ALL,
+            [
+                PeopleItem::Chat,
+                PeopleItem::AddFriend,
+                PeopleItem::Trade,
+                PeopleItem::Invite,
+                PeopleItem::Blacklist,
+                PeopleItem::Revenge,
+            ]
+        );
+        assert_eq!(PeopleItem::Chat.label(), "Mật ngữ");
+        assert_eq!(PeopleItem::AddFriend.label(), "Kết bạn");
+        assert_eq!(PeopleItem::Blacklist.label(), "Danh sách đen");
+
+        assert_eq!(
+            PeopleItem::Chat.action(7, "Tieu Phong"),
+            Some(PeopleAction::Whisper("Tieu Phong".into()))
+        );
+        assert_eq!(
+            PeopleItem::AddFriend.action(7, "Tieu Phong"),
+            Some(PeopleAction::SendCommand("friend_invite Tieu_Phong".into()))
+        );
+        assert_eq!(
+            PeopleItem::Trade.action(7, "Tieu Phong"),
+            Some(PeopleAction::SendCommand("trade 7".into()))
+        );
+        assert_eq!(
+            PeopleItem::Invite.action(7, "Tieu Phong"),
+            Some(PeopleAction::SendCommand("team_invite 7".into()))
+        );
+        assert_eq!(
+            PeopleItem::Blacklist.action(7, "Tieu Phong"),
+            Some(PeopleAction::SendCommand("blacklist_add Tieu_Phong".into()))
+        );
+        assert_eq!(
+            PeopleItem::Revenge.action(7, "Tieu Phong"),
+            Some(PeopleAction::SendCommand("pk_revenge 7".into()))
+        );
+
+        // SHXT visibility rules (`PopUpContextPeopleMenu` 0x43f940..0x43fc00):
+        // - Stranger: Chat, AddFriend, Blacklist all visible.
+        // - Already friend: Chat visible, AddFriend & Blacklist hidden.
+        // - Already blacklisted (not friend): Chat & AddFriend visible, Blacklist hidden.
+        let menu = PeopleMenu {
+            target: 7,
+            target_name: "Tieu Phong".into(),
+            pos: Vec2::ZERO,
+            invite: true,
+        };
+        let mut fr = FriendState::default();
+        assert!(PeopleItem::Chat.is_visible(&menu, &fr));
+        assert!(PeopleItem::AddFriend.is_visible(&menu, &fr));
+        assert!(PeopleItem::Blacklist.is_visible(&menu, &fr));
+
+        fr.handle_line("friend_added Tieu_Phong Hảo_hữu 1");
+        assert!(PeopleItem::Chat.is_visible(&menu, &fr));
+        assert!(!PeopleItem::AddFriend.is_visible(&menu, &fr));
+        assert!(!PeopleItem::Blacklist.is_visible(&menu, &fr));
+
+        let mut fr_bl = FriendState::default();
+        fr_bl.handle_line("blacklist_added Tieu_Phong");
+        assert!(PeopleItem::Chat.is_visible(&menu, &fr_bl));
+        assert!(PeopleItem::AddFriend.is_visible(&menu, &fr_bl));
+        assert!(!PeopleItem::Blacklist.is_visible(&menu, &fr_bl));
     }
 
     #[test]

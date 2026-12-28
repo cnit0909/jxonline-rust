@@ -32,7 +32,7 @@ ALL_MAP_IDS = MAP_IDS_BASIC + MAP_IDS_ADVANCED
 MAP_FOLDER_WIN = r"特殊用地\杀手的试炼"
 MAP_REL = Path("maps/特殊用地/杀手的试炼")
 WOR_REL = Path("maps/特殊用地/杀手的试炼.wor")
-WORLDSET_REL = Path("maps/WorldSet.ini")
+WORLDSET_REL = Path("maps/worldset.ini")
 MAPLIST_REL = Path("settings/maplist.ini")
 KILLER_TXT_REL = Path("settings/task/tollgate/killer/killer.txt")
 

@@ -45,6 +45,7 @@ fn uk2n_action_frames_clamp_at_integer_limits() {
 mod emei;
 mod kunlun;
 mod kunlun_30_40;
+mod kunlun_50_departure;
 mod kunlun_disciple;
 mod six_sects;
 mod tianren;
@@ -52,6 +53,7 @@ mod tianren_30_50;
 mod tianren_disciple;
 mod tianwang;
 mod tianwang_30_40;
+mod tianwang_50_graduation;
 mod tianwang_disciple;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
@@ -1525,7 +1527,7 @@ fn uworld1000_city_chain_300_to_440_end_to_end() {
     ] {
         let slot = slots.iter().find(|s| s.id == wid).expect("city slot");
         let mut map = crate::region::load_map(&root, slot).expect("city map");
-        crate::map_spawns::populate_missing_spawns(std::slice::from_mut(&mut map));
+        crate::map_spawns::PlacedNpcs::of_jx().place(std::slice::from_mut(&mut map));
         for script in expected_scripts {
             assert!(
                 map.npcs.iter().any(|n| n.kind == 3 && n.script.eq_ignore_ascii_case(script)),
@@ -3437,4 +3439,79 @@ fn yuelao_real_script_marry_divorce_and_ring_362() {
     assert_eq!(male.stats.mate_name, "Lan");
     assert!(r2.caller.added_items.is_empty(), "must not grant a second ring");
     assert!(r2.others.get(&10).unwrap().1.added_items.is_empty());
+}
+
+#[test]
+fn set_chat_flag_toggles_forbidden_bit_and_noop_without_args_726() {
+    let dir = std::env::temp_dir().join(format!(
+        "jx_set_chat_flag_726_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let script = "script/chat_flag_test.lua";
+    let p = dir.join(script);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(
+        &p,
+        r#"
+function mute_self()
+    SetChatFlag(1)
+end
+function unmute_self()
+    SetChatFlag(0)
+end
+function noop_call()
+    SetChatFlag()
+end
+function mute_other()
+    local old = PlayerIndex
+    PlayerIndex = GetTeamMember(2)
+    SetChatFlag(1)
+    PlayerIndex = old
+end
+"#,
+    )
+    .unwrap();
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let loaded = HashMap::from([(53, (51200, 102400))]);
+    let team = ScriptTeamView { id: 1, is_leader: true, members: vec![10, 20] };
+    let mut alice = ScriptPlayerView {
+        name: "Alice".into(),
+        team: team.clone(),
+        world: 53,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    let bob = ScriptPlayerView {
+        name: "Bob".into(),
+        team: ScriptTeamView { is_leader: false, ..team },
+        world: 53,
+        x: 0,
+        y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+
+    assert!(!alice.stats.chat_forbidden);
+    run_script(&root, &tables, &loaded, script, "mute_self", &mut alice).unwrap();
+    assert!(alice.stats.chat_forbidden, "SetChatFlag(1) must set chat_forbidden");
+
+    // 0-arg call must be a no-op (matching `lua_gettop(L) <= 0` at 0x0813a403).
+    run_script(&root, &tables, &loaded, script, "noop_call", &mut alice).unwrap();
+    assert!(alice.stats.chat_forbidden, "SetChatFlag() must not alter flag");
+
+    run_script(&root, &tables, &loaded, script, "unmute_self", &mut alice).unwrap();
+    assert!(!alice.stats.chat_forbidden, "SetChatFlag(0) must clear chat_forbidden");
+
+    // Works via `PlayerIndex` switching (`GetPlayerIndex(L)` at 0x0813a40a).
+    let mut others = HashMap::new();
+    others.insert(20, bob);
+    let multi = run_script_multi(&root, &tables, &loaded, script, "mute_other", 0, 10, &mut alice, others).unwrap();
+    assert!(!alice.stats.chat_forbidden);
+    assert!(multi.others[&20].0.stats.chat_forbidden, "PlayerIndex switch SetChatFlag(1) must mute target");
+    let _ = std::fs::remove_dir_all(&dir);
 }

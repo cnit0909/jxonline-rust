@@ -7,6 +7,7 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 ## Thông tin binary & cách tra cứu
 
 - [re/dump/jx_linux_y](re/dump/jx_linux_y) (`31 MB`, `ELF 32-bit LSB executable, Intel 80386, with debug_info, not stripped`).
+- [re/dump/game_y_unpacked.exe](re/dump/game_y_unpacked.exe) (`13 MB`, `PE32 x86`, dump bộ nhớ đã unpack ASProtect từ client gốc SHXT 2006 `game_y.exe`, ánh xạ phẳng `RawOffset == VA` tại `ImageBase = 0x400000` để tra cứu trực tiếp UI/logic phía client).
 - [re/dump/core_functions.txt](re/dump/core_functions.txt) — toàn bộ **8.054 hàm gốc (`STT_FUNC`)** trích từ `.symtab` (`địa_chỉ\tkích_thước\ttên_mangled`).
 - [re/dump/lua_functions.txt](re/dump/lua_functions.txt) — toàn bộ **1.244 hàm Lua API (`TLua_Funcs`)** mà binary hỗ trợ (`địa_chỉ\ttên_lua\ttên_mangled`).
 - [re/dump/src/INDEX.md](re/dump/src/INDEX.md) — các file pseudocode C đã decompile sẵn bằng REA/Ghidra 12.2 (`KNpcSet.c`, `KPlayerPK.c`, `KNpcDeathCalcExp.c`, `KNpc_combat.c`...), ưu tiên đọc trước khi mở lại Ghidra.
@@ -985,12 +986,12 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 
 | Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
 |---|---|---|---|
-| `KNpc::CastMeleeSkill(pSkill)` | `0x0809bfa0` | Dispatch theo `m_eMisslesForm`: `8` → `DoBlurAttack`, `11` → `DoRunAttack`, `12` → `DoManyAttack`. `ChildSkillId` là ID skill con trong `Skills.txt`, không phải `Missles.txt`. | `player.rs` (`melee_child_skill`, pass 2 `PlayerTables::load`), `listen/commands.rs` |
-| `KNpc::DoManyAttack()` | `0x0809bb10` | Lặp `m_SpecialSkillStep < m_nChildSkillNum`; mỗi bước đặt `nTotalFrame = max(GetMissleGenerateTime(step), 1)`. | `player.rs` (`melee_step_frames`), `listen/commands.rs`, `client/src/hud_ui.rs` (`melee_combo_interval_secs`) |
+| `KNpc::CastMeleeSkill(pSkill)` | `0x0809bfa0` | Dispatch theo `m_eMisslesForm`: `8` → `DoBlurAttack`, `11` → `DoRunAttack`, `12` → `DoManyAttack`. `ChildSkillId` là ID skill con trong `Skills.txt`, không phải `Missles.txt`. Dùng chung cho cả đánh quái PvE lẫn PK PvP (`attack_player_target`). | `player.rs` (`melee_child_skill`, pass 2 `PlayerTables::load`), `listen/commands.rs`, `listen/combat_tick.rs` (`PendingMeleeStrike.target_player`) |
+| `KNpc::DoManyAttack()` | `0x0809bb10` | Lặp `m_SpecialSkillStep < m_nChildSkillNum`; mỗi bước đặt `nTotalFrame = max(GetMissleGenerateTime(step), 1)` (không chia `AttackSpeed` và bỏ qua `m_AttackFrame` 18 khung). Khi đủ `ChildSkillNum` bước, gọi ngay `DoStand` (`0x0809a340`) + `SetProcessAI` (`0x08090d40`) → tổng nhịp hành động là `sum(max(GetMissleGenerateTime(step), 1))` (VD: Truy Phong Quyết `325` = 4 khung, Phá Thiên Trảm `322` / Thừa Long `324` / Vô Tâm `32` = 5 khung, Truy Tinh `323` = 5×3 = 15 khung). | `player.rs` (`melee_step_frames`, `many_attack_total_frames`, `action_frames`), `listen/commands.rs`, `client/src/hud_ui.rs` (`melee_many_attack_total_secs`) |
 | `KNpc::OnManyAttack()` | `0x0809c680` | Hết frame thì gọi `KSkill::Cast` cho skill con ở cấp của skill cha (thuộc tính, số đạn và cách xếp lấy từ skill con), tăng `m_SpecialSkillStep` và gọi lại `DoManyAttack`. | `listen/combat_tick.rs` (`tick_pending_melee`) |
 | `KNpc::DoBlurAttack()` | `0x0809bed0` | Tính `nTotalFrame = max((m_AttackFrame * 100) / max(max(aspd_yan, aspd_yin) + 100, 1), 1)`. | `listen/commands.rs` (`missles_form == 8`) |
 | `KNpc::OnSpecial1()` | `0x0809cae0` | Tại mốc `IsReachFrame(this, 60)` (`0x3c`), cast skill con ở cấp của skill cha. | `listen/commands.rs` (`missles_form == 8`), `listen/combat_tick.rs` (`tick_pending_melee`) |
-| `KNpc::DoRunAttack()` | `0x0809b9c0` | Lao tới mục tiêu trên mặt đất theo luật va chạm thường với tốc độ chạy cộng `skill_param1_v` (Đoạn Hồn Thích 40: 4/12/24 ở cấp 1/5/20), tầm `skill_attackradius` (352/480 px ở cấp 1/20). | `player.rs` (`run_attack_speed_bonus`), `listen/commands.rs` (`compute_run_attack_pos`, `missles_form == 11`) |
+| `KNpc::DoRunAttack()` | `0x0809b9c0` | Lao tới mục tiêu trên mặt đất theo luật va chạm thường với tốc độ chạy cộng `skill_param1_v` (Đoạn Hồn Thích 40: 4/12/24 ở cấp 1/5/20), tầm `skill_attackradius` (352/480 px ở cấp 1/20). Khi `TargetOnly == 0` (`40`), `KSkill::CanCastSkill` (`0x08101010`) cho phép cast tự do ra tọa độ mặt đất không cần mục tiêu. | `player.rs` (`run_attack_speed_bonus`), `listen/commands.rs` (`compute_run_attack_pos_with_margin`, `missles_form == 11` trên cả `attack` và `cast`), `client/src/main.rs` (`skill_allows_ground_cast`) |
 | `KNpc::OnRun()` | `0x0809b4d0` | Bước chạy theo va chạm mặt đất (mọi ô vật cản khác `OBSTACLE_NULL` đều chặn, không nhảy qua ô `OBSTACLE_JUMP`/`OBSTACLE_JUMP_FLY`). | `listen/commands.rs` (`compute_run_attack_pos`) |
 | `KNpc::OnRunAttack()` | `0x0809b880` | Chờ `uVar1 <= GetMissleGenerateTime(0)` rồi mới cast skill con ở cấp của skill cha (`GetMissleGenerateTime(0) + 2` khung). | `listen/commands.rs` (`missles_form == 11`), `listen/combat_tick.rs` (`tick_pending_melee`) |
 | `KSkill::GetMissleGenerateTime(nNo)` | `0x08100bd0` | `SAMETIME` (`1`) = `WaitTime + MslsGenerateData`; `ORDER` (`2`) = `WaitTime + nNo * MslsGenerateData`; hỗ trợ `RANDONORDER` (`3`), `RANDONSAME` (`4`), `CENTEREXTENDLINE` (`5`). | `player.rs` (`missle_generate_time`), `client/src/hud_ui.rs` (`melee_combo_interval_secs`) |
@@ -1149,8 +1150,15 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 
 | Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
 |---|---|---|---|
-| `KPlayerChat::ServerSendChat(int, unsigned char*)` | `0x081df800` | Tin > `255` byte bị từ chối (`0x081df83a`); kênh `near`/`team`/`faction` dùng chung bộ đếm chờ `>= 20` tick (`0x081df888`). | `listen/commands.rs` (`say`), `listen/mod.rs` (`Role::last_chat_tick`) |
+| `KPlayerChat::ServerSendChat(int, unsigned char*)` | `0x081df800` | Tin > `255` byte bị từ chối (`0x081df83a`); bảng nhảy 8 nhánh tại `0x08261a04`; kênh `near`/`team`/`faction`/`whisper` dùng chung bộ đếm chờ `>= 20` tick (`0x081df888`, `0x081e0005`). | `listen/commands.rs` (`say`), `listen/mod.rs` (`Role::last_chat_tick`) |
 | `KNpc::SendDataToNearRegion` | `0x08091490` | Kênh gần chỉ gửi tới người chơi cùng bản đồ trong lưới 3x3 region (`in_sync_region`). | `listen/commands.rs` (`say` nhánh `"near"`) |
+| `KPlayerChat::SetTakeChannel(unsigned long)` | `0x081de750` | Luôn OR thêm mask ở `0x082b6ac4` (kênh 1), `0x082b6ac8` (kênh 2 — gần), `0x082b6ae0` (kênh 8) rồi ghi vào `this+0x38` (`m_dwTakeChannel`). Đã kiểm chứng toàn bộ 17/17 hàm trong `re/dump/src/KPlayer_save.c`: **server gốc không lưu `m_dwTakeChannel` khi thoát game** (chỉ gọi `KPlayerChat::Release(&this->m_cChat)` ở dòng 2251). *Chưa xác minh được phía client gốc (`game_y.exe` bị pack) có tự lưu lựa chọn kênh cục bộ rồi gửi lại khi đăng nhập hay không.* | `listen/commands.rs` (`chat_filter`), `listen/mod.rs` (`Role::muted_channels`, đặt lại khi đăng nhập đúng như server gốc). **Khác biệt có chủ đích theo `#382`:** Rust chỉ cấm tắt kênh `system` (`NeverClose=1`). |
+| `KPlayerChat::CheckTalkChannel(int)` | `0x081de780` | Nếu `nChannel` thuộc `1..=8`, trả `this->m_dwTakeChannel & mask[nChannel]` (bảng tại `0x082b6ac0`); ngoài khoảng trả `0`. | `listen/commands.rs` (`say` kiểm tra `other.muted_channels & channel_bit == 0`). |
+| `LuaSetPlayerChatForbiddenFlag(lua_State*)` (`SetChatFlag`) | `0x0813a3f0` | Không có đối số thì bỏ qua; ép arg 1 sang `int`, khác `0` thì bật bit `0x1` tại `KPlayer + 0x20394` (`orl $0x1`), bằng `0` thì xóa bit `0x1` (`andl $~1`), trả `0` giá trị Lua. | `lua_vm/api/misc.rs` (`cb_set_chat_flag`), `player.rs` (`CharacterStats::chat_forbidden`), `jx-role/src/schema.rs` (`RoleData::chat_forbidden`) |
+| `KServerCore::PayForSpeech(int, enumChannelType, int)` | `0x0804e920` | Tại `0x0804e960` kiểm tra `testb $0x1, 0x20394(%ebx)`: nếu bật cờ cấm chat thì từ chối phát ngôn. Trường `0x20394` được lưu/nạp cùng `TRoleBaseInfo` (`KPlayer::SavePlayerBaseInfo` `0x080d7b60`, `KPlayer::Load` `0x080d8a90`). | `listen/commands.rs` (`say` kiểm tra `chat_forbidden` trước khi phát tin), `listen/mod.rs` (`to_role_data` / `from_role_data`) |
+
+### Tham số kênh thế giới từ SHXT 2006 (`Ui/ui3/消息集合面板_左.ini`)
+- `[CH_WORLD]`: màu chữ `146,255,143`, màu viền `0,45,0`, `SendMsgInterval=60000` (60 giây = `1080` tick ở 18 FPS), `SendMsgNum=2` *(chưa xác minh được ý nghĩa chính xác của `SendMsgNum=2` vì chỉ xuất hiện trong ini client, không có trong `re/dump/jx_linux_y`, và `game_y.exe` bị pack)*. Phía Rust áp dụng cooldown 60 giây trên `World::world_chat_last_tick` dùng chung cho người chơi và bot, đổi được qua `JX_WORLD_CHAT_COOLDOWN_SECS`.
 
 ---
 
@@ -1166,6 +1174,8 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `SetRandSeed` | `0x0812d140` | `LuaRandSeed` | Đặt seed RNG cho `C_Random` (`lua_vm/api/misc.rs`). |
 | `C_Random` | `0x0811c6a0` | `LuaC_Random` | Sinh số ngẫu nhiên theo seed (`lua_vm/api/misc.rs`). |
 | `GetGiveItemUnit` | `0x08126fd0` | `Lua_GetGiveItemUnit` | Lấy UID vật phẩm nộp ở chỉ số 1-based từ `GIVE_ITEMS` (dọn an toàn bằng RAII `GiveItemsGuard` / `push_give_items`, `lua_vm/mod.rs`, `lua_vm/api/item.rs`). |
+| `GetProductRegion` | `0x08117c70` | `LuaGetProductRegion` | Trả `(tên vùng, số vùng)` theo `ProductRegion` trong `settings/product_config.ini` (`4` là `"vn"`). Thiếu hàm này thì `mySG` trong `seasonnpc.lua` lỗi và người chơi không nhận được thưởng vật phẩm. |
+| `DynamicExecuteByPlayer` | `0x0813df60` | `LuaDynamicExecuteByPlayer` | Chạy hàm của script khác cho một người chơi. Trong `seasonnpc.lua` chỉ dùng để cộng điểm năng động (`huoyuedu`, sau thời SHXT), nên bỏ qua lời gọi đó; đường dẫn khác vẫn báo lỗi. |
 | `GetItemProp` | `0x081399a0` | `LuaGetItemProp` | Trả `(genre, detail, particular, level, series, nLuck)`. `ItemInstance` hiện chưa lưu `m_GeneratorParam.nLuck` (`+0x200`) và `seasonnpc.lua`/`tasklink_head.lua` không đọc `nLuck`, nên giá trị thứ 6 trả `0`. |
 | `GetItemMagicAttrib` | `0x08138770` | `LuaGetItemMagicAttrib` | Chỉ trang bị (`genre == 0`) và chỉ số `1..=6` mới trả `(nAttribType, nValue[0], nValue[1], nValue[2])`; ngược lại trả `0, 0, 0, 0`. `MagicLine` hiện chỉ lưu `(attr_id, val, param3)` và `tasklink_head.lua` chỉ so sánh `magictype` và `p1`, nên `nValue[1]` (`p2` tại `+0x08`) trả `0`. |
 | `RemoveItemByIndex` | `0x081270e0` | `LuaRemoveItemByIndex` | Gọi `KItemList::Remove(int)` (`0x0807af60`) rồi `KItemSet::Remove(idx, player, 0x0d, 1)` (`0x080825b0`). Xóa toàn bộ slot/stack `KItem` khỏi hành trang người chơi (không trừ `count` đi 1 và không giới hạn chỉ trong `GIVE_ITEMS`). |
@@ -1703,4 +1713,107 @@ Nguồn tham chiếu: `data/server/script/task/tollgate/killer/` (5 file) và `d
 | `KNpc::OnSkill` / `KNpc::CastMeleeSkill` | `0x0809bdb0`, `0x0809bfa0` | Chỉ gọi `SetNextSkillCastTime` sau khi `KSkill::Cast` (hoặc chiêu cận chiến `BVar2 != 0`) thực sự thực thi thành công. | `commit_skill_timers` chỉ gọi sau `try_pay_skill_cost` thành công |
 
 **Đơn vị thời gian & ranh giới:** Toàn bộ nhịp hành động (`action_ready_frame`) và cooldown từng kỹ năng (`skill_next_cast_frame`) đều chạy trên đồng hồ khung 18 FPS (`world.frames`), bỏ hẳn `Instant::now()` với biên `0.85 / 150 ms` cũ. Lệnh `aura` chỉ đổi trạng thái vòng sáng (không phải `KNpc::DoSkill`), và xung aura / missile con không ghi timer hay tạo cast mới.
+
+---
+
+## Phần 29 - Client SHXT 2006 (`re/dump/game_y_unpacked.exe`): Menu `Ctrl + chuột phải`, Cửa sổ Hảo hữu `F6` và Mật ngữ `/` (`#47`, `#622`, `#729`)
+
+Đối chiếu trực tiếp từ ảnh RAM đã unpack ASProtect của client gốc SHXT 2006 ([re/dump/game_y_unpacked.exe](re/dump/game_y_unpacked.exe), `ImageBase = 0x400000`, `SizeOfImage = 0xc78000`, chuỗi tiếng Việt mã hóa TCVN3):
+
+### 29.1 Menu `Ctrl + chuột phải` (`PopUpContextPeopleMenu`, `0x43f940..0x43fc00`)
+
+Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nhảy `0x20` byte, tham chiếu tại `0x43fb5d`):
+
+| Index | Địa chỉ | Nhãn gốc SHXT 2006 | Điều kiện hiển thị (`0x43f96e..0x43fb4c`) |
+|---:|---|---|---|
+| 0 | `0x00539ea0` | `tán gẫu` *(Mật ngữ)* | **Luôn hiện** (`0x43faf3: test ebp, ebp; je 0x43fb4c`) |
+| 1 | `0x00539ec0` | `hảo hữu` *(Kết bạn)* | Hiện khi **chưa là hảo hữu** (`call 0x42bf10` `IsFriend == 0` tại `0x43f9df`) |
+| 2 | `0x00539ee0` | `giao dịch` | Không phải địch, mục tiêu ở gần (`[ebx+0x44] != -1`) và hợp lệ trạng thái (`[ebx+0x48] == 2`) |
+| 3 | `0x00539f00` | `nhập đội` | Bản thân chưa vào đội và mục tiêu là đội trưởng (`[ebx+0x48] == 1`) |
+| 4 | `0x00539f20` | `tổ đội` *(Mời vào đội)* | Bản thân chưa có đội hoặc là đội trưởng và đội chưa đầy |
+| 5 | `0x00539f40` | `theo sau` | Không phải địch và mục tiêu ở gần (`[ebx+0x44] != -1`) |
+| 6 | `0x00539f60` | `Tin tức` *(Xem trang bị)* | Mục tiêu có `uId != 0` (`[ebx+0x40] != 0`) |
+| 7 | `0x00539f80` | `bang hội` | Không phải địch, mục tiêu ở gần và bản thân có quyền mời bang |
+| 8 | `0x00539fa0` | `sổ bìa đen` *(Danh sách đen)* | Hiện khi **chưa là hảo hữu** (`call 0x42bf10 == 0` tại `0x43fad1`) **và chưa trong sổ bìa đen** (`call 0x45b2e0 == 0` tại `0x43fae2`) |
+| 9 | `0x00539fc0` | `giết thù` *(Cừu sát)* | Mục tiêu có `uId != 0` và thỏa điều kiện PK |
+| 10 | `0x00539fe0` | `đưa tiền` | Không hiện ở nhánh menu chuẩn (`ebp` chỉ duyệt các nhánh điều kiện trên) |
+
+### 29.2 Cửa sổ Hảo hữu `F6` (`KUiChatCentre`, `0x42a310..0x42b400`, `聊天主窗口.ini`)
+
+- **4 nhóm quan hệ gốc (Unit):**
+  - `UnitBtnFriend` (`0x539354`): **hảo hữu** (`0x5392ac`, GBK gốc `好友` `0x5392a4`)
+  - `UnitBtnBrother` (`0x539344`): **Thân nhân** (`0x539298`, GBK `亲人`) và **Phối ngẫu** (`0x539270`, GBK `配偶`)
+  - `UnitBtnEnemy` (`0x539334`): **Cừu nhân** (`0x539284`, GBK `仇人`)
+  - `UnitBtnOther` (`0x539324`): **Khác** (`0x53931c` — chứa sổ bìa đen / nhóm khác)
+- **2 menu chuột phải khởi tạo từ bảng con trỏ `0x5391e8..0x5391ff` (`0x42a310..0x42a3a9`):**
+  - Chuột phải lên **nhóm bạn** (`0x5391e8..0x5391f4`): `nhóm mới lập` (`0x539254`, hộp nhập `"Điền nhập tên của nhóm mới"` `0x539394`), `nhóm trùng tên` (`0x539244`), `Lược bỏ nhóm` (`0x539234`).
+  - Chuột phải lên **thành viên** (`0x5391f4..0x539200`): `Gửi tin tức` (`0x539224`), `Lược bỏ` (`0x539218`), `Di động đến nhóm khác` (`0x539200`).
+- **Chuỗi thông báo hệ thống gốc (`0x53a1c0`, `0x53b7e0..0x53ba20`):**
+  - Lời mời kết bạn (`0x53a1c0`): `"%s hy vọng cùng với Bạn trở thành hảo hữu"` với 3 nút `Đồng ý` (`0x53a128`), `Cự tuyệt` (`0x53a11c`), `Xem nhẹ` (`0x53a110`).
+  - Kết quả & trạng thái (`0x53b8bc..0x53ba1c`): `"%s xin phép gia nhập bằng hữu!"`, `"Bạn đã %s trở thành bằng hữu!"`, `"%s cự tuyệt xin làm bằng hữu"`, `"Tham gia %s làm bằng hữu thất bại!"`, `"%s lên mạng rồi!"`, `"%s rời mạng rồi!"`, `"%s bị lược bỏ rồi!"`, `"%s cùng Bạn hủy bỏ mối quan hệ [bằng hữu / thân thích / phu thê]!"`.
+  - Mật ngữ offline (`0x53b80c`, `0x53b854`): `"Xin thông cảm, %s không ở trong VLTK, tin tức không thể chuyển đến!"`, `"%s hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra."`.
+
+### 29.3 Phân tích mật ngữ `/` và kênh `&` trong `KUiPlayerBar` (`0x41655f..0x4179a0`)
+
+- Tại `0x416571`: kiểm tra ký tự đầu ô `InputEdit` (`0x537df4`):
+  - **`/` (`0x2f`)**: gửi mật ngữ theo cú pháp `/<tên> <nội dung>`.
+  - **`&` (`0x26`)**: chọn nhanh kênh chat.
+- Tại `0x417960` (`InputNameMsg`): khi bấm `tán gẫu` (từ `Ctrl + chuột phải`) hoặc `Gửi tin tức` (từ `F6`), nếu ô nhập đã bắt đầu bằng `/` (`0x41796d`) thì tìm dấu cách `0x20` (`0x417979`) để thay riêng phần tên đích và giữ nguyên phần nội dung đang gõ dở.
+
+### 29.4 Hệ thống Hảo hữu, Nhóm bạn, Cừu nhân & Trạng thái online/offline trên server (`#727`, `re/dump/jx_linux_y`)
+
+| Hàm C++ gốc (`jx_linux_y`) | Địa chỉ | Kết luận | Cài đặt Rust |
+|---|---|---|---|
+| `KPlayer::ChatTransmitApplyAddFriend` | `0x080c4450` | Tìm mục tiêu và ghi vào vòng đệm chờ tối đa **10** lời mời (`KPlayer + 0x25cf0`, con trỏ vòng `+0x25d18`, `(idx + 1) % 10`), chuyển gói lời mời cho mục tiêu. | `social.rs` (`SocialRuntime::record_invite`, `MAX_PENDING_FRIEND_INVITES = 10`), `listen/commands.rs` (`friend_invite`) |
+| `KPlayer::ChatAddFriend` / `KPlayerChat::AddFriendData` | `0x080c2bc0` / `0x081deee0` | Xác thực lời mời trong 10 slot chờ, kiểm tra chống trùng `KPlayerChat::CheckExist` (`0x081de710`), thêm hảo hữu **hai chiều** vào nhóm mặc định. | `social.rs` (`take_invite`, `add_friend`, `is_friend`), `listen/commands.rs` (`friend_accept`) |
+| `KPlayer::ChatRefuseFriend` | `0x080c2b00` | Hủy lời mời đang chờ và thông báo từ chối cho người mời. | `listen/commands.rs` (`friend_refuse`) |
+| `KPlayer::ChatDeleteFriend` / `KPlayerChat::DeleteFriend` / `DeleteFriendData` | `0x080c2aa0` / `0x081df5a0` / `0x081df2a0` | Xóa hảo hữu hai chiều (nếu mục tiêu offline, xếp vào hàng đợi xóa khi đăng nhập lại). | `social.rs` (`remove_friend`, `queue_offline_delete`), `listen/commands.rs` (`friend_delete`) |
+| `CChatFriendTeam` / `KPlayerChat::Release` | `0x081de7b0` / `0x081de860` | Quản lý nhóm bạn (mặc định `"MyFriend"` / SHXT `"Hảo hữu"`), hỗ trợ tạo/đổi tên/xóa nhóm và chuyển bạn giữa các nhóm. | `social.rs` (`add_group`, `rename_group`, `delete_group`, `move_friend_to_group`), `jx-role/src/schema.rs` (`SocialData`) |
+| `KPlayer::ChatFriendOnLine` / `KPlayerChat::OffLine` / `SyncFriendData` | `0x080c5aa0` / `0x081df540` / `0x081df3f0` | Đồng bộ danh sách khi đăng nhập và đẩy thông báo bạn bè lên/xuống mạng (ẩn khi bật `invisible`). | `social.rs` (`format_sync_lines`, `notify_presence_change`), `listen/commands.rs` (`enter_role`, `friend_invisible`), `listen/mod.rs` (`disconnect_session`) |
+| `KPlayer::PkPunish` → `KPlayerChat::MakeEnemy` | `0x080cd5f9` → `0x081de8e0` | Khi bị người chơi khác giết trong PK, gửi quan hệ một chiều `[7, 7, 0, "PR_Enemy\n", victim, killer]` thêm kẻ giết vào danh sách cừu nhân của nạn nhân. | `pk.rs` (`settle_death`) → `social.rs` (`make_enemy_on_pk_death`) |
+
+---
+
+## Phần 30: Trung tâm thông báo hệ thống & lời mời góc phải dưới (`KUiSysMsgCentre`, `#383`)
+
+- **Nguồn RE:** `re/dump/game_y_unpacked.exe` (unpacked SHXT 2006 client) + `data/client/ui/ui3/系统消息.ini` + `data/client/spr/ui/系统消息图标/*.spr` + `data/client/ui/setting.ini`.
+- **Singleton & kích thước:** `KUiSysMsgCentre::m_pSelf` tại `0x005515c8`, kích thước đối tượng `0xd7c` byte.
+
+### 30.1 Các hàm chính của `KUiSysMsgCentre` (`0x43ff30..0x44151c`)
+
+| Hàm C++ gốc (`game_y_unpacked.exe`) | Địa chỉ | Kết luận từ disassembly |
+|---|---|---|
+| `KUiSysMsgCentre::OpenWindow` | `0x0043ff30` | Khởi tạo singleton `0x5515c8` (`0xd7c` byte), gọi `Initialize()` và hiển thị cửa sổ. |
+| `KUiSysMsgCentre::Initialize` | `0x0043ffc0` | Đọc `SysMsgMoveInterval` (`0x53a08c`, mặc định `20ms`, `data/client/ui/setting.ini` đặt `4`) và `SysMsgDisappearInterval` (`0x53a074`, mặc định `0x7530 = 30000ms = 30s`). |
+| `KUiSysMsgCentre::LoadScheme` | `0x00440180` | Nạp `系统消息.ini` (`0x53a0a0`): `[Main]` (`Left=560, Top=500, Width=240, Height=50`), `[MsgText]` (`0x53a0d8`, `Color=0,255,0`, `Font=12`), `NormalMsgColor` (`0x53a0b0`, `255,0,0`), và vòng lặp `MsgIcon_%d` (`0x53a0c0`, 6 slot `MsgIcon_1..6` tại `0x44027b`). |
+| `KUiSysMsgCentre::WndProc` | `0x004402f0` | Xử lý 1 nút duy nhất `m_MsgIconBtn` (`esi+0x17c`): **rê chuột** (`0x44039a`) hiện `[MsgText]`; **rời chuột** (`0x4403fb`) xoá `[MsgText]`; **click trái** (`0x440384`) gọi `PopupMsg(heap, 0, false)`; **click phải** (`0x440338`, `0x567`) gọi `DeleteMsgInHeap(heap, 0)` bỏ qua nhanh. |
+| `KUiSysMsgCentre::OnConfirmOperFinished` | `0x004404e0` | Xử lý kết quả 3 nút xác nhận (`0 = Đồng ý`, `1 = Cự tuyệt`, `2 = Xem nhẹ`): nút `2` chỉ xoá tin khỏi hàng đợi; nút `0/1` gửi phản hồi về server (mời đội `0x0d`, xin vào đội `0x0c`, kết bạn `0x27`, giao dịch `0x10`, bang hội `0x04/0x05`) rồi gọi `DeleteMsgInHeap`. |
+| `KUiSysMsgCentre::Breathe` | `0x00440740` | Quét 6 hàng đợi mỗi frame: chỉ các tin `byConfirmType == 1` (`SMCT_NONE`) tự hết hạn sau `(byPriority + 1) * SysMsgDisappearInterval` (`30s`); tin cần xác nhận (`byConfirmType != 1`) giữ nguyên cho tới khi người chơi xử lý. Đồng thời trượt icon mới vào từ mép phải (`-24px` mỗi `SysMsgMoveInterval`). |
+| `KUiSysMsgCentre::AMessageArrival` | `0x004407f0` | Nhận `KSystemMessage` (`0x88` byte + payload): `eType == 0` chuyển thẳng khung chat (`0x435e50`); `byConfirmType == 3` mở thẳng hộp thoại hồi sinh (`"Bạn đã bị trọng thương!"` / `"Về thành dưỡng sức"`); còn lại lọc trùng qua `FilterSameMsg` (`0x440950`) và đưa vào hàng đợi trượt vào góc phải dưới. |
+| `KUiSysMsgCentre::PopupMsg` | `0x00440d60` | Bảng nhảy `0x440f98` (`byConfirmType = 2..=16`): mở hộp thoại xác nhận 3 nút (`0x433240`) hoặc mở trực tiếp cửa sổ Trạng thái (`0x418050`), Kỹ năng (`0x41f060`), Tổ đội (`0x434730`), Chat riêng (`0x4178e0`). |
+| `KUiSysMsgCentre::DeleteMsgInHeap` | `0x00440fe0` | Xoá tin tại `(heap, idx)`, dồn hàng đợi và tự động hiện tin kế tiếp nếu còn. |
+| `KUiSysMsgCentre::PaintWindow` / `GetHighestPriorityHeap` | `0x00441260` / `0x004414e0` | Chỉ vẽ **1 nút tròn `24×24`** duy nhất ứng với hàng đợi có `byPriority` cao nhất: `byConfirmType != 1` **nhấp nháy** giữa Frame 0 (xanh lá) và Frame 1 (đỏ cam); `byConfirmType == 1` đứng yên Frame 0. Khi rê chuột vẽ nền đen mờ `0x10000000` phía sau `[MsgText]`. |
+
+### 30.2 Ánh xạ `eType` (biểu tượng) và `byConfirmType` (hành vi click)
+
+| `eType` | INI / Asset (`\Spr\Ui\系统消息图标\`) | Mô tả biểu tượng (2 frame `24×24`) | `byConfirmType` tiêu biểu |
+|---:|---|---|---|
+| `0` | *(chuyển thẳng khung chat)* | — | `SMT_NORMAL` |
+| `1` | `MsgIcon_1` — `系统.spr` | Dấu **`!`** màu vàng | `1` (thông báo tự tắt sau 30s), `2` (`SMCT_MSG_BOX`) |
+| `2` | `MsgIcon_2` — `升级.spr` | Hình người + mũi tên lên | `4` (mở `F3`), `5` (mở `F5`), `6` (mở cả `F3` + `F5`) |
+| `3` | `MsgIcon_3` — `组队.spr` | 2 hình người | `7` (`"%s mời Bạn gia nhập nhóm của họ"`), `8` (`"%s xin phép gia nhập nhóm của Bạn"`), `9` (mở `P`) |
+| `4` | `MsgIcon_4` — `聊天.spr` | Phong thư | `10` (chat riêng), `11` (`"%s hy vọng cùng với Bạn trở thành hảo hữu"`) |
+| `5` | `MsgIcon_5` — `任务.spr` | Lệnh bài nhiệm vụ | Tin cập nhật nhiệm vụ |
+| `6` | `MsgIcon_6` — `帮会.spr` | Cờ bang hội | `14` (xin vào bang), `15` (liên minh bang) |
+| `7` | `MsgIcon_7` — `交易.spr` *(có sẵn trong `系统消息.ini`)* | Túi tiền giao dịch | `12` (`"%s hy vọng cùng với Bạn giao dịch"`) |
+
+### 30.3 Thanh xác nhận 1 dòng ở góc phải dưới (`KUiInformation3`, `提示3.ini`)
+
+- **Gọi từ `KUiSysMsgCentre::PopupMsg`:** `0x440f47` gọi `0x433240` → `KUiInformation3::Show` (`0x4334f0..0x4337fc`, singleton `0x005505c8`), nạp `Ui/ui3/提示3.ini` (`0x0053969c`, chiết xuất từ `~/SHXT 2006/data/update01.pak`).
+- **Bố cục 1 dòng ngang duy nhất (`Height=18` trong `提示3.ini`):** đặt nối tiếp trên cùng một hàng ngang: `[Info]` (`Font=14`, `Color=202,230,171`) → `[FirstBtn]` (`Đồng ý`) → `[SecondBtn]` (`Cự tuyệt`) → `[BtnClose]` (`Xem nhẹ`), mỗi nút rộng `56`, `Font=14`, `Color=255,252,178`, rê chuột `OverColor=255,253,122` + viền đỏ `OverBorderColor=255,0,0`.
+- **Vị trí động (`0x433796..0x4337dd`):** gọi `Wnd_GetCursorPos` (`0x40da80`) rồi đặt `x = max(0, cursor_x - width)`, `y = max(0, cursor_y - height)` — tức thanh xác nhận hiện **ngay góc phải dưới phía trên biểu tượng thông báo**, không bao giờ bật bảng lớn giữa màn hình.
+
+
+
+
 

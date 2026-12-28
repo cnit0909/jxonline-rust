@@ -18,7 +18,7 @@ from pathlib import Path
 MAP_ID = 208
 MAP_REL = Path("maps/中原南区/大牢")
 WOR_REL = Path("maps/中原南区/大牢.wor")
-WORLDSET_REL = Path("maps/WorldSet.ini")
+WORLDSET_REL = Path("maps/worldset.ini")
 SCRIPT_FILES = (
     "script/global/洗pk的衙役.lua",
     "script/global/洗pk的牢头.lua",

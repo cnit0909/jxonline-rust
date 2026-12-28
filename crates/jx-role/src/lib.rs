@@ -11,9 +11,9 @@ pub use client::{ClientError, GoddessClient};
 pub use protocol::{LadderEntry, Request, Response, LADDER_COUNT};
 pub use schema::{
     crc32, faction_id_from_str, normalize_series_sex, role_crc32, series_starter_stats, starter_quick_potions,
-    starter_role_data, AccountRecord, ItemData, MagicLineData, QuickPotionRef, QuickPotions, RoleData,
-    RoleSummary, SkillData, SkillStateData, TongData, TongFigure, TongMember, TongSummary,
-    EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT, QUICK_SLOTS, SCHEMA_VERSION,
+    starter_role_data, AccountRecord, FriendEntry, ItemData, MagicLineData, QuickPotionRef, QuickPotions,
+    RoleData, RoleSummary, SkillData, SkillStateData, SocialData, TongData, TongFigure, TongMember,
+    TongSummary, DEFAULT_FRIEND_GROUP, EQUIP_SLOTS, MAX_ROLES_PER_ACCOUNT, QUICK_SLOTS, SCHEMA_VERSION,
 };
 
 #[cfg(test)]
@@ -168,6 +168,8 @@ mod tests {
             timer_rest_frames: 0,
             world_stat: 0,
             mate_name: String::new(),
+            chat_forbidden: false,
+            social: SocialData::default(),
             tong_name: String::new(),
             tong_figure: None,
             tong_joined_at_unix: 0,
@@ -389,6 +391,39 @@ mod tests {
         legacy_val.as_object_mut().unwrap().remove("mate_name");
         let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
         assert_eq!(legacy.mate_name, "");
+    }
+
+    #[test]
+    fn chat_forbidden_round_trips_and_defaults_for_legacy_json_726() {
+        let mut role = sample_role();
+        role.chat_forbidden = true;
+        let back: RoleData = serde_json::from_str(&serde_json::to_string(&role).unwrap()).unwrap();
+        assert!(back.chat_forbidden);
+
+        let mut legacy_val: serde_json::Value = serde_json::to_value(&role).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("chat_forbidden");
+        let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
+        assert!(!legacy.chat_forbidden);
+    }
+
+    #[test]
+    fn social_data_round_trips_and_defaults_for_legacy_json_727() {
+        let mut role = sample_role();
+        role.social = SocialData {
+            groups: vec!["BangHuynhDe".into()],
+            friends: vec![FriendEntry { name: "Bob".into(), group: "BangHuynhDe".into() }],
+            brothers: vec!["TieuDe".into()],
+            enemies: vec!["AcNhan".into()],
+            blacklist: vec!["Spammer".into()],
+            invisible: true,
+        };
+        let back: RoleData = serde_json::from_str(&serde_json::to_string(&role).unwrap()).unwrap();
+        assert_eq!(back.social, role.social);
+
+        let mut legacy_val: serde_json::Value = serde_json::to_value(&role).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("social");
+        let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(legacy.social, SocialData::default());
     }
 
     #[test]

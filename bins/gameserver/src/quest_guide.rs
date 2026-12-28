@@ -26,6 +26,25 @@ pub struct QuestEntry {
     pub desc: String,
 }
 
+/// Keep the original four fields intact; the optional fifth field describes the
+/// displayed point, which may be on the outdoor side of an indoor doorway.
+fn quest_protocol_entry(q: &QuestEntry, normalized_names: &[(i32, String)]) -> String {
+    let sanitize = |s: &str| s.replace(['\r', '\n', '|'], " ");
+    let waypoints = jx_data::quest_coord::mapped_coordinates_normalized(&q.location, normalized_names)
+        .into_iter()
+        .filter_map(|(p, world)| world.map(|w| format!("{w}:{},{}", p.x, p.y)))
+        .collect::<Vec<_>>()
+        .join(";");
+    format!(
+        "quest {}|{}|{}|{}|{}\n",
+        q.status,
+        sanitize(&q.title),
+        sanitize(&q.location),
+        sanitize(&q.desc),
+        waypoints
+    )
+}
+
 pub struct QuestGuideIndex {
     /// Lowercase normalized script path -> first matching dialog NPC location
     by_script: HashMap<String, NpcLoc>,
@@ -41,6 +60,8 @@ pub struct QuestGuideIndex {
     incoming_doors: HashMap<i32, Vec<(i32, i32, i32, bool, usize)>>,
     /// `world_id` -> display name
     world_names: HashMap<i32, String>,
+    /// Pre-normalized `(world_id, name)` pairs for fast waypoint extraction in `protocol_lines`.
+    normalized_world_names: Vec<(i32, String)>,
 }
 
 /// Convert raw MPS world coordinates `(x, y)` into authentic VLTK 1 display coordinates `(x / 256, y / 512)`.
@@ -543,6 +564,8 @@ impl QuestGuideIndex {
             });
         }
 
+        let raw_names: Vec<_> = world_names.iter().map(|(&id, name)| (id, name.clone())).collect();
+        let normalized_world_names = jx_data::quest_coord::normalize_map_names(&raw_names);
         Self {
             by_script,
             all_by_script,
@@ -551,6 +574,7 @@ impl QuestGuideIndex {
             door_edges,
             incoming_doors,
             world_names,
+            normalized_world_names,
         }
     }
 
@@ -2111,13 +2135,7 @@ impl QuestGuideIndex {
             if q.status == "done" {
                 continue;
             }
-            out.push_str(&format!(
-                "quest {}|{}|{}|{}\n",
-                q.status,
-                sanitize(&q.title),
-                sanitize(&q.location),
-                sanitize(&q.desc)
-            ));
+            out.push_str(&quest_protocol_entry(q, &self.normalized_world_names));
         }
         for note in active_notes(&entries, &stats.notes) {
             out.push_str(&format!("note {}\n", sanitize(note)));
@@ -2133,6 +2151,27 @@ mod tests {
     use crate::combat::{build_npcs, NpcTemplateTable};
     use crate::player::PlayerTables;
     use crate::region::load_map;
+
+    #[test]
+    fn quest_protocol_metadata_uses_displayed_outdoor_door_and_all_points() {
+        let names = jx_data::quest_coord::normalize_map_names(&[
+            (81, "Võ Đang Phái".into()),
+            (84, "Tử Tiêu Đại Điện".into()),
+            (90, "Phục Ngưu Sơn Đông".into()),
+        ]);
+        let mut q = QuestEntry {
+            status: "active",
+            title: "A|B".into(),
+            location: "Cửa vào Tử Tiêu Đại Điện: Võ Đang Phái (210,195)".into(),
+            desc: "Gặp NPC\ntrong điện".into(),
+        };
+        let line = quest_protocol_entry(&q, &names);
+        assert_eq!(line,"quest active|A B|Cửa vào Tử Tiêu Đại Điện: Võ Đang Phái (210,195)|Gặp NPC trong điện|81:210,195\n");
+        q.location = "Phục Ngưu Sơn Đông (202,207), (227,216)".into();
+        assert!(quest_protocol_entry(&q, &names).ends_with("|90:202,207;90:227,216\n"));
+        q.location = "Không có tọa độ".into();
+        assert!(quest_protocol_entry(&q, &names).ends_with("|\n"));
+    }
     use crate::world::load_worlds;
 
     fn build_index_for_worlds(world_ids: &[i32]) -> Option<(DataRoot, PlayerTables, QuestGuideIndex)> {
@@ -2604,7 +2643,7 @@ mod tests {
             .filter(|s| matches!(s.id, 1 | 37 | 53 | 176))
             .filter_map(|s| load_map(&root, s))
             .collect();
-        crate::map_spawns::populate_missing_spawns(&mut maps);
+        crate::map_spawns::PlacedNpcs::of_jx().place(&mut maps);
         let npcs = build_npcs(&root, &maps, &NpcTemplateTable::default());
         let idx = QuestGuideIndex::build(&root, &maps, &npcs, &HashMap::new());
 
@@ -2692,7 +2731,7 @@ mod tests {
             .filter(|s| matches!(s.id, 37 | 53 | 80 | 100 | 121 | 174 | 176 | 183 | 186 | 195))
             .filter_map(|s| load_map(&root, s))
             .collect();
-        crate::map_spawns::populate_missing_spawns(&mut maps);
+        crate::map_spawns::PlacedNpcs::of_jx().place(&mut maps);
         let npcs = build_npcs(&root, &maps, &NpcTemplateTable::default());
         let idx = QuestGuideIndex::build(&root, &maps, &npcs, &HashMap::new());
 
