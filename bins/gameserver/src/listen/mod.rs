@@ -24,6 +24,7 @@ use crate::item::{
     EQUIP_SLOT_COUNT, ITEM_GENRE_MAGIC, ITEM_GENRE_MEDICINE, ITEM_GENRE_TOWNPORTAL,
 };
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
+use crate::map_rules::MapRules;
 use crate::player::{
     AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, SkillDef, SkillStateEntry, StatKind,
 };
@@ -684,8 +685,6 @@ impl Role {
         stats.fight_state = data.fight_state;
         stats.pk_mode = data.pk_mode.min(2);
         stats.set_pk_value(data.pk_value);
-        stats.disabled_use_town_p = (242..=248).contains(&data.world);
-        stats.disabled_team = data.world == 208;
         stats.skills = data
             .skills
             .iter()
@@ -959,6 +958,7 @@ pub(crate) struct World {
     pub(crate) traps: HashMap<(i32, i32, i32), u32>,
     /// Pak-style filename hash -> virtual Lua script path
     pub(crate) trap_scripts: HashMap<u32, String>,
+    pub(crate) map_rules: MapRules,
     /// Towns/sects with gate-bounded non-combat safe zones: world_id -> walkable safe cells (gx, gy)
     pub(crate) safe_zones: HashMap<i32, HashSet<(i32, i32)>>,
     /// Trap IDs whose scripts toggle SetFightState(0 <-> 1)
@@ -991,14 +991,14 @@ pub(crate) fn new_real_test_world(host: crate::simbot::SimbotHost, map_ids: &[i3
     w.map_objs = build_map_objs(root, &maps);
     w.trap_scripts = index_trap_scripts(root);
     (w.revive_positions, w.default_revive) = load_revive_positions(root);
-    (w.safe_zones, w.toggle_gate_tids) = build_safe_zones(root, &maps, &w.trap_scripts);
+    (w.safe_zones, w.toggle_gate_tids) = build_safe_zones(root, &maps, &w.trap_scripts, &w.map_rules);
     *w.npcs.get_mut().unwrap() = npcs;
     for m in &maps {
         w.traps.extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
         w.obstacles.extend(m.obstacles.iter().map(|(&(rx, ry), g)| ((m.id, rx, ry), g.clone())));
         w.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
     }
-    (w.spawn_world, w.spawn_x, w.spawn_y) = spawn_of(&maps);
+    (w.spawn_world, w.spawn_x, w.spawn_y) = spawn_of(&maps, jx_data::Start { map: 53, at: None });
     w
 }
 
@@ -1073,6 +1073,7 @@ pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
         laid_traps: Default::default(),
         traps: HashMap::new(),
         trap_scripts: HashMap::new(),
+        map_rules: MapRules::of_jx(),
         safe_zones: HashMap::new(),
         toggle_gate_tids: HashSet::new(),
         quest_guide,
@@ -1310,12 +1311,13 @@ pub fn serve(
     port: u16,
     root: DataRoot,
     maps: &[LoadedMap],
+    start: jx_data::Start,
     player_tables: PlayerTables,
     goddess_addr: Option<String>,
     bishop_addr: Option<String>,
     public_host: String,
 ) -> std::io::Result<()> {
-    let (spawn_world, spawn_x, spawn_y) = spawn_of(maps);
+    let (spawn_world, spawn_x, spawn_y) = spawn_of(maps, start);
     let templates = NpcTemplateTable::load(&root);
     let gold_templates = NpcGoldTemplateTable::load(&root);
     let item_catalog = ItemCatalog::load(&root);
@@ -1327,7 +1329,8 @@ pub fn serve(
     let loaded_worlds: HashMap<i32, (i32, i32)> = maps.iter().map(|m| (m.id, (m.spawn_x, m.spawn_y))).collect();
     let (revive_positions, default_revive) = load_revive_positions(&root);
     let trap_scripts = index_trap_scripts(&root);
-    let (safe_zones, toggle_gate_tids) = build_safe_zones(&root, maps, &trap_scripts);
+    let map_rules = MapRules::load(&root);
+    let (safe_zones, toggle_gate_tids) = build_safe_zones(&root, maps, &trap_scripts, &map_rules);
     let quest_guide = QuestGuideIndex::build(&root, maps, &npc_instances, &trap_scripts);
     let traps: HashMap<(i32, i32, i32), u32> = maps
         .iter()
@@ -1430,6 +1433,7 @@ pub fn serve(
             .collect(),
         traps,
         trap_scripts,
+        map_rules,
         safe_zones,
         toggle_gate_tids,
         quest_guide,
@@ -1510,10 +1514,13 @@ pub fn serve(
     }
 }
 
-fn spawn_of(maps: &[LoadedMap]) -> (i32, i32, i32) {
-    if let Some(map) = maps.iter().find(|map| map.id == 53) {
-        return (map.id, map.spawn_x, map.spawn_y);
+/// Where a new character begins. When the map of the pack is not loaded, it is the first map.
+fn spawn_of(maps: &[LoadedMap], start: jx_data::Start) -> (i32, i32, i32) {
+    if let Some(map) = maps.iter().find(|map| map.id == start.map) {
+        let (x, y) = start.at.unwrap_or((map.spawn_x, map.spawn_y));
+        return (map.id, x, y);
     }
+    eprintln!("the start map {} of the pack is not loaded", start.map);
     if let Some(map) = maps.first() {
         return (map.id, map.spawn_x, map.spawn_y);
     }
