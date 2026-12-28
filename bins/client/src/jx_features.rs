@@ -2789,6 +2789,7 @@ pub(crate) fn position_spr_effect(
     ) {
         if sp.image != img {
             sp.image = img;
+            sp.custom_size = crate::files::draw_size(f);
         }
         let (cx, cy) = spr.ref_spot();
         let base_x = scene_pos.x;

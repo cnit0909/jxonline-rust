@@ -1,0 +1,16 @@
+[package]
+name = "solo"
+version = "0.1.0"
+edition = "2021"
+description = "JX for one player, in one program"
+license = "MIT"
+# Tells the tests which data folders are absent.
+build = "../gameserver/build.rs"
+
+[dependencies]
+bishop = { path = "../bishop" }
+client = { path = "../client" }
+gameserver = { path = "../gameserver" }
+goddess = { path = "../goddess" }
+jx-data = { path = "../../crates/jx-data" }
+jx-role = { path = "../../crates/jx-role" }

@@ -2,6 +2,12 @@
 
 use jx_data::{DataRoot, IniFile, TabFile};
 
+/// Exact match to `jx_linux_y::KInventory::AddMoney` (`0x08203a70`):
+/// rejects `i32` overflow/underflow or negative totals instead of saturating.
+pub fn checked_add_cash(cur: i32, delta: i32) -> Option<i32> {
+    cur.checked_add(delta).filter(|&v| v >= 0)
+}
+
 pub const EQUIP_SLOT_COUNT: usize = 11;
 /// Authentic VLTK 1 `EQUIPMENT_ROOM_WIDTH` × `EQUIPMENT_ROOM_HEIGHT` (6×10 = 60 cells per tab).
 pub const BAG_GRID_W: usize = 6;

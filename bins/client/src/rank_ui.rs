@@ -13,12 +13,45 @@ use crate::audio::{Audio, UiSound};
 use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::files::Files;
 use crate::hud_ui::UiBlocker;
+use crate::module::{add_lines, ClientSet, EnterGame, LeaveGame, ModuleLines, ServerLine};
 use crate::rich_text::{Slider, SliderPart};
 use crate::ui::{load_spr_frame, load_spr_frames, parse_ini, Ini, Rect4};
 use crate::ui_manager::{
     place_tooltip_near_cursor, UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind,
 };
 use crate::{Form, Net};
+
+pub const ID: &str = "ladder";
+
+pub fn plugin(app: &mut App) {
+    add_lines(app, ID, &["ladder_open", "ladder", "ladder_end"]);
+    app.init_resource::<RankState>()
+        .add_systems(ServerLine, read_line.after(crate::network))
+        .add_systems(EnterGame, spawn)
+        .add_systems(LeaveGame, |mut state: ResMut<RankState>| *state = RankState::default())
+        .add_systems(
+            Update,
+            (
+                // Before the menu: its key closes the windows that are open.
+                update_rank_ui
+                    .in_set(ClientSet::Input)
+                    .after(crate::sysmsg_ui::update_sysmsg_ui)
+                    .before(crate::esc_menu::update_esc_menu),
+                sync_rank_ui.in_set(ClientSet::Draw).after(crate::nearby_ui::sync),
+            )
+                .run_if(resource_exists::<RankLayout>),
+        );
+}
+
+fn read_line(lines: Res<ModuleLines>, mut state: ResMut<RankState>) {
+    if let Some(line) = lines.of(ID) {
+        state.handle_line(line);
+    }
+}
+
+fn spawn(mut commands: Commands, files: Res<Files>, mut images: ResMut<Assets<Image>>) {
+    spawn_rank_ui(&mut commands, &files, &mut images);
+}
 
 /// A board without a result is asked for again after this time (`GET_RANK_TIME_OUT`).
 const ASK_AGAIN: Duration = Duration::from_secs(10);
@@ -288,7 +321,7 @@ fn at(r: Rect4) -> Node {
     }
 }
 
-pub fn spawn_rank_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
+fn spawn_rank_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
     let layout = RankLayout::load(files);
     let ini = Ini::load(files, "UiStrengthRank");
     let image = |name: &str| ini.find(name).and_then(|s| s.str("Image")).unwrap_or_default();
@@ -350,7 +383,7 @@ pub fn spawn_rank_ui(commands: &mut Commands, files: &Files, images: &mut Assets
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn update_rank_ui(
+fn update_rank_ui(
     f: Res<Form>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<MouseWheel>,
@@ -449,7 +482,7 @@ pub fn update_rank_ui(
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-pub fn sync_rank_ui(
+fn sync_rank_ui(
     f: Res<Form>,
     mouse: Res<ButtonInput<MouseButton>>,
     state: Res<RankState>,

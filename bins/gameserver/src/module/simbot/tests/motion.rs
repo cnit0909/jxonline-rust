@@ -61,7 +61,7 @@ fn faults(seen: &[Seen]) -> Faults {
 }
 
 fn watch(world: &World, bots: u32, seconds: u64) -> Vec<Vec<Seen>> {
-    world.simbot.lock().unwrap().as_mut().unwrap().config.background_decision_ticks = PACE;
+    crate::module::simbot::lock_host(&world).as_mut().unwrap().config.background_decision_ticks = PACE;
     let mut fx = crate::listen::NpcFx::default();
     let mut seen = vec![Vec::new(); bots as usize];
     for tick in 0..18 * seconds {
@@ -120,14 +120,14 @@ fn a_bot_that_strolls_in_town_stops_between_its_steps() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn a_vendor_walks_to_its_place_and_then_sits() {
     let (world, dir) = training_world("motion-stall", 1, &[(1, 99, 53, 1620, 3200)], &[53]);
-    world.simbot.lock().unwrap().as_mut().unwrap().config.stalls.enabled = true;
+    crate::module::simbot::lock_host(&world).as_mut().unwrap().config.stalls.enabled = true;
     tick(&world, 0);
     let (x, y) = (world.spawn_x + 400, world.spawn_y + 400);
     with_bot(&world, 1, |r| {
         (r.x, r.y) = free_place(&world, 53, (x, y), 1);
         r.stats.move_state = MoveState::Stand;
     });
-    world.simbot.lock().unwrap().as_mut().unwrap().snapshot.bots[0].state = jx_simbot::ActivityKind::Training;
+    crate::module::simbot::lock_host(&world).as_mut().unwrap().snapshot.bots[0].state = jx_simbot::ActivityKind::Training;
     let seen = watch(&world, 1, 30);
     println!("MOTION stall end {:?}", seen[0].last());
     let found = faults(&seen[0]);

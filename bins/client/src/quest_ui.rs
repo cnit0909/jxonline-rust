@@ -11,12 +11,63 @@ use crate::files::Files;
 use crate::hud_ui::{
     HudActions, UiBlocker, BG_CLOSE, BG_PANEL, BORDER_GOLD, TEXT_GOLD, TEXT_MUTED,
 };
+use crate::module::{add_lines, ClientSet, EnterGame, LeaveGame, ModuleLines, ServerLine};
 use crate::ui::{load_spr_frame, load_spr_frames, Ini, Rect4};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
 use jx_data::quest_coord::{self, Waypoint};
 use crate::jx_features::WorldMapState;
 use crate::minimap::MinimapState;
+
+pub const ID: &str = "quest-guide";
+
+pub fn plugin(app: &mut App) {
+    add_lines(app, ID, &["quest", "note", "quests_end"]);
+    app.init_resource::<QuestJournalState>()
+        .add_systems(ServerLine, read_line.after(crate::network))
+        .add_systems(EnterGame, spawn)
+        .add_systems(LeaveGame, |mut state: ResMut<QuestJournalState>| *state = QuestJournalState::default())
+        .add_systems(
+            Update,
+            (
+                // Before the bag: this window takes the mouse first where they lie over each other.
+                update_quest_input
+                    .in_set(ClientSet::Input)
+                    .after(crate::ktc_ui::update_ktc)
+                    .before(crate::inv_ui::update_inventory_ui),
+                sync_quest_ui
+                    .in_set(ClientSet::Draw)
+                    .after(crate::chat_ui::sync_chat_ui)
+                    .before(crate::esc_menu::sync_esc_menu),
+            ),
+        );
+}
+
+fn read_line(
+    lines: Res<ModuleLines>,
+    time: Res<Time>,
+    stats: Res<crate::hud_ui::PlayerStats>,
+    mut state: ResMut<QuestJournalState>,
+    mut sysmsg: ResMut<crate::sysmsg_ui::SysMsgState>,
+) {
+    let Some(line) = lines.of(ID) else { return };
+    if let Some(rest) = line.strip_prefix("quest ") {
+        state.push_incoming_quest(rest);
+    } else if let Some(rest) = line.strip_prefix("note ") {
+        state.push_incoming_note(rest);
+    } else if line == "quests_end" {
+        let prev_dirty = state.dirty;
+        let prev_len = state.entries.len();
+        state.commit_incoming();
+        if stats.synced && state.dirty && !prev_dirty && state.entries.len() >= prev_len && !state.entries.is_empty() {
+            sysmsg.push_mission_notice("Nhật ký nhiệm vụ (F12) có cập nhật mới!", time.elapsed_secs_f64());
+        }
+    }
+}
+
+fn spawn(mut commands: Commands, files: Res<Files>, mut images: ResMut<Assets<Image>>) {
+    spawn_quest_panel(&mut commands, &files, &mut images);
+}
 
 const TEXT_JADE: Color = Color::srgb_u8(140, 228, 168);
 const TEXT_AMBER: Color = Color::srgb_u8(255, 206, 92);
@@ -424,7 +475,7 @@ fn spawn_spr_btn(
     ));
 }
 
-pub fn spawn_quest_panel(
+fn spawn_quest_panel(
     commands: &mut Commands,
     files: &Files,
     images: &mut Assets<Image>,
@@ -524,7 +575,7 @@ fn activate_coord(
     }
 }
 
-pub fn update_quest_input(
+fn update_quest_input(
     hotkeys: crate::hotkeys::Hotkeys,
     mouse: Res<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<MouseWheel>,
@@ -715,7 +766,7 @@ fn status_badge(status: &str) -> (&'static str, Color) {
     }
 }
 
-pub fn sync_quest_ui(
+fn sync_quest_ui(
     mut commands: Commands,
     f: Res<Form>,
     mut state: ResMut<QuestJournalState>,

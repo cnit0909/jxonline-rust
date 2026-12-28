@@ -61,39 +61,15 @@ fn handle(mut stream: UnixStream, world: Arc<World>) -> std::io::Result<()> {
                     .lock()
                     .map(|a| a.values().filter(|x| x.role.is_some()).count())
                     .unwrap_or(0);
-                let (completed, failed, active) = world
-                    .trades
-                    .lock()
-                    .map(|t| (t.completed, t.failed, t.sessions.len()))
-                    .unwrap_or((0, 0, 0));
                 let frame = world.frames.load(std::sync::atomic::Ordering::Relaxed);
-                format!(
-                    "ok status frame={frame} players={players} trade_active={active} trade_ok={completed} trade_fail={failed}\n"
-                )
+                format!("ok status frame={frame} players={players}{}\n", world.modules.admin_status())
             }
-            "trades" => {
-                let t = world.trades.lock().expect("trades");
-                let mut out = format!(
-                    "ok trades completed={} failed={} active={}\n",
-                    t.completed,
-                    t.failed,
-                    t.sessions.len()
-                );
-                for a in t.audit.iter().rev().take(20) {
-                    out.push_str(a);
-                    out.push('\n');
-                }
-                out
-            }
-            "help" => "ok commands: status trades simbot help quit\n".to_string(),
+            "help" => format!("ok commands: status {}help quit\n", world.modules.admin_help()),
             "quit" => "ok bye\n".to_string(),
-            #[cfg(feature = "simbot")]
-            other if other == "simbot" || other.starts_with("simbot ") => {
-                let sub = other.strip_prefix("simbot").unwrap_or("").trim();
-                let sub = if sub.is_empty() { "status" } else { sub };
-                format!("{}\n", crate::simbot::handle_gm_command(&world, sub))
-            }
-            other => format!("fail unknown_command {other}\n"),
+            other => match world.modules.admin(&world, other) {
+                Some(answer) => answer,
+                None => format!("fail unknown_command {other}\n"),
+            },
         };
         stream.write_all(resp.as_bytes())?;
         stream.flush()?;

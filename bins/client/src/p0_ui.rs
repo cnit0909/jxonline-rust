@@ -230,9 +230,6 @@ impl P0State {
     }
 
     pub fn handle_server_line(&mut self, msg: &str) -> bool {
-        if self.enchase.handle_server_line(msg) {
-            return true;
-        }
         if msg == "box_open" {
             self.box_open = true;
             self.incoming_box.clear();

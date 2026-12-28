@@ -2,6 +2,7 @@
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
+use crate::module::ModulesOn;
 use crate::audio::{Audio, UiSound};
 use crate::bitmap_font::BitmapText;
 use crate::files::Files;
@@ -55,14 +56,17 @@ fn node(r: Rect4) -> Node {
 fn command(action: i32, target: Option<u32>, can_invite: bool) -> Option<String> {
     let id = target?;
     match action {
-        2 => Some(format!("trade {id}")),
+        TRADE => Some(format!("trade {id}")),
         4 if can_invite => Some(format!("team_invite {id}")),
         9 => Some(format!("pk_revenge {id}")),
         _ => None, // Chỉ mở các hành động server đã hỗ trợ.
     }
 }
 
-pub fn spawn(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
+/// `Id` of the trade button in the ini.
+const TRADE: i32 = 2;
+
+pub fn spawn(commands: &mut Commands, files: &Files, images: &mut Assets<Image>, modules: &ModulesOn) {
     let ini = Ini::load(files, "选择附近玩家");
     let main = ini.rect("Main");
     let image = |section: &str| ini.find(section).and_then(|s| s.str("Image"));
@@ -137,6 +141,9 @@ pub fn spawn(commands: &mut Commands, files: &Files, images: &mut Assets<Image>)
                 let id = actions
                     .and_then(|s| s.num(&format!("{i}_Id")))
                     .unwrap_or(0.0) as i32;
+                if id == TRADE && !modules.has(crate::trade_ui::ID) {
+                    continue;
+                }
                 let label = actions
                     .and_then(|s| s.str(&format!("{i}_Name")))
                     .unwrap_or("");
@@ -362,7 +369,7 @@ mod tests {
         world
             .run_system_once(
                 |mut commands: Commands, files: Res<Files>, mut images: ResMut<Assets<Image>>| {
-                    spawn(&mut commands, &files, &mut images);
+                    spawn(&mut commands, &files, &mut images, &ModulesOn::of(&["trade"]));
                 },
             )
             .unwrap();
@@ -390,6 +397,16 @@ mod tests {
                 .display,
             Display::Flex
         );
+        let trade_buttons = |world: &mut World| world.query::<&NearbyButton>().iter(world).filter(|b| b.action == TRADE).count();
+        assert_eq!(trade_buttons(&mut world), 1);
+        world
+            .run_system_once(|mut commands: Commands, files: Res<Files>, mut images: ResMut<Assets<Image>>| {
+                spawn(&mut commands, &files, &mut images, &ModulesOn::default());
+            })
+            .unwrap();
+        assert_eq!(trade_buttons(&mut world), 1, "a second window without the module has no trade button");
+        let second = world.query_filtered::<Entity, With<NearbyRoot>>().iter(&world).max().unwrap();
+        world.entity_mut(second).despawn();
         world.resource_mut::<TeamState>().nearby_open = false;
         world.run_system_once(sync).unwrap();
         assert_eq!(

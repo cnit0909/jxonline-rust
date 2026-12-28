@@ -158,10 +158,9 @@ pub fn make_bot_card(world: &World) -> ItemInstance {
 /// Issue one non-sellable `Thẻ Simbot` plus the 2 default travel talismans
 /// (`Thổ Địa Phù` and `Thần Hành Phù`) into `role.stats.bag` when simbot is enabled.
 /// Only GM accounts get them: the card controls every bot on the server.
-/// `enabled` is [`crate::simbot::is_enabled`]: read it before you lock `accounts`.
 /// Returns `true` if any item was added.
 pub fn issue_if_enabled(role: &mut crate::listen::Role, world: &World, acct: &str, enabled: bool) -> bool {
-    if !enabled || role.is_simbot || !crate::simbot::is_gm_account(world, acct) {
+    if !enabled || role.is_simbot || !crate::module::simbot::is_gm_account(world, acct) {
         return false;
     }
     let mut changed = false;
@@ -207,39 +206,39 @@ pub fn issue_if_enabled(role: &mut crate::listen::Role, world: &World, acct: &st
     changed
 }
 
-/// Build the `ActiveDialog::Select` menu for `Thẻ Simbot` using the exact
+/// Build the menu for `Thẻ Simbot` using the exact
 /// `dlg_text` / `dlg_opt <idx> <label>` / `dlg_end` wire format expected by the client.
 pub fn open_dialog_reply(role: &mut crate::listen::Role) -> String {
-    let options = vec![
-        ("Trạng thái Simbot".to_string(), "0".to_string()),
-        ("Gọi 10 bot lại đây".to_string(), "1".to_string()),
-        ("Tản bot về Ba Lăng Huyện".to_string(), "2".to_string()),
-        ("Bot chat ngẫu nhiên (Thế giới)".to_string(), "3".to_string()),
-        ("Xem vị trí bot".to_string(), "4".to_string()),
-        ("Xem sổ cái kinh tế".to_string(), "5".to_string()),
-        ("Bật Simbot".to_string(), "6".to_string()),
-        ("Tắt Simbot".to_string(), "7".to_string()),
-        ("Mời 1 bot lập tổ đội (PT)".to_string(), "8".to_string()),
-        ("Thoát".to_string(), "close".to_string()),
+    let options = [
+        "Trạng thái Simbot",
+        "Gọi 10 bot lại đây",
+        "Tản bot về Ba Lăng Huyện",
+        "Bot chat ngẫu nhiên (Thế giới)",
+        "Xem vị trí bot",
+        "Xem sổ cái kinh tế",
+        "Bật Simbot",
+        "Tắt Simbot",
+        "Mời 1 bot lập tổ đội (PT)",
+        "Thoát",
     ];
     let mut out = String::from("dlg_text Thẻ Simbot - Điều khiển bot giả lập\n");
-    for (idx, (label, _)) in options.iter().enumerate() {
+    for (idx, label) in options.iter().enumerate() {
         out.push_str(&format!("dlg_opt {idx} {label}\n"));
     }
     out.push_str("dlg_end\n");
-    role.dialog = Some(crate::listen::ActiveDialog::Select {
-        script: "simbot_card".to_string(),
-        options,
-    });
+    role.dialog = Some(crate::listen::ActiveDialog::Module(crate::module::ModuleDialog {
+        module: super::ID,
+        data: Box::new(()),
+    }));
     out
 }
 
 /// Execute a Bot Card menu option by index (reusing `simbot::handle_gm_command`). GM only.
 pub fn handle_bot_card_action(world: &World, caller_acct: &str, option: usize) -> String {
-    if !crate::simbot::is_gm_account(world, caller_acct) {
+    if !crate::module::simbot::is_gm_account(world, caller_acct) {
         return "fail bot_card_denied".to_string();
     }
-    let gm = |cmd: &str| crate::simbot::handle_gm_command_from(world, Some(caller_acct), cmd);
+    let gm = |cmd: &str| crate::module::simbot::handle_gm_command_from(world, Some(caller_acct), cmd);
     match option {
         0 => gm("status"),
         1 => gm("gather 10"),
@@ -328,18 +327,18 @@ pub fn parse_chat_call_count(msg: &str) -> Option<usize> {
 /// React to a GM's global/near chat message by summoning bots with `Thần Hành Phù`.
 /// Chat of other players never moves bots.
 pub fn respond_to_player_chat(world: &World, acct: &str, msg: &str) -> Option<String> {
-    if !crate::simbot::is_gm_account(world, acct) {
+    if !crate::module::simbot::is_gm_account(world, acct) {
         return None;
     }
     let n = parse_chat_call_count(msg)?;
-    Some(crate::simbot::handle_gm_command_from(world, Some(acct), &format!("gather {n}")))
+    Some(crate::module::simbot::handle_gm_command_from(world, Some(acct), &format!("gather {n}")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::listen::new_simbot_test_world;
-    use crate::simbot::SimbotHost;
+    use crate::module::simbot::SimbotHost;
     use std::path::PathBuf;
 
     #[test]
@@ -406,7 +405,7 @@ mod tests {
         .unwrap();
         let world = new_simbot_test_world(SimbotHost::from_config_path(cfg));
         for (n, acct) in ["gm", "player1"].into_iter().enumerate() {
-            let mut role = crate::simbot::birth::build_role(
+            let mut role = crate::module::simbot::birth::build_role(
                 &world,
                 &jx_simbot::BotProfile::new(900 + n as u32, acct.into(), "d".into(), "wudang".into()),
                 None,
@@ -422,7 +421,7 @@ mod tests {
                 },
             );
         }
-        let on = crate::simbot::handle_gm_command(&world, "on");
+        let on = crate::module::simbot::handle_gm_command(&world, "on");
         assert!(on.contains("enabled=true online=3"), "{on}");
         (world, dir)
     }
@@ -525,7 +524,7 @@ mod tests {
         }
         let out = run(&world, "player1", &format!("team_invite {}", crate::team::fnv1a(&bot)));
         assert!(!out.contains("fail"), "{out}");
-        crate::simbot::tick(&world, 6);
+        crate::module::simbot::tick(&world, 6);
         let teams = world.teams.lock().unwrap();
         let people = teams.team_of("player1").expect("team").people();
         assert!(people.iter().any(|p| **p == *bot), "{people:?}");
@@ -570,7 +569,7 @@ mod tests {
         for n in 0..20 {
             let mut role = world.accounts.lock().unwrap().get_mut("player1").unwrap().role.take().unwrap();
             role.world = 78;
-            let clone = crate::simbot::birth::build_role(
+            let clone = crate::module::simbot::birth::build_role(
                 &world,
                 &jx_simbot::BotProfile::new(950 + n, format!("p{n}"), "d".into(), "wudang".into()),
                 None,

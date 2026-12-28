@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use jx_data::DataRoot;
 
 use crate::{
-    quest_guide::parse_newworld_target,
+    region::parse_newworld_target,
     region::load_map,
     world::{load_worlds, WorldState},
 };

@@ -190,12 +190,11 @@ impl<'a> BotClient<'a> {
         self.with_role(|role| match &role.dialog {
             None => DialogState::Closed,
             Some(ActiveDialog::Talk { .. }) => DialogState::Page,
-            Some(ActiveDialog::Select { script, .. }) if script == "simbot_card" => DialogState::Admin,
             Some(ActiveDialog::Select { options, .. }) => {
                 DialogState::Branches(options.iter().map(|(_, callback)| callback.clone()).collect())
             }
             Some(ActiveDialog::GiveItem { ok_cb, .. }) => DialogState::GiveItems(ok_cb.clone()),
-            Some(ActiveDialog::AdminCard(_) | ActiveDialog::AdminCardNumber(_)) => DialogState::Admin,
+            Some(ActiveDialog::Module(_)) => DialogState::Admin,
         })
         .unwrap_or(DialogState::Closed)
     }
@@ -281,7 +280,7 @@ pub enum TalkStep {
 mod tests {
     use super::*;
     use crate::listen::new_simbot_test_world;
-    use crate::simbot::{handle_gm_command, tick, SimbotHost};
+    use crate::module::simbot::{handle_gm_command, tick, SimbotHost};
 
     /// A world with 2 online bots. `simbot:2` is on a map where no player is.
     fn bot_world(tag: &str) -> (World, std::path::PathBuf) {
@@ -344,7 +343,7 @@ mod tests {
         }
         // An open admin dialog stays unanswered.
         with_bot(&world, |r| {
-            crate::simbot::bot_card::open_dialog_reply(r);
+            crate::module::simbot::bot_card::open_dialog_reply(r);
         });
         assert_eq!(bot.dialog(), DialogState::Admin);
         assert_eq!(bot.send("choose 7").failure(), Some("bot_not_allowed choose"));
@@ -373,8 +372,8 @@ mod tests {
     #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn bot_says_near_in_a_tick_without_a_deadlock() {
-        let (mut world, dir) = bot_world("say");
-        world.admin_card_accounts.insert("simbot:2".into());
+        let (world, dir) = bot_world("say");
+        crate::module::admin_card::set_admins(&world.modules, &["simbot:2"]);
         // `simbot:1` stands next to the speaker.
         let here = with_bot(&world, |r| (r.world, r.x, r.y));
         {
@@ -382,7 +381,7 @@ mod tests {
             let r = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
             (r.world, r.x, r.y) = here;
         }
-        world.simbot.lock().unwrap().as_mut().unwrap().test_cmds.push((1, "say near lại đây".into()));
+        crate::module::simbot::lock_host(&world).as_mut().unwrap().test_cmds.push((1, "say near lại đây".into()));
 
         let (done, wait) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

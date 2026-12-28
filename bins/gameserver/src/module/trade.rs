@@ -11,12 +11,13 @@
 //! - `KInventory::AddMoney` (`0x08203a70`)
 
 use std::collections::HashMap;
-use std::str::SplitWhitespace;
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 
 use crate::combat::scene_dist;
-use crate::item::{grid_can_place, BAG_GRID_H, BAG_GRID_W, BAG_TABS, GroundItem, GroundKind, ItemInstance, ITEM_GENRE_QUEST};
-use crate::listen::{Account, Role, World};
+use crate::item::{checked_add_cash, grid_can_place, BAG_GRID_H, BAG_GRID_W, BAG_TABS, GroundItem, GroundKind, ItemInstance, ITEM_GENRE_QUEST};
+use crate::listen::{save_account_snapshot, Account, Role, World};
+use crate::module::{Call, ServerModule};
 use crate::team::fnv1a;
 
 const MAX_TRADE_DIST: f64 = 520.0;
@@ -25,12 +26,6 @@ const INVITE_TTL_TICKS: u64 = 18 * 30;
 /// `UiTrade.ini` has the same 8x4 cells.
 pub const TRADE_ROOM_WIDTH: usize = 8;
 pub const TRADE_ROOM_HEIGHT: usize = 4;
-
-/// Exact match to `jx_linux_y::KInventory::AddMoney` (`0x08203a70`):
-/// rejects `i32` overflow/underflow or negative totals instead of saturating.
-pub fn checked_add_cash(cur: i32, delta: i32) -> Option<i32> {
-    cur.checked_add(delta).filter(|&v| v >= 0)
-}
 
 /// The cell of the trade room for an item of `w` x `h` cells: `want` when it is free, or the
 /// first free one. `items` have their place in the room in `grid_x` and `grid_y`.
@@ -107,6 +102,109 @@ impl TradeManager {
     }
 }
 
+/// The trades between players.
+#[derive(Default)]
+pub struct TradeModule {
+    trades: Mutex<TradeManager>,
+}
+
+impl ServerModule for TradeModule {
+    fn id(&self) -> &'static str {
+        "trade"
+    }
+
+    fn commands(&self) -> &'static [&'static str] {
+        &[
+            "trade",
+            "trade_accept",
+            "trade_decline",
+            "trade_offer",
+            "trade_move",
+            "trade_remove",
+            "trade_cash",
+            "trade_lock",
+            "trade_unlock",
+            "trade_confirm",
+            "trade_unconfirm",
+            "trade_cancel",
+        ]
+    }
+
+    fn command(&self, world: &World, call: &Call) -> String {
+        let (reply, to_save) = command(&self.trades, world, call.account, call.name, &mut call.args.iter().copied());
+        for account in to_save {
+            save_account_snapshot(world, &account);
+        }
+        reply
+    }
+
+    fn tick(&self, world: &World, now: u64) {
+        tick(&self.trades, world, now);
+    }
+
+    fn after_deaths(&self, world: &World, accounts: &mut HashMap<String, Account>) {
+        close_for_dead_players_locked(&self.trades, world, accounts, "dead");
+    }
+
+    fn on_death(&self, world: &World, accounts: &mut HashMap<String, Account>, account: &str) {
+        close_for_player_locked(&self.trades, world, accounts, account, "dead");
+    }
+
+    fn on_map_change(&self, world: &World, accounts: &mut HashMap<String, Account>, account: &str) {
+        close_for_player_locked(&self.trades, world, accounts, account, "map_change");
+    }
+
+    fn on_leave(&self, world: &World, account: &str) {
+        close_for_player(&self.trades, world, account, "disconnected");
+    }
+
+    fn is_busy(&self, account: &str) -> bool {
+        is_trading(&self.trades, account)
+    }
+
+    fn held_items(&self, account: &str) -> Vec<ItemInstance> {
+        escrowed_items_for(&self.trades, account)
+    }
+
+    fn admin_status(&self) -> String {
+        let trades = self.trades.lock().expect("trades");
+        format!(" trade_active={} trade_ok={} trade_fail={}", trades.sessions.len(), trades.completed, trades.failed)
+    }
+
+    fn admin_commands(&self) -> &'static [&'static str] {
+        &["trades"]
+    }
+
+    fn admin(&self, _world: &World, line: &str) -> Option<String> {
+        if line != "trades" {
+            return None;
+        }
+        let trades = self.trades.lock().expect("trades");
+        let mut out = format!(
+            "ok trades completed={} failed={} active={}\n",
+            trades.completed,
+            trades.failed,
+            trades.sessions.len()
+        );
+        for line in trades.audit.iter().rev().take(20) {
+            out.push_str(line);
+            out.push('\n');
+        }
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+fn state(world: &World) -> &Mutex<TradeManager> {
+    &world.modules.get::<TradeModule>().expect("trade").trades
+}
+
+/// The trades of a test world.
+#[cfg(test)]
+pub fn trades(world: &World) -> std::sync::MutexGuard<'_, TradeManager> {
+    state(world).lock().expect("trades")
+}
+
 fn other(side: usize) -> usize {
     1 - side
 }
@@ -122,8 +220,8 @@ fn side_of(session: &TradeSession, account: &str) -> Option<usize> {
 }
 
 /// True when `account` currently participates in an accepted trade session.
-pub fn is_trading(world: &World, account: &str) -> bool {
-    let trades = world.trades.lock().expect("trades");
+fn is_trading(state: &Mutex<TradeManager>, account: &str) -> bool {
+    let trades = state.lock().expect("trades");
     trades
         .sessions
         .iter()
@@ -132,8 +230,8 @@ pub fn is_trading(world: &World, account: &str) -> bool {
 
 /// Returns a cloned snapshot of items currently held in trade escrow for `account`.
 /// Used during periodic/forced account snapshots so crash recovery never loses escrowed items.
-pub fn escrowed_items_for(world: &World, account: &str) -> Vec<ItemInstance> {
-    let trades = world.trades.lock().expect("trades");
+fn escrowed_items_for(state: &Mutex<TradeManager>, account: &str) -> Vec<ItemInstance> {
+    let trades = state.lock().expect("trades");
     let mut out = Vec::new();
     for s in &trades.sessions {
         if let Some(side) = side_of(s, account) {
@@ -191,7 +289,7 @@ fn describe_offer(side: &str, offer: &Offer, uid_side: &str) -> String {
     out
 }
 
-fn parse_cell(parts: &mut SplitWhitespace) -> Option<(u8, u8)> {
+fn parse_cell<'a>(parts: &mut dyn Iterator<Item = &'a str>) -> Option<(u8, u8)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
@@ -248,13 +346,14 @@ fn restore_side(
 
 /// Return escrow items to a dropped role when the caller already holds `accounts`.
 /// Lock order: caller holds `accounts`; this acquires `trades` (and `ground_items` if bag is full).
-pub fn close_for_player_locked(
+fn close_for_player_locked(
+    state: &Mutex<TradeManager>,
     world: &World,
     accounts: &mut HashMap<String, Account>,
     account: &str,
     reason: &str,
 ) {
-    let mut trades = world.trades.lock().expect("trades");
+    let mut trades = state.lock().expect("trades");
     loop {
         let Some(pos) = trades.sessions.iter().position(|s| side_of(s, account).is_some()) else {
             break;
@@ -269,12 +368,13 @@ pub fn close_for_player_locked(
 
 /// Close any trade session where either participant is dead.
 /// Lock order: caller holds `accounts`; this acquires `trades` (and `ground_items` if bag is full).
-pub fn close_for_dead_players_locked(
+fn close_for_dead_players_locked(
+    state: &Mutex<TradeManager>,
     world: &World,
     accounts: &mut HashMap<String, Account>,
     reason: &str,
 ) {
-    let mut trades = world.trades.lock().expect("trades");
+    let mut trades = state.lock().expect("trades");
     let mut closed: Vec<TradeSession> = Vec::new();
     let mut i = 0;
     while i < trades.sessions.len() {
@@ -305,9 +405,9 @@ pub fn close_for_dead_players_locked(
 }
 
 /// Return escrow items to a dropped role (used when a player disconnects).
-pub fn close_for_player(world: &World, account: &str, reason: &str) {
+fn close_for_player(state: &Mutex<TradeManager>, world: &World, account: &str, reason: &str) {
     let mut accounts = world.accounts.lock().expect("accounts");
-    close_for_player_locked(world, &mut accounts, account, reason);
+    close_for_player_locked(state, world, &mut accounts, account, reason);
 }
 
 fn expire_sessions(
@@ -348,17 +448,23 @@ fn expire_sessions(
 }
 
 /// Called from the gameserver tick.
-pub fn tick(world: &World, now: u64) {
+fn tick(state: &Mutex<TradeManager>, world: &World, now: u64) {
     let mut accounts = world.accounts.lock().expect("accounts");
-    let mut trades = world.trades.lock().expect("trades");
+    let mut trades = state.lock().expect("trades");
     expire_sessions(world, &mut accounts, &mut trades, now);
 }
 
 /// Handle a trade command for the player `name`.
 /// Returns `(protocol_reply, accounts_to_save_immediately)`.
-pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespace) -> (String, Vec<String>) {
+fn command<'a>(
+    state: &Mutex<TradeManager>,
+    world: &World,
+    name: &str,
+    verb: &str,
+    parts: &mut dyn Iterator<Item = &'a str>,
+) -> (String, Vec<String>) {
     let mut accounts = world.accounts.lock().expect("accounts");
-    let mut trades = world.trades.lock().expect("trades");
+    let mut trades = state.lock().expect("trades");
     let now = world.frames.load(Ordering::Relaxed);
 
     // Verify caller has an in-world role.
@@ -1139,7 +1245,7 @@ mod tests {
         let run = |who: &str, line: &str| {
             let mut parts = line.split_whitespace();
             let verb = parts.next().unwrap();
-            command(&world, who, verb, &mut parts).0
+            command(state(&world), &world, who, verb, &mut parts).0
         };
         let events = |who: &str| {
             let mut accounts = world.accounts.lock().unwrap();
@@ -1156,9 +1262,9 @@ mod tests {
         run("a", "trade_offer 10 2 0 0");
         run("b", "trade_lock");
         assert!(run("a", "trade_move 11 2 1").contains("ok trade_move"));
-        assert!(world.trades.lock().unwrap().sessions[0].locked[1], "the offer is the same");
+        assert!(trades(&world).sessions[0].locked[1], "the offer is the same");
         assert!(run("a", "trade_cash 40").contains("trade_locked them 0"));
-        assert!(!world.trades.lock().unwrap().sessions[0].locked[1], "the offer changed");
+        assert!(!trades(&world).sessions[0].locked[1], "the offer changed");
 
         run("a", "trade_remove 11 2 4 5");
         {
@@ -1193,7 +1299,7 @@ mod tests {
         let run = |who: &str, line: &str| {
             let mut parts = line.split_whitespace();
             let verb = parts.next().unwrap();
-            command(&world, who, verb, &mut parts).0
+            command(state(&world), &world, who, verb, &mut parts).0
         };
 
         assert!(run("a", &format!("trade {}", fnv1a("b"))).contains("ok trade"));
@@ -1201,7 +1307,7 @@ mod tests {
         // Target changes map before accepting.
         world.accounts.lock().unwrap().get_mut("b").unwrap().role.as_mut().unwrap().world = 54;
         assert!(run("b", "trade_accept").contains("fail trade_too_far"));
-        assert!(!world.trades.lock().unwrap().sessions[0].accepted);
+        assert!(!trades(&world).sessions[0].accepted);
 
         // Return to same map, accept, offer item, lock both.
         world.accounts.lock().unwrap().get_mut("b").unwrap().role.as_mut().unwrap().world = 53;
@@ -1218,8 +1324,8 @@ mod tests {
         assert!(world.accounts.lock().unwrap()["a"].role.as_ref().unwrap().stats.bag.is_empty());
 
         // Closing for map change returns the escrowed item to its owner.
-        close_for_player(&world, "b", "map_change");
-        assert!(world.trades.lock().unwrap().sessions.is_empty());
+        close_for_player(state(&world), &world, "b", "map_change");
+        assert!(trades(&world).sessions.is_empty());
         assert!(world.accounts.lock().unwrap()["a"].role.as_ref().unwrap().stats.bag.iter().any(|i| i.uid == 77));
     }
 
@@ -1239,22 +1345,22 @@ mod tests {
         let run = |who: &str, line: &str| {
             let mut parts = line.split_whitespace();
             let verb = parts.next().unwrap();
-            command(&world, who, verb, &mut parts).0
+            command(state(&world), &world, who, verb, &mut parts).0
         };
 
         // 1) Unaccepted invite still expires after INVITE_TTL_TICKS.
         world.frames.store(0, Ordering::Relaxed);
         assert!(run("a", &format!("trade {}", fnv1a("b"))).contains("ok trade"));
-        tick(&world, INVITE_TTL_TICKS + 1);
-        assert!(world.trades.lock().unwrap().sessions.is_empty(), "pending invite must expire");
+        tick(state(&world), &world, INVITE_TTL_TICKS + 1);
+        assert!(trades(&world).sessions.is_empty(), "pending invite must expire");
 
         // 2) Accepted trade stays open past 120s and still completes.
         world.frames.store(0, Ordering::Relaxed);
         assert!(run("a", &format!("trade {}", fnv1a("b"))).contains("ok trade"));
         assert!(run("b", "trade_accept").contains("ok trade_accept"));
         assert!(run("a", "trade_offer 88 1").contains("ok trade_offer"));
-        tick(&world, 18 * 120 + 1000);
-        assert_eq!(world.trades.lock().unwrap().sessions.len(), 1, "open trade must not time out at 120s");
+        tick(state(&world), &world, 18 * 120 + 1000);
+        assert_eq!(trades(&world).sessions.len(), 1, "open trade must not time out at 120s");
         for (who, cmd) in [("a", "trade_lock"), ("b", "trade_lock"), ("a", "trade_confirm"), ("b", "trade_confirm")] {
             assert!(run(who, cmd).contains("ok trade"), "{who} {cmd}");
         }
@@ -1280,7 +1386,7 @@ mod tests {
         let run = |who: &str, line: &str| {
             let mut parts = line.split_whitespace();
             let verb = parts.next().unwrap();
-            command(&world, who, verb, &mut parts).0
+            command(state(&world), &world, who, verb, &mut parts).0
         };
         assert!(run("a", &format!("trade {}", fnv1a("b"))).contains("ok trade"));
         assert!(run("b", "trade_accept").contains("ok trade_accept"));

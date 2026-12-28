@@ -21,6 +21,8 @@ pub mod walk;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jx_simbot::{
@@ -29,12 +31,16 @@ use jx_simbot::{
     SimbotConfig, SimbotStore, TemplateChatEngine,
 };
 
-use crate::listen::{Account, World};
+use crate::item::ItemInstance;
+use crate::listen::{Account, Role, World};
+use crate::module::{Choice, ServerModule};
+use jx_role::GoddessClient;
 use client::{BotClient, Reply};
 use life::{Act, Life, Me, Scene};
 use birth::{account_of, build_role, save_roles};
 use crate::player::MoveState;
 
+pub(crate) const ID: &str = "simbot";
 pub const BOT_ACCOUNT_PREFIX: &str = "simbot:";
 
 /// One player command that a bot sends in this tick.
@@ -46,7 +52,92 @@ struct PlannedCommand {
     cmd: String,
 }
 
-/// Runtime host stored inside `World::simbot`.
+/// The bots. The compile flag `simbot` builds this module, and the pack switches it on.
+#[derive(Default)]
+pub(crate) struct SimbotModule {
+    host: Mutex<Option<SimbotHost>>,
+    /// A copy of `config.enabled`. A player who enters needs it while `accounts` is locked,
+    /// and the lock order is the host, then `accounts`.
+    enabled: AtomicBool,
+}
+
+impl ServerModule for SimbotModule {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    fn requires(&self) -> &'static [&'static str] {
+        &["admin-card"]
+    }
+
+    fn start(&self, _goddess: Option<&Arc<GoddessClient>>) {
+        self.set_host(Some(SimbotHost::load_default()));
+    }
+
+    fn after_tick(&self, world: &World, now: u64) {
+        tick(world, now);
+    }
+
+    fn on_enter(&self, world: &World, role: &mut Role, account: &str) -> bool {
+        bot_card::issue_if_enabled(role, world, account, self.enabled.load(Ordering::Relaxed))
+    }
+
+    fn use_item(&self, world: &World, role: &mut Role, account: &str, item: &ItemInstance, active: bool) -> Option<String> {
+        if !bot_card::is_bot_card(item) {
+            return None;
+        }
+        Some(if active && is_gm_account(world, account) {
+            bot_card::open_dialog_reply(role)
+        } else {
+            "fail bot_card_denied\n".into()
+        })
+    }
+
+    fn choose(&self, world: &World, choice: Choice) -> String {
+        let answer = bot_card::handle_bot_card_action(world, choice.account, choice.index);
+        format!("dlg_close\nmsg {answer}\nok dlg\n")
+    }
+
+    fn on_near_chat(&self, world: &World, account: &str, text: &str) {
+        let _ = bot_card::respond_to_player_chat(world, account, text);
+    }
+
+    fn is_bound(&self, item: &ItemInstance) -> bool {
+        bot_card::is_bot_bound_instance(item)
+    }
+
+    fn admin_commands(&self) -> &'static [&'static str] {
+        &["simbot"]
+    }
+
+    fn admin(&self, world: &World, line: &str) -> Option<String> {
+        let rest = line.strip_prefix("simbot").filter(|rest| rest.is_empty() || rest.starts_with(' '))?.trim();
+        Some(format!("{}\n", handle_gm_command(world, if rest.is_empty() { "status" } else { rest })))
+    }
+}
+
+impl SimbotModule {
+    pub fn set_host(&self, host: Option<SimbotHost>) {
+        *self.host.lock().expect("simbot") = host;
+        self.copy_enabled();
+    }
+
+    fn copy_enabled(&self) {
+        let enabled = self.host.lock().expect("simbot").as_ref().is_some_and(|host| host.config.enabled);
+        self.enabled.store(enabled, Ordering::Relaxed);
+    }
+}
+
+fn module(world: &World) -> &SimbotModule {
+    world.modules.get().expect("only this module calls it")
+}
+
+/// Do not call it with the `accounts` lock held: the order is the host, then `accounts`.
+pub(crate) fn lock_host(world: &World) -> MutexGuard<'_, Option<SimbotHost>> {
+    module(world).host.lock().expect("simbot")
+}
+
+/// The state of all bots.
 pub struct SimbotHost {
     config_path: PathBuf,
     pub config: SimbotConfig,
@@ -644,10 +735,10 @@ fn event_of(bot: &BotProfile, tick: u64, event: EventKind, reason: Option<Reason
 
 /// Called once per 18 Hz tick inside `listen::serve`.
 ///
-/// Commands run without the `simbot` lock, because a command can need it (near chat, Bot Card).
+/// Commands run without the lock of the host, because a command can need it (near chat, Bot Card).
 pub fn tick(world: &World, now: u64) {
     let start = std::time::Instant::now();
-    let cmds = match world.simbot.lock().expect("simbot").as_mut() {
+    let cmds = match lock_host(world).as_mut() {
         Some(host) => host.plan_tick(world, now),
         None => return,
     };
@@ -666,20 +757,16 @@ pub fn tick(world: &World, now: u64) {
             let _ = BotClient::new(world, &bot_key).send(&reply);
         }
     }
-    if let Some(host) = world.simbot.lock().expect("simbot").as_mut() {
+    if let Some(host) = lock_host(world).as_mut() {
         host.store_results(world, &done, now);
         host.watch_load(start.elapsed(), now);
     }
+    module(world).copy_enabled();
 }
 
-/// `config.enabled`. Do not call it with the `accounts` lock held: the order is `simbot` -> `accounts`.
-pub fn is_enabled(world: &World) -> bool {
-    world.simbot.lock().expect("simbot").as_ref().is_some_and(|h| h.config.enabled)
-}
-
-/// Check whether `acct` holds GM/admin permission (`admin_card_accounts`).
+/// Check whether `acct` holds GM/admin permission (the accounts of the admin card).
 pub fn is_gm_account(world: &World, acct: &str) -> bool {
-    world.admin_card_accounts.contains(acct)
+    crate::module::admin_card::is_admin(&world.modules, acct)
 }
 
 /// Pick an online bot and broadcast a Vietnamese template message on the global chat channel.
@@ -827,9 +914,15 @@ pub fn handle_gm_command(world: &World, subcmd: &str) -> String {
 /// Like [`handle_gm_command`], sent by the online GM `caller`: `gather` brings the bots to them.
 /// The admin socket has no caller, so there `gather` uses any online player.
 pub fn handle_gm_command_from(world: &World, caller: Option<&str>, subcmd: &str) -> String {
+    let answer = run_gm_command(world, caller, subcmd);
+    module(world).copy_enabled();
+    answer
+}
+
+fn run_gm_command(world: &World, caller: Option<&str>, subcmd: &str) -> String {
     let mut parts = subcmd.split_whitespace();
     let op = parts.next().unwrap_or("status");
-    let mut guard = world.simbot.lock().expect("simbot");
+    let mut guard = lock_host(world);
     let Some(host) = guard.as_mut() else {
         return "fail simbot_not_initialized".to_string();
     };
@@ -1205,7 +1298,7 @@ mod tests {
         for role in world.accounts.lock().unwrap().values_mut().filter_map(|a| a.role.as_mut()) {
             role.last_move_at = None;
         }
-        world.simbot.lock().unwrap().as_mut().unwrap().life.walker.settle();
+        crate::module::simbot::lock_host(&world).as_mut().unwrap().life.walker.settle();
         crate::listen::game_tick(world, fx);
     }
 
@@ -1246,7 +1339,7 @@ mod tests {
             host.snapshot.bots.push(bot);
         }
         let world = crate::listen::new_real_test_world(host, maps);
-        for (i, bot) in world.simbot.lock().unwrap().as_mut().unwrap().snapshot.bots.iter_mut().enumerate() {
+        for (i, bot) in crate::module::simbot::lock_host(&world).as_mut().unwrap().snapshot.bots.iter_mut().enumerate() {
             (bot.x, bot.y) = free_place(&world, bot.world, (bot.x, bot.y), i + 1);
         }
         (world, dir)
@@ -1284,7 +1377,7 @@ mod tests {
             assert!(seconds < 600, "only {} dead monsters, bot {:?}", dead.len(), stats(&world));
         }
         println!("3 monsters in {seconds} s: {start:?} -> {:?}", stats(&world));
-        println!("{:?}", world.simbot.lock().unwrap().as_ref().unwrap().tally);
+        println!("{:?}", crate::module::simbot::lock_host(&world).as_ref().unwrap().tally);
         assert!((stats(&world).0, stats(&world).1) > (start.0, start.1));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1321,12 +1414,12 @@ mod tests {
         let mut times: Vec<f64> = Vec::new();
         for _ in 0..18 * seconds {
             play(&world, &mut fx);
-            times.push(world.simbot.lock().unwrap().as_ref().unwrap().last_tick_ms);
+            times.push(crate::module::simbot::lock_host(&world).as_ref().unwrap().last_tick_ms);
         }
         let mean = times.iter().sum::<f64>() / times.len() as f64;
         times.sort_by(f64::total_cmp);
         let p99 = times[times.len() * 99 / 100];
-        let guard = world.simbot.lock().unwrap();
+        let guard = crate::module::simbot::lock_host(&world);
         let host = guard.as_ref().unwrap();
         let earned = host.snapshot.bots.iter().filter(|b| b.exp > 0).count();
         println!(
@@ -1664,7 +1757,7 @@ mod tests {
         let bands = [(1, 19, 53, 1600, 3200), (20, 49, 78, 1580, 3240), (50, 79, 37, 1700, 3100), (80, 150, 224, 1622, 3118)];
         let (world, dir) = training_world("spread", 1, &bands, &[53, 78, 37, 224]);
         {
-            let mut guard = world.simbot.lock().unwrap();
+            let mut guard = crate::module::simbot::lock_host(&world);
             let host = guard.as_mut().unwrap();
             host.snapshot.bots.clear();
             (host.config.online_max, host.config.target_online) = (100, 100);
@@ -1698,12 +1791,12 @@ mod tests {
     #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn every_training_map_of_the_example_config_works() {
-        let example = include_str!("../../../../data/simbot/config.example.json");
+        let example = include_str!("../../../../../data/simbot/config.example.json");
         let config: SimbotConfig = serde_json::from_str(example).unwrap();
         let maps: Vec<i32> = config.train_maps.iter().map(|b| b.world).collect();
         let (world, dir) = training_world("example", 1, &[(1, 9, 53, 1600, 3200)], &maps);
         {
-            let mut guard = world.simbot.lock().unwrap();
+            let mut guard = crate::module::simbot::lock_host(&world);
             let host = guard.as_mut().unwrap();
             host.life.travel.prepare(&world, &config.train_maps);
             assert_eq!(host.life.travel.bands(), config.train_maps);
@@ -1749,14 +1842,14 @@ mod tests {
                     npcs.push(n);
                 }
             }
-            let mut guard = world.simbot.lock().unwrap();
+            let mut guard = crate::module::simbot::lock_host(&world);
             let host = guard.as_mut().unwrap();
             host.config.allow_ks_in_pk = allow;
             host.life = Life::default();
             drop(guard);
             let now = world.frames.fetch_add(2, std::sync::atomic::Ordering::Relaxed) + 2;
             tick(&world, now - now % 2 + 1);
-            let guard = world.simbot.lock().unwrap();
+            let guard = crate::module::simbot::lock_host(&world);
             guard.as_ref().unwrap().life.prey_of(1)
         };
         assert_eq!(setup("", 0, 0, false), Some(501), "free: the nearest one");
@@ -1791,7 +1884,7 @@ mod tests {
 
     /// Goods bought and items sold at the counter, with the price that the server took and gave.
     fn trades(world: &World) -> Vec<(String, i32)> {
-        world.simbot.lock().unwrap().as_ref().unwrap().trades.clone()
+        crate::module::simbot::lock_host(&world).as_ref().unwrap().trades.clone()
     }
 
     #[test]
@@ -1873,7 +1966,7 @@ mod tests {
             assert!(r.stats.is_dead());
         });
         let cash = with_bot(&world, 1, |r| r.stats.cash);
-        let sent = |world: &World| world.simbot.lock().unwrap().as_ref().unwrap().tally.clone();
+        let sent = |world: &World| crate::module::simbot::lock_host(&world).as_ref().unwrap().tally.clone();
         // It may talk.
         let quiet = |world: &World| sent(world).into_iter().filter(|(cmd, _)| cmd != "say").collect::<Vec<_>>();
         let before = quiet(&world);
@@ -1919,7 +2012,7 @@ mod tests {
     /// A bot is a player: only commands change its character. Creation and GM commands are apart.
     #[test]
     fn the_code_of_the_bots_does_not_change_a_character() {
-        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/simbot");
+        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/module/simbot");
         for file in fs::read_dir(folder).unwrap() {
             let path = file.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap().to_string();

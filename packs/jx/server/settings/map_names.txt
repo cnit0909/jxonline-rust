@@ -1,0 +1,76 @@
+Map	Name
+13	Nga Mi Sơn
+14	Mãnh Hổ Động Huyệt
+15	Giảng Kinh Đường
+16	Tiền Điện (Nga Mi)
+17	Chính Điện (Nga Mi)
+18	Tả Thiên Điện (Nga Mi)
+20	Giang Tân Thôn
+21	Thanh Thành Sơn
+25	Đường Môn
+29	Ám Khí Phòng
+30	Hỏa Khí Phòng
+31	Võ Công Phòng
+32	Y Dược Phòng
+33	Hội Khách Đại Sảnh
+34	Nghị Sự Đại Sảnh
+35	Chính Phòng (Đường Môn)
+36	Tế Tổ Sảnh
+45	Thiên Nhẫn Giáo (Ngoài)
+46	Thiên Nhẫn Giáo (Tầng 1)
+47	Thiên Nhẫn Giáo (Tầng 2 Trái)
+48	Thiên Nhẫn Giáo (Tầng 2 Phải)
+49	Thiên Nhẫn Giáo (Tầng 3)
+50	Thất Sát Động Mê Cung
+51	Thiên Nhẫn Thánh Động 1
+52	Thiên Nhẫn Thánh Động 2
+53	Ba Lăng Huyện
+59	Thiên Vương Đảo
+60	Tiền Điện (Thiên Vương)
+61	Thiên Vương Đại Điện
+62	Tẩm Cung (Thiên Vương)
+81	Võ Đang Sơn
+84	Tử Tiêu Đại Điện
+85	Thập Phương Điện
+86	Phụ Mẫu Điện
+87	Long Hổ Điện
+99	Vĩnh Lạc Trấn
+100	Chu Tiên Trấn
+101	Đạo Hương Thôn
+103	Thiếu Lâm Tự
+104	Tàng Kinh Các
+105	Đạt Ma Đường
+106	Đại Hùng Bảo Điện
+109	Phương Trượng Thiền Thất
+110	La Hán Đường
+111	Mộc Nhân Hạng
+112	Thiên Phật Điện
+114	La Hán Trận
+115	Cái Bang
+131	Côn Lôn Sơn
+137	Thiên Vi Điện
+138	Chính Điện (Côn Lôn)
+139	Tử Vi Điện
+154	Thúy Yên Môn
+155	Bách Hoa Sảnh
+156	Đệ Tử Phòng 1 (Thúy Yên)
+157	Đệ Tử Phòng 2 (Thúy Yên)
+174	Long Tuyền Thôn
+179	La Tiêu Sơn
+183	Ngũ Độc Giáo
+184	Xích Yết Trại (Ngũ Độc)
+185	Kim Xà Trại (Ngũ Độc)
+186	Mặc Thù Trại (Ngũ Độc)
+187	Thanh Ngô Trại (Ngũ Độc)
+188	Ngân Thiềm Trại (Ngũ Độc)
+189	Tổng Trại (Ngũ Độc)
+190	Nhập Môn Mê Cung (Ngũ Độc)
+193	Vũ Di Sơn
+195	Nhạn Đãng Sơn
+242	Tẩy Tủy Đảo
+243	Tẩy Tủy Đảo
+244	Tẩy Tủy Đảo
+245	Tẩy Tủy Đảo
+246	Tẩy Tủy Đảo
+247	Tẩy Tủy Đảo
+248	Tẩy Tủy Đảo

@@ -20,13 +20,13 @@ fn six_sects_admin_hides_blocks_120_and_preserves_saved_skills() {
     }
     for id in [336, 337, 713] { table.push_str(&format!("{id}\t20\n")); }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
-    let mut world = world_with_role_from_root("issue321", DataRoot::open(&path).unwrap());
-    world.admin_card_accounts.insert("issue321".into());
+    let world = world_with_role_from_root("issue321", DataRoot::open(&path).unwrap());
+    crate::module::admin_card::set_admins(&world.modules, &["issue321"]);
     let card = {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("issue321").unwrap().role.as_mut().unwrap();
-        assert!(crate::admin_card::issue(role, &world, "issue321"));
-        role.stats.bag.iter().find(|i| crate::admin_card::is_card(i)).unwrap().uid
+        assert!(crate::module::admin_card::issue(role, &world, "issue321"));
+        role.stats.bag.iter().find(|i| crate::module::admin_card::is_card(i)).unwrap().uid
     };
     let run = |line: &str| command(line, &mut Some("issue321".into()), 1, &world);
     let open = format!("useitem {card}");

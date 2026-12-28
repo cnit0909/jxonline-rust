@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
+use crate::module::ModulesOn;
 use crate::audio::{Audio, UiSound};
 use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::chat_ui::ChatState;
@@ -320,7 +321,13 @@ pub struct TeamInviteText;
 #[derive(Component, Clone, Copy)]
 pub struct TeamInviteBtn(bool);
 
-pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
+/// The actions that the modules allow.
+fn people_items(modules: &ModulesOn) -> impl Iterator<Item = PeopleItem> {
+    let trade = modules.has(crate::trade_ui::ID);
+    PeopleItem::ALL.into_iter().filter(move |item| trade || *item != PeopleItem::Trade)
+}
+
+pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>, modules: &ModulesOn) {
     let border_tile = load_spr_frame(files, images, MENU_BORDER_SPR, 0);
 
     // Authentic SHXT 2006 `KPopupMenu` (`弹出说明文字.ini` `[Menu]`):
@@ -361,7 +368,7 @@ pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets
                     },
                 ));
             }
-            for item in PeopleItem::ALL {
+            for item in people_items(modules) {
                 menu.spawn((
                     Node {
                         width: Val::Percent(100.0),
@@ -584,6 +591,14 @@ mod tests {
         for l in lines {
             assert!(t.handle_line(l), "not a party line: {l}");
         }
+    }
+
+    #[test]
+    fn the_menu_offers_a_trade_only_when_that_module_is_on() {
+        let items = |ids: &[&str]| people_items(&ModulesOn::of(ids)).collect::<Vec<_>>();
+        assert_eq!(items(&["trade"]), PeopleItem::ALL);
+        assert!(!items(&[]).contains(&PeopleItem::Trade));
+        assert_eq!(items(&[]).len(), PeopleItem::ALL.len() - 1);
     }
 
     #[test]

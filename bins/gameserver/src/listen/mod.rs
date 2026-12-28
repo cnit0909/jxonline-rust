@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use jx_data::DataRoot;
-use jx_role::net::read_line_capped;
+use jx_role::net::{read_line_capped, wire, Wire};
 use jx_role::{
-    ClientError, GoddessClient, GsToBishop, ItemData, LadderEntry, MagicLineData, QuickPotionRef, RoleData,
-    SkillData, SkillStateData, EQUIP_SLOTS, LADDER_COUNT, SCHEMA_VERSION,
+    ClientError, GoddessClient, GsToBishop, ItemData, MagicLineData, QuickPotionRef, RoleData,
+    SkillData, SkillStateData, EQUIP_SLOTS, SCHEMA_VERSION,
 };
 
 use crate::bishop_link::{spawn_bishop_link, PendingTicket};
@@ -25,17 +25,17 @@ use crate::item::{
 };
 use crate::lua_vm::{LuaDialog, ScriptOutcome, ScriptPlayerView};
 use crate::map_rules::MapRules;
+use crate::module::{Modules, WorldData};
 use crate::player::{
     AbradeKind, CharacterStats, MoveState, PlayerSkill, PlayerTables, SkillDef, SkillStateEntry, StatKind,
 };
-use crate::quest_guide::QuestGuideIndex;
+use crate::map_names::MapNames;
 use crate::region::LoadedMap;
 
 const TICK: Duration = Duration::from_micros(1_000_000 / 18);
 
 pub(crate) enum ActiveDialog {
-    AdminCard(crate::admin_card::Dialog),
-    AdminCardNumber(crate::admin_card::NumberPrompt),
+    Module(crate::module::ModuleDialog),
     Talk {
         script: String,
         pages: Vec<String>,
@@ -262,7 +262,7 @@ pub(crate) fn broadcast_script_ops(world: &World, broadcasts: &[crate::lua_vm::B
 }
 
 pub(crate) fn boss_spawn_news_msg(world: &World, world_id: i32, boss_name: &str) -> String {
-    let map_name = world.quest_guide.world_label(world_id);
+    let map_name = world.map_names.label(world_id);
     format!("Boss {boss_name} đã xuất hiện tại {map_name}!")
 }
 
@@ -272,7 +272,7 @@ pub(crate) fn boss_death_news_msg(
     killer_name: &str,
     boss_name: &str,
 ) -> String {
-    let map_name = world.quest_guide.world_label(world_id);
+    let map_name = world.map_names.label(world_id);
     format!("Đại hiệp {killer_name} tại {map_name} đã tiêu diệt thành công {boss_name}!")
 }
 
@@ -852,6 +852,10 @@ mod world_data;
 use combat_tick::*;
 pub(crate) use combat_tick::hit_deadly_pct;
 use commands::*;
+#[cfg(all(test, feature = "simbot"))]
+mod test_world;
+#[cfg(all(test, feature = "simbot"))]
+pub(crate) use test_world::*;
 use world_data::*;
 #[cfg(feature = "simbot")]
 pub(crate) use world_data::sync_zone_fight_state;
@@ -894,7 +898,6 @@ pub(crate) fn record_world_chat_tick(world: &World, key: &str, now: u64) {
 
 pub(crate) struct World {
     pub(crate) accounts: Mutex<HashMap<String, Account>>,
-    pub(crate) admin_card_accounts: HashSet<String>,
     pub(crate) spawn_world: i32,
     pub(crate) spawn_x: i32,
     pub(crate) spawn_y: i32,
@@ -905,8 +908,7 @@ pub(crate) struct World {
     /// Stored on `World` (not `Role`) so relogging never resets the cooldown.
     pub(crate) world_chat_last_tick: Mutex<HashMap<String, u64>>,
     goddess: Option<Arc<GoddessClient>>,
-    /// Copy of the ranking boards of Goddess (`KLadder`); the board with ID `n` is at `n - 1`.
-    ladder: Ladder,
+    pub(crate) modules: Modules,
     save_tx: Option<mpsc::Sender<SaveJob>>,
     tickets: Arc<Mutex<HashMap<String, PendingTicket>>>,
     online_count: Arc<AtomicU32>,
@@ -931,8 +933,6 @@ pub(crate) struct World {
     pub(crate) next_uid: AtomicU32,
     /// (world, region x, region y) -> obstacle kinds
     pub(crate) obstacles: HashMap<(i32, i32, i32), jx_data::Obstacles>,
-    /// Server-authoritative player trade sessions.
-    pub(crate) trades: Mutex<crate::trade::TradeManager>,
     /// In-memory parties. Lock order: accounts -> trades -> teams -> ground_items.
     pub(crate) teams: Mutex<crate::team::TeamManager>,
     /// Active map missions & TimerTask/Mission script tables (`KMission`, `KTimerTaskFun`).
@@ -964,125 +964,8 @@ pub(crate) struct World {
     /// Trap IDs whose scripts toggle SetFightState(0 <-> 1)
     toggle_gate_tids: HashSet<u32>,
     /// Live NPC & doorway coordinate index for the F12 Quest Guide
-    quest_guide: QuestGuideIndex,
-    /// Optional simbot addon host (`--features simbot`, runtime toggle via config).
-    #[cfg(feature = "simbot")]
-    pub(crate) simbot: Mutex<Option<crate::simbot::SimbotHost>>,
+    map_names: MapNames,
 }
-
-/// A test world with the real data of some maps: obstacles, monsters, NPCs, exits and safe zones.
-#[cfg(all(test, feature = "simbot"))]
-pub(crate) fn new_real_test_world(host: crate::simbot::SimbotHost, map_ids: &[i32]) -> World {
-    let mut w = new_simbot_test_world(host);
-    let root = w.root.get_mut().unwrap();
-    let slots = crate::world::load_worlds(root);
-    let maps: Vec<LoadedMap> = map_ids
-        .iter()
-        .map(|id| crate::region::load_map(root, slots.iter().find(|s| s.id == *id).expect("slot")).expect("map"))
-        .collect();
-    w.npc_templates = NpcTemplateTable::load(root);
-    w.gold_templates = NpcGoldTemplateTable::load(root);
-    w.item_catalog = ItemCatalog::load(root);
-    w.repair_params = crate::item::RepairParams::load(root);
-    let mut npcs = build_npcs(root, &maps, &w.npc_templates);
-    for npc in &mut npcs {
-        crate::combat::apply_npc_passive_skill(npc, root, &w.player_tables);
-    }
-    w.map_objs = build_map_objs(root, &maps);
-    w.trap_scripts = index_trap_scripts(root);
-    (w.revive_positions, w.default_revive) = load_revive_positions(root);
-    (w.safe_zones, w.toggle_gate_tids) = build_safe_zones(root, &maps, &w.trap_scripts, &w.map_rules);
-    *w.npcs.get_mut().unwrap() = npcs;
-    for m in &maps {
-        w.traps.extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
-        w.obstacles.extend(m.obstacles.iter().map(|(&(rx, ry), g)| ((m.id, rx, ry), g.clone())));
-        w.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
-    }
-    (w.spawn_world, w.spawn_x, w.spawn_y) = spawn_of(&maps, jx_data::Start { map: 53, at: None });
-    w
-}
-
-/// Receives what the server would save in `goddess`.
-#[cfg(all(test, feature = "simbot"))]
-pub(crate) struct TestSaves(mpsc::Receiver<SaveJob>);
-
-#[cfg(all(test, feature = "simbot"))]
-impl TestSaves {
-    pub(crate) fn names(&self) -> Vec<String> {
-        self.0.try_iter().map(|j| j.data.name).collect()
-    }
-}
-
-#[cfg(all(test, feature = "simbot"))]
-impl World {
-    pub(crate) fn watch_saves(&mut self) -> TestSaves {
-        let (tx, rx) = mpsc::channel();
-        self.save_tx = Some(tx);
-        TestSaves(rx)
-    }
-}
-
-#[cfg(all(test, feature = "simbot"))]
-pub(crate) fn new_simbot_test_world(host: crate::simbot::SimbotHost) -> World {
-    let mut root = DataRoot::open(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
-    )
-    .expect("data/server");
-    let player_tables = PlayerTables::load(&root);
-    let missions = crate::mission::MissionManager::load(&mut root);
-    let quest_guide = QuestGuideIndex::build(&root, &[], &[], &HashMap::new());
-    World {
-        accounts: Mutex::new(HashMap::new()),
-        admin_card_accounts: ["gm".to_string()].into_iter().collect(),
-        spawn_world: 53,
-        spawn_x: 1600,
-        spawn_y: 3200,
-        frames: AtomicU64::new(0),
-        next_session: AtomicU64::new(1),
-        push_txs: Mutex::new(HashMap::new()),
-            world_chat_last_tick: Mutex::new(HashMap::new()),
-        goddess: None,
-        ladder: Ladder::default(),
-        save_tx: None,
-        tickets: Arc::new(Mutex::new(HashMap::new())),
-        online_count: Arc::new(AtomicU32::new(0)),
-        bishop_tx: None,
-        root: Mutex::new(root),
-        player_tables,
-        loaded_worlds: HashMap::new(),
-        indoor_worlds: HashSet::new(),
-        revive_positions: HashMap::new(),
-        default_revive: HashMap::new(),
-        npcs: Mutex::new(Vec::new()),
-        npc_script_params: Default::default(),
-        map_objs: Vec::new(),
-        gold_templates: NpcGoldTemplateTable::default(),
-        npc_templates: NpcTemplateTable::default(),
-        item_catalog: ItemCatalog::default(),
-        repair_params: crate::item::RepairParams::default(),
-        ground_items: Mutex::new(Vec::new()),
-        next_uid: AtomicU32::new(1),
-        obstacles: HashMap::new(),
-        trades: Mutex::new(crate::trade::TradeManager::default()),
-        teams: Mutex::new(crate::team::TeamManager::default()),
-        missions: Mutex::new(missions),
-        projectiles: Mutex::new(Vec::new()),
-        missiles: Mutex::new(Vec::new()),
-        pending_melee: Mutex::new(Vec::new()),
-        pending_casts: Mutex::new(Vec::new()),
-        laid_traps: Default::default(),
-        traps: HashMap::new(),
-        trap_scripts: HashMap::new(),
-        map_rules: MapRules::of_jx(),
-        safe_zones: HashMap::new(),
-        toggle_gate_tids: HashSet::new(),
-        quest_guide,
-        simbot: Mutex::new(Some(host)),
-        pending_dismiss_mates: Default::default(),
-        social: Default::default(),
-    }
-}
-
 
 /// Attacks of monsters that are under way between two ticks.
 #[derive(Default)]
@@ -1259,7 +1142,7 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
             }
         }
     }
-    crate::trade::close_for_dead_players_locked(world, &mut accounts, "dead");
+    world.modules.after_deaths(world, &mut accounts);
     crate::pk::tick(&mut accounts, now);
     let mut sflag_pushes: Vec<(i32, String)> = Vec::new();
     for (acct_name, acc) in accounts.iter_mut() {
@@ -1286,11 +1169,10 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
         combat_tick::spawn_npc_skill_missiles(world, &cast, 0, now);
     }
     tick_missiles(world, now);
-    crate::trade::tick(world, now);
+    world.modules.tick(world, now);
     crate::team::tick(world, now);
     tick_player_timers_and_missions(world, now);
-    #[cfg(feature = "simbot")]
-    crate::simbot::tick(world, now);
+    world.modules.after_tick(world, now);
     for data in autosave_batch {
         queue_save_data(world, data);
     }
@@ -1307,16 +1189,24 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
     now
 }
 
-pub fn serve(
+/// The login gateway of an online server, and the address that it gives to the players.
+struct Gateway {
+    addr: String,
+    public_host: String,
     port: u16,
+}
+
+/// The world in its first frame. It does not run yet.
+#[allow(clippy::too_many_arguments)]
+fn build_world(
     root: DataRoot,
     maps: &[LoadedMap],
     start: jx_data::Start,
+    modules: Modules,
     player_tables: PlayerTables,
-    goddess_addr: Option<String>,
-    bishop_addr: Option<String>,
-    public_host: String,
-) -> std::io::Result<()> {
+    goddess: Option<GoddessClient>,
+    gateway: Option<Gateway>,
+) -> Arc<World> {
     let (spawn_world, spawn_x, spawn_y) = spawn_of(maps, start);
     let templates = NpcTemplateTable::load(&root);
     let gold_templates = NpcGoldTemplateTable::load(&root);
@@ -1331,7 +1221,14 @@ pub fn serve(
     let trap_scripts = index_trap_scripts(&root);
     let map_rules = MapRules::load(&root);
     let (safe_zones, toggle_gate_tids) = build_safe_zones(&root, maps, &trap_scripts, &map_rules);
-    let quest_guide = QuestGuideIndex::build(&root, maps, &npc_instances, &trap_scripts);
+    let map_names = MapNames::load(&root, maps);
+    modules.load(&WorldData {
+        root: &root,
+        maps,
+        npcs: &npc_instances,
+        trap_scripts: &trap_scripts,
+        map_names: &map_names,
+    });
     let traps: HashMap<(i32, i32, i32), u32> = maps
         .iter()
         .flat_map(|m| m.traps.iter().map(move |(&(gx, gy), &tid)| ((m.id, gx, gy), tid)))
@@ -1345,9 +1242,9 @@ pub fn serve(
         safe_zones.len()
     );
 
-    let (goddess, save_tx) = if let Some(addr) = goddess_addr {
-        let owner_id = format!("gs-{port}-{}", std::process::id());
-        let client = Arc::new(GoddessClient::new(&addr, owner_id));
+    let (goddess, save_tx) = if let Some(client) = goddess {
+        let client = Arc::new(client);
+        let addr = client.addr();
         match client.ping() {
             Ok((roles, accts, locked)) => {
                 let _ = client.unlock_all();
@@ -1377,14 +1274,11 @@ pub fn serve(
         (None, None)
     };
 
-    let ladder = Ladder::default();
-    if let Some(client) = &goddess {
-        spawn_ladder_updates(Arc::clone(client), Arc::clone(&ladder));
-    }
+    modules.start(goddess.as_ref());
 
     let tickets: Arc<Mutex<HashMap<String, PendingTicket>>> = Arc::new(Mutex::new(HashMap::new()));
     let online_count = Arc::new(AtomicU32::new(0));
-    let bishop_tx = bishop_addr.map(|addr| {
+    let bishop_tx = gateway.map(|Gateway { addr, public_host, port }| {
         let mut map_ids: Vec<i32> = loaded_worlds.keys().copied().collect();
         map_ids.sort_unstable();
         spawn_bishop_link(
@@ -1405,9 +1299,8 @@ pub fn serve(
     let mut root = root;
     let repair_params = crate::item::RepairParams::load(&root);
     let mission_mgr = crate::mission::MissionManager::load(&mut root);
-    let world = Arc::new(World {
+    Arc::new(World {
         accounts: Mutex::new(HashMap::new()),
-        admin_card_accounts: crate::admin_card::configured_accounts(),
         spawn_world,
         spawn_x,
         spawn_y,
@@ -1416,7 +1309,7 @@ pub fn serve(
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess,
-        ladder,
+        modules,
         save_tx,
         tickets,
         online_count,
@@ -1436,7 +1329,7 @@ pub fn serve(
         map_rules,
         safe_zones,
         toggle_gate_tids,
-        quest_guide,
+        map_names,
         npcs: Mutex::new(npc_instances),
         map_objs,
         gold_templates,
@@ -1445,7 +1338,6 @@ pub fn serve(
         repair_params,
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
-        trades: Mutex::new(crate::trade::TradeManager::default()),
         teams: Mutex::new(crate::team::TeamManager::default()),
         missions: Mutex::new(mission_mgr),
         npc_script_params: Default::default(),
@@ -1454,11 +1346,122 @@ pub fn serve(
         pending_melee: Mutex::new(Vec::new()),
         pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Mutex::new(Some(crate::simbot::SimbotHost::load_default())),
         pending_dismiss_mates: Default::default(),
         social: Default::default(),
-    });
+    })
+}
+
+/// Runs a world at 18 frames in a second.
+struct Clock {
+    started: Instant,
+    next_tick: Instant,
+    npc_fx: NpcFx,
+}
+
+impl Clock {
+    fn new() -> Self {
+        let started = Instant::now();
+        Self { started, next_tick: started, npc_fx: NpcFx::default() }
+    }
+
+    /// One frame, and then the wait for the next one.
+    fn frame(&mut self, world: &Arc<World>) {
+        let now = game_tick(world, &mut self.npc_fx);
+        if now % (18 * 30) == 0 {
+            println!("tick {}  up {}s", now, self.started.elapsed().as_secs());
+        }
+        self.next_tick += TICK;
+        let now_inst = Instant::now();
+        if self.next_tick > now_inst {
+            thread::sleep(self.next_tick - now_inst);
+        } else {
+            // Avoid burst catch-up if a tick stalled longer than one frame.
+            self.next_tick = now_inst;
+        }
+    }
+}
+
+/// A world that runs in the background, for a player in the same program.
+pub struct Running {
+    world: Arc<World>,
+    stop: Arc<AtomicBool>,
+    clock: thread::JoinHandle<()>,
+}
+
+impl Running {
+    pub fn new(
+        root: DataRoot,
+        maps: &[LoadedMap],
+        start: jx_data::Start,
+        modules: Modules,
+        player_tables: PlayerTables,
+        store: GoddessClient,
+    ) -> Self {
+        Self::of(build_world(root, maps, start, modules, player_tables, Some(store), None))
+    }
+
+    fn of(world: Arc<World>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ticking, stopped) = (Arc::clone(&world), Arc::clone(&stop));
+        let run = move || {
+            let mut clock = Clock::new();
+            while !stopped.load(Ordering::Relaxed) {
+                clock.frame(&ticking);
+            }
+        };
+        let clock = thread::Builder::new().stack_size(crate::local::STACK).spawn(run).expect("thread of the clock");
+        Self { world, stop, clock }
+    }
+
+    /// Token, account and character of the players that may come in now.
+    pub fn add_tickets(&self, tickets: impl Iterator<Item = (String, (String, String))>) {
+        let expires_at = Instant::now() + Duration::from_secs(30);
+        let tickets = tickets.map(|(token, (account, role))| (token, PendingTicket { account, role, expires_at }));
+        self.world.tickets.lock().expect("tickets").extend(tickets);
+    }
+
+    /// The end of the player, and the thread of the session.
+    pub fn connect(&self) -> (Wire, thread::JoinHandle<()>) {
+        let (player, server) = wire();
+        let world = Arc::clone(&self.world);
+        let run = move || {
+            if let Err(err) = session(server.reader, server.writer, world) {
+                eprintln!("client: {err}");
+            }
+        };
+        (player, thread::spawn(run))
+    }
+
+    /// Stops the clock, then takes every player out of the world and saves the characters.
+    pub fn stop(self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.clock.join();
+        let players: Vec<(String, u64)> = {
+            let accounts = self.world.accounts.lock().expect("accounts");
+            accounts.iter().filter_map(|(name, account)| Some((name.clone(), account.active_session?))).collect()
+        };
+        for (account, session_id) in players {
+            disconnect_session(&self.world, Some(&account), session_id);
+        }
+    }
+}
+
+/// The online server: it builds the world, takes the players from TCP, and runs until an error.
+#[allow(clippy::too_many_arguments)]
+pub fn serve(
+    port: u16,
+    root: DataRoot,
+    maps: &[LoadedMap],
+    start: jx_data::Start,
+    modules: Modules,
+    player_tables: PlayerTables,
+    goddess_addr: Option<String>,
+    bishop_addr: Option<String>,
+    public_host: String,
+) -> std::io::Result<()> {
+    let goddess = goddess_addr.map(|addr| GoddessClient::new(addr, format!("gs-{port}-{}", std::process::id())));
+    let gateway = bishop_addr.map(|addr| Gateway { addr, public_host, port });
+    let world = build_world(root, maps, start, modules, player_tables, goddess, gateway);
     #[cfg(unix)]
     crate::admin::spawn(Arc::clone(&world));
     let listen_host = std::env::var("JX_GS_LISTEN_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -1466,7 +1469,7 @@ pub fn serve(
     listener.set_nonblocking(true)?;
     println!("listening {listen_host}:{port}");
     println!("entry:  token <handoff-token> (login via bishop gateway only)");
-    println!("spawn world {spawn_world} at {spawn_x},{spawn_y}");
+    println!("spawn world {} at {},{}", world.spawn_world, world.spawn_x, world.spawn_y);
 
     let max_conns: usize = std::env::var("JX_MAX_CONNS")
         .ok()
@@ -1474,9 +1477,7 @@ pub fn serve(
         .unwrap_or(512)
         .max(1);
     let active_conns = Arc::new(AtomicU32::new(0));
-    let started = Instant::now();
-    let mut next_tick = started;
-    let mut npc_fx = NpcFx::default();
+    let mut clock = Clock::new();
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1487,7 +1488,7 @@ pub fn serve(
                     let world = Arc::clone(&world);
                     let guard = Arc::clone(&active_conns);
                     thread::spawn(move || {
-                        if let Err(err) = client(stream, world) {
+                        if let Err(err) = tcp_session(stream, world) {
                             eprintln!("client: {err}");
                         }
                         guard.fetch_sub(1, Ordering::Relaxed);
@@ -1497,20 +1498,7 @@ pub fn serve(
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(err) => return Err(err),
         }
-        {
-            let now = game_tick(&world, &mut npc_fx);
-            if now % (18 * 30) == 0 {
-                println!("tick {}  up {}s", now, started.elapsed().as_secs());
-            }
-        }
-        next_tick += TICK;
-        let now_inst = Instant::now();
-        if next_tick > now_inst {
-            thread::sleep(next_tick - now_inst);
-        } else {
-            // Avoid burst catch-up if a tick stalled longer than one frame.
-            next_tick = now_inst;
-        }
+        clock.frame(&world);
     }
 }
 
@@ -1551,7 +1539,7 @@ fn save_role_sync(world: &World, data: RoleData, unlock: bool) -> Result<(), Str
     rrx.recv().map_err(|_| "saver worker dropped reply".to_string())?
 }
 
-fn save_account_snapshot(world: &World, acct_name: &str) {
+pub(crate) fn save_account_snapshot(world: &World, acct_name: &str) {
     if world.save_tx.is_none() {
         return;
     }
@@ -1564,8 +1552,8 @@ fn save_account_snapshot(world: &World, acct_name: &str) {
             .map(|r| r.to_role_data(acct_name))
     };
     if let Some(mut data) = data {
-        // Include items currently held in trade escrow so a crash never deletes them.
-        let escrowed = crate::trade::escrowed_items_for(world, acct_name);
+        // Include the items that a module holds, such as a trade, so a crash never deletes them.
+        let escrowed = world.modules.held_items(acct_name);
         if !escrowed.is_empty() {
             data.bag.extend(escrowed.iter().map(item_to_data));
         }
@@ -1577,7 +1565,7 @@ fn save_account_snapshot(world: &World, acct_name: &str) {
 /// Items of `acct` that lie in an open trade, in the save format.
 #[cfg(feature = "simbot")]
 pub(crate) fn escrowed_data(world: &World, acct: &str) -> Vec<ItemData> {
-    crate::trade::escrowed_items_for(world, acct).iter().map(item_to_data).collect()
+    world.modules.held_items(acct).iter().map(item_to_data).collect()
 }
 
 fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
@@ -1592,7 +1580,7 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
             return;
         }
     }
-    crate::trade::close_for_player(world, acct_name, "disconnected");
+    world.modules.on_leave(world, acct_name);
     crate::team::leave_party(world, acct_name);
     let left_missions = world
         .missions
@@ -1664,14 +1652,19 @@ fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
     }
 }
 
-fn client(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
+fn tcp_session(stream: TcpStream, world: Arc<World>) -> std::io::Result<()> {
     // On macOS/BSD, accepted sockets inherit O_NONBLOCK from the nonblocking listener.
     stream.set_nonblocking(false)?;
     let _ = stream.set_nodelay(true);
     stream.set_read_timeout(Some(Duration::from_secs(120)))?;
+    let writer = stream.try_clone()?;
+    session(stream, writer, world)
+}
+
+/// One player, from the first line to the last one. The lines can come from TCP or from memory.
+fn session(reader: impl Read, mut writer: impl Write + Send + 'static, world: Arc<World>) -> std::io::Result<()> {
     let session_id = world.next_session.fetch_add(1, Ordering::Relaxed);
-    let mut writer = stream.try_clone()?;
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(reader);
     let (push_tx, push_rx) = mpsc::channel::<String>();
     world.push_txs.lock().expect("push_txs").insert(session_id, push_tx.clone());
     let writer_handle = thread::spawn(move || {

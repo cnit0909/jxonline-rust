@@ -22,13 +22,13 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
         table.push_str(&format!("{id}\t20\n"));
     }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
-    let mut world = world_with_role_from_root("vuwa", DataRoot::open(&path).unwrap());
-    world.admin_card_accounts.insert("vuwa".into());
+    let world = world_with_role_from_root("vuwa", DataRoot::open(&path).unwrap());
+    crate::module::admin_card::set_admins(&world.modules, &["vuwa"]);
     let card_uid = {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("vuwa").unwrap().role.as_mut().unwrap();
-        assert!(crate::admin_card::issue(role, &world, "vuwa"));
-        role.stats.bag.iter().find(|item| crate::admin_card::is_card(item)).unwrap().uid
+        assert!(crate::module::admin_card::issue(role, &world, "vuwa"));
+        role.stats.bag.iter().find(|item| crate::module::admin_card::is_card(item)).unwrap().uid
     };
     let set_faction = |faction: &str| {
         let mut accounts = world.accounts.lock().unwrap();

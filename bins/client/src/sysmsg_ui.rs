@@ -614,7 +614,7 @@ pub fn update_sysmsg_ui(
     mut pointer: ResMut<UiPointerState>,
     mut state: ResMut<SysMsgState>,
     mut ui_state: ResMut<InGameUiState>,
-    mut quests: ResMut<QuestJournalState>,
+    mut quests: Option<ResMut<QuestJournalState>>,
     icon_q: Query<(&ComputedNode, &UiGlobalTransform), With<SysMsgIconBtn>>,
     btn_q: Query<(&SysMsgConfirmBtn, &ComputedNode, &UiGlobalTransform)>,
 ) {
@@ -688,7 +688,9 @@ pub fn update_sysmsg_ui(
                         ui_state.skills_open = true;
                     }
                     SysMsgAction::OpenQuest => {
-                        quests.open = true;
+                        if let Some(quests) = &mut quests {
+                            quests.open = true;
+                        }
                     }
                     SysMsgAction::InfoOnly
                     | SysMsgAction::TeamInvite { .. }

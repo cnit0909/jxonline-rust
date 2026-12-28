@@ -644,6 +644,19 @@ pub fn submit(f: &mut Form, net: &Net) {
     let _ = net.tx.send(format!("login {} {}", f.account, f.password));
 }
 
+/// In a game for one player, the choice of a character takes the place of the screens before it.
+pub fn open_local_game(mut f: ResMut<Form>, net: Res<Net>) {
+    let before = matches!(f.phase, LoginPhase::Start | LoginPhase::SelServer | LoginPhase::Login);
+    if !before || f.notice.is_some() {
+        return;
+    }
+    f.phase = LoginPhase::Login;
+    f.incoming_roles.clear();
+    f.notice = Some(Notice::busy("Đang mở trò chơi..."));
+    // The gateway of this game opens the only account, without a password.
+    let _ = net.tx.send("login".into());
+}
+
 #[derive(SystemParam)]
 pub struct Ctx<'w> {
     f: ResMut<'w, Form>,
@@ -699,6 +712,9 @@ impl Ctx<'_> {
                     let text = format!("Xóa nhân vật {}? Không thể khôi phục!", r.name);
                     self.f.notice = Some(Notice { text, kind: NoticeKind::ConfirmDelete });
                 }
+            }
+            Btn::RoleCancel if self.f.local => {
+                self.exit.write(AppExit::Success);
             }
             Btn::RoleCancel => self.log_out(),
         }

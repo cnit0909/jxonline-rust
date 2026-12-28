@@ -1,7 +1,7 @@
 //! Quests of the simbots (#664 to #668). The bots play in real maps with the original scripts.
 
 use super::*;
-use crate::simbot::quest::{ASK, DO, OFFLINE};
+use crate::module::simbot::quest::{ASK, DO, OFFLINE};
 use jx_simbot::DaTauConfig;
 
 const DA_TAU: &str = "da_tau";
@@ -37,7 +37,7 @@ fn quest_world_at(tag: &str, count: usize, maps: &[i32], level: u16) -> (World, 
 fn quest_world_on(tag: &str, count: usize, maps: &[i32], level: u16, band: (u16, u16, i32, i32, i32)) -> (World, PathBuf) {
     let (world, dir) = training_world(tag, count, &[band], maps);
     {
-        let mut guard = world.simbot.lock().unwrap();
+        let mut guard = crate::module::simbot::lock_host(&world);
         let host = guard.as_mut().unwrap();
         host.config.quests.enabled = true;
         host.config.quests.da_tau.min_level = level;
@@ -50,7 +50,7 @@ fn quest_world_on(tag: &str, count: usize, maps: &[i32], level: u16, band: (u16,
 }
 
 fn host<T>(world: &World, f: impl FnOnce(&mut SimbotHost) -> T) -> T {
-    f(world.simbot.lock().unwrap().as_mut().unwrap())
+    f(crate::module::simbot::lock_host(&world).as_mut().unwrap())
 }
 
 fn bot<T>(world: &World, f: impl FnOnce(&mut BotProfile) -> T) -> T {

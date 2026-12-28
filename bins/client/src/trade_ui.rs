@@ -18,10 +18,79 @@ use crate::inv_ui::{
 };
 use crate::item_face::{item_back, item_glow, ItemFace};
 use crate::item_hover::DropPreview;
+use crate::module::{add_lines, ClientSet, EnterGame, ModuleLines, ServerLine};
 use crate::p0_ui::{P0State, SplitPrompt};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::window_drag::{MovableWindow, MovedWindows};
 use crate::{Form, Net};
+
+pub const ID: &str = "trade";
+
+const LINES: [&str; 9] = [
+    "trade_request",
+    "trade_open",
+    "trade_item",
+    "trade_item_remove",
+    "trade_cash",
+    "trade_locked",
+    "trade_confirmed",
+    "trade_result",
+    "trade_closed",
+];
+
+/// The state is a part of [`P0State`], because the bag and the check of the keyboard read it.
+/// That resource starts anew when the player leaves the game.
+pub fn plugin(app: &mut App) {
+    add_lines(app, ID, &LINES);
+    app.add_systems(ServerLine, read_line.after(crate::network)).add_systems(EnterGame, spawn).add_systems(
+        Update,
+        (
+            // The order of the windows that take the mouse: chest, enchasing, trade, shop.
+            update_trade
+                .in_set(ClientSet::Input)
+                .after(crate::store_box_ui::update_store_box)
+                .after(crate::enchase_ui::update_enchase)
+                .before(crate::ktc_ui::update_ktc),
+            sync_trade
+                .in_set(ClientSet::Draw)
+                .after(crate::store_box_ui::sync_store_box)
+                .after(crate::enchase_ui::sync_enchase)
+                .before(crate::ktc_ui::sync_ktc),
+        ),
+    );
+}
+
+fn read_line(
+    lines: Res<ModuleLines>,
+    time: Res<Time>,
+    audio: Res<Audio>,
+    mut p0: ResMut<P0State>,
+    mut chat: ResMut<crate::chat_ui::ChatState>,
+    mut team: ResMut<crate::team_ui::TeamState>,
+    mut sysmsg: ResMut<crate::sysmsg_ui::SysMsgState>,
+) {
+    let Some(line) = lines.of(ID) else { return };
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    match parts[..] {
+        ["trade_request", _, from, ..] => {
+            if sysmsg.push_trade_invite(from.replace('_', " "), time.elapsed_secs_f64()) {
+                audio.play_ui(UiSound::PopupOutgameWnd);
+            }
+        }
+        ["trade_open" | "trade_closed", ..] => {
+            team.trade_invite = None;
+            sysmsg.clear_trade_invites();
+        }
+        _ => {}
+    }
+    if let Some(text) = p0.trade.handle_line(&parts) {
+        chat.push_sys(text);
+    }
+}
+
+fn spawn(mut commands: Commands, files: Res<Files>, mut images: ResMut<Assets<Image>>) {
+    spawn_trade_ui(&mut commands, &files, &mut images);
+}
 
 type Rect4 = (f32, f32, f32, f32);
 type Rgb = (u8, u8, u8);
@@ -381,7 +450,7 @@ fn clear_info_bar(image: &mut Image) {
     }
 }
 
-pub fn spawn_trade_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
+fn spawn_trade_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
     let art = crate::ui::load_spr_frame(files, images, MAIN_IMG, 0);
     if let Some(mut image) = art.as_ref().and_then(|h| images.get_mut(h)) {
         clear_info_bar(&mut image);

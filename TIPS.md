@@ -42,7 +42,7 @@ Tài liệu này tổng hợp các quy trình đã kiểm chứng thực tế đ
      map	id:<map_id>	<Tên tiếng Việt>
      map	<Tên chữ Hán>	<Tên tiếng Việt>
      ```
-   - (Tùy chọn) Cập nhật tên map trong `bins/gameserver/src/quest_guide.rs` nếu có nhiệm vụ dẫn đường tới map này.
+   - (Tùy chọn) Cập nhật tên map trong `packs/jx/server/settings/map_names.txt` nếu map cần tên tiếng Việt riêng.
 
 5. **Kiểm tra & xác nhận**
    - Chạy `cargo check -p gameserver -p client` và `cargo test -p client minimap`.

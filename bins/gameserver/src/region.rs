@@ -38,7 +38,7 @@ pub struct MapObjSpawn {
     pub script: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct LoadedMap {
     pub id: i32,
     pub folder: String,
@@ -361,6 +361,25 @@ fn text_field(bytes: &[u8]) -> String {
         .trim_matches(char::from(0))
         .trim()
         .to_string()
+}
+
+/// The map that a trap script sends the player to.
+pub(crate) fn parse_newworld_target(txt: &str) -> Option<i32> {
+    for line in txt.lines() {
+        let code = line.split("--").next().unwrap_or("");
+        if let Some(idx) = code.find("NewWorld") {
+            let rest = &code[idx + "NewWorld".len()..];
+            if let Some(open) = rest.find('(') {
+                let inner = &rest[open + 1..];
+                if let Some(comma) = inner.find(',') {
+                    if let Ok(wid) = inner[..comma].trim().parse::<i32>() {
+                        return Some(wid);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn load_all(root: &DataRoot, slots: &[WorldSlot]) -> Vec<LoadedMap> {
