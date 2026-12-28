@@ -6,9 +6,36 @@
 use std::collections::HashSet;
 
 use crate::item::ItemInstance;
-use crate::listen::World;
+use crate::listen::{save_account_snapshot, World};
 use crate::lua_vm::{self, EnchaseEnv, EnchaseType, ScriptPlayerView, MAX_EXTRA, RESULT_UNKNOWN};
+use crate::module::{Call, ServerModule};
 use crate::player::CharacterStats;
+
+/// Enchasing: ore and holes in purple equipment.
+pub(crate) struct EnchaseModule;
+
+impl ServerModule for EnchaseModule {
+    fn id(&self) -> &'static str {
+        "enchase"
+    }
+
+    fn commands(&self) -> &'static [&'static str] {
+        &["enchase", "enchase_preview", "itemdesc"]
+    }
+
+    fn command(&self, world: &World, call: &Call) -> String {
+        let args = call.args.iter().copied();
+        match call.name {
+            "enchase" => {
+                let reply = request(world, call.account, args);
+                save_account_snapshot(world, call.account);
+                reply
+            }
+            "enchase_preview" => preview(world, call.account, args),
+            _ => describe(world, call.account, call.args.first().copied()),
+        }
+    }
+}
 
 /// Action, main items in the order of the window, extra items.
 type Request = (EnchaseType, Vec<u32>, Vec<u32>);
@@ -33,7 +60,7 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a str>) -> Result<Request, String>
 
 /// `enchase <type> <uid,uid,...> [<extra uid,...>]`: places in the order of the window.
 /// Answers `enchase_result <type> <code> <uid of the new item or 0>`.
-pub(crate) fn request<'a>(world: &World, account: &str, args: impl Iterator<Item = &'a str>) -> String {
+fn request<'a>(world: &World, account: &str, args: impl Iterator<Item = &'a str>) -> String {
     match parse(args) {
         Ok((kind, main, extra)) => run(world, account, kind, &main, &extra, None),
         Err(e) => e,
@@ -42,7 +69,7 @@ pub(crate) fn request<'a>(world: &World, account: &str, args: impl Iterator<Item
 
 /// `enchase_preview` with the same arguments: the chances as `msg` lines. Nothing changes.
 /// Materials that do not fit give the same `enchase_result` code as the action.
-pub(crate) fn preview<'a>(world: &World, account: &str, args: impl Iterator<Item = &'a str>) -> String {
+fn preview<'a>(world: &World, account: &str, args: impl Iterator<Item = &'a str>) -> String {
     let (kind, main, extra) = match parse(args) {
         Ok(r) => r,
         Err(e) => return e,
@@ -77,7 +104,7 @@ fn run(
     extra: &[u32],
     roll: Option<f64>,
 ) -> String {
-    if crate::trade::is_trading(world, account) {
+    if world.modules.is_busy(account) {
         return "msg Không thể khảm nạm khi đang giao dịch!\nfail trading\n".into();
     }
     let mut view = match player_view(world, account) {
@@ -109,7 +136,7 @@ fn run(
         };
         // Another request may have used the items or the money while the script ran.
         // Lock order: accounts -> trades.
-        if role.stats.is_dead() || crate::trade::is_trading(world, account) {
+        if role.stats.is_dead() || world.modules.is_busy(account) {
             return "fail enchase_busy\n".into();
         }
         let changed = !outcome.removed.is_empty() || outcome.result.is_some() || outcome.paid != 0;
@@ -161,7 +188,7 @@ fn settle(
 }
 
 /// `itemdesc <uid>`: the text that the item's own script gives (`GetDesc`), for the tooltip.
-pub(crate) fn describe(world: &World, account: &str, uid: Option<&str>) -> String {
+fn describe(world: &World, account: &str, uid: Option<&str>) -> String {
     let Some(uid) = uid.and_then(|v| v.parse::<u32>().ok()) else {
         return "fail itemdesc <uid>\n".into();
     };

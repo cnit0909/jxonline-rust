@@ -10,7 +10,7 @@ use jx_data::DataRoot;
 
 use crate::lua_vm::{run_script, ScriptPlayerView};
 use crate::player::{CharacterStats, PlayerTables};
-use crate::quest_guide::parse_newworld_target;
+use crate::region::parse_newworld_target;
 use crate::region::load_map;
 use crate::world::{load_worlds, WorldState};
 

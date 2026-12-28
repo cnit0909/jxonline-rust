@@ -36,7 +36,7 @@ pub fn evaluate_and_record_trade(
     let has_grudge = profile.has_active_grudge(player_name, now_unix);
     let blocked = bot_offered_items
         .iter()
-        .any(|it| crate::simbot::bot_card::is_bot_bound_data(it) || filter.is_item_blocked(it));
+        .any(|it| crate::module::simbot::bot_card::is_bot_bound_data(it) || filter.is_item_blocked(it));
     let decision = policy.evaluate_trade(
         agreed_price,
         offered_cash,

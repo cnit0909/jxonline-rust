@@ -1,10 +1,13 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 
 use crate::item::{ItemInstance, ITEM_GENRE_EQUIP, ITEM_GENRE_MAGIC};
-use crate::listen::{ActiveDialog, Role, World};
+use crate::listen::{broadcast_global_news, save_account_snapshot, ActiveDialog, Role, World};
+use crate::module::{Call, Choice, ModuleDialog, Modules, ServerModule};
 use jx_role::faction_id_from_str;
 
+const ID: &str = "admin-card";
 const DETAIL: u16 = 1;
 const PARTICULAR: u16 = u16::MAX;
 const PAGE_SIZE: usize = 4;
@@ -95,6 +98,106 @@ const REPUTE_GAINS: [i32; 5] = [1, 10, 50, 100, 500];
 const SILVER_PER_VAN: i64 = 10_000;
 /// Most silver the card lets a character carry (200 000 vạn).
 const MAX_CARRIED_SILVER: i64 = 2_000_000_000;
+
+/// The card that gives an administrator items, levels and skills.
+pub(crate) struct AdminCardModule {
+    accounts: Mutex<HashSet<String>>,
+}
+
+impl Default for AdminCardModule {
+    fn default() -> Self {
+        Self { accounts: Mutex::new(configured_accounts()) }
+    }
+}
+
+impl ServerModule for AdminCardModule {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    fn commands(&self) -> &'static [&'static str] {
+        &["dlg_number"]
+    }
+
+    /// `dlg_number <n>`: the number that the card asked for.
+    fn command(&self, world: &World, call: &Call) -> String {
+        let number = call.args.first().and_then(|v| v.parse::<i32>().ok());
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let Some(record) = accounts.get_mut(call.account) else {
+            return "fail enter first\n".to_string();
+        };
+        let active = record.active_session == Some(call.session);
+        let Some(role) = record.role.as_mut() else {
+            return "fail enter first\n".to_string();
+        };
+        let asked = matches!(&role.dialog, Some(ActiveDialog::Module(dialog)) if dialog.data.is::<NumberPrompt>());
+        if !active || !asked {
+            return "fail dlg_number\n".to_string();
+        }
+        let Some(ActiveDialog::Module(dialog)) = role.dialog.take() else {
+            return "fail dlg_number\n".to_string();
+        };
+        let Ok(prompt) = dialog.data.downcast::<NumberPrompt>() else {
+            return "fail dlg_number\n".to_string();
+        };
+        let (reply, changed) = answer_number(role, world, call.account, *prompt, number);
+        drop(accounts);
+        if changed {
+            save_account_snapshot(world, call.account);
+        }
+        reply
+    }
+
+    fn on_enter(&self, world: &World, role: &mut Role, account: &str) -> bool {
+        if matches!(&role.dialog, Some(ActiveDialog::Module(dialog)) if dialog.module == ID) {
+            role.dialog = None;
+        }
+        issue(role, world, account)
+    }
+
+    fn use_item(&self, world: &World, role: &mut Role, account: &str, item: &ItemInstance, active: bool) -> Option<String> {
+        if !is_card(item) {
+            return None;
+        }
+        Some(if active { open(role, world, account, item.uid) } else { "fail admin_card_denied\n".into() })
+    }
+
+    fn choose(&self, world: &World, choice: Choice) -> String {
+        let Ok(dialog) = choice.data.downcast::<Dialog>() else {
+            return "dlg_close\nok choose\n".to_string();
+        };
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let Some(role) = accounts.get_mut(choice.account).and_then(|a| a.role.as_mut()) else {
+            return "fail enter first\n".to_string();
+        };
+        if !choice.active {
+            role.dialog = Some(ActiveDialog::Module(ModuleDialog { module: ID, data: dialog }));
+            return "dlg_close\nfail admin_card_denied\n".into();
+        }
+        let (reply, changed, global_news) = choose(role, world, choice.account, *dialog, choice.index);
+        drop(accounts);
+        if let Some(news) = global_news {
+            broadcast_global_news(world, &news);
+        }
+        if changed {
+            save_account_snapshot(world, choice.account);
+        }
+        reply
+    }
+}
+
+/// True for an account that gets the card.
+pub(crate) fn is_admin(modules: &Modules, account: &str) -> bool {
+    modules
+        .get::<AdminCardModule>()
+        .is_some_and(|module| module.accounts.lock().expect("admins").contains(account))
+}
+
+#[cfg(test)]
+pub(crate) fn set_admins(modules: &Modules, accounts: &[&str]) {
+    *modules.get::<AdminCardModule>().unwrap().accounts.lock().unwrap() =
+        accounts.iter().map(|name| name.to_string()).collect();
+}
 
 pub(crate) struct Dialog {
     pub card_uid: u32,
@@ -225,7 +328,7 @@ enum Action {
     Repute(i32),
 }
 
-pub(crate) fn configured_accounts() -> HashSet<String> {
+fn configured_accounts() -> HashSet<String> {
     std::env::var("JX_ADMIN_CARD_ACCOUNTS")
         .unwrap_or_default()
         .split(',')
@@ -239,7 +342,7 @@ pub(crate) fn is_card(item: &ItemInstance) -> bool {
 }
 
 pub(crate) fn issue(role: &mut Role, world: &World, account: &str) -> bool {
-    if !world.admin_card_accounts.contains(account)
+    if !is_admin(&world.modules, account)
         || role
             .stats
             .bag
@@ -310,12 +413,16 @@ pub(crate) fn issue(role: &mut Role, world: &World, account: &str) -> bool {
     }
 }
 
+fn window<D: Send + 'static>(data: D) -> ActiveDialog {
+    ActiveDialog::Module(ModuleDialog { module: ID, data: Box::new(data) })
+}
+
 fn next_uid(world: &World) -> u32 {
     world.next_uid.fetch_add(1, Ordering::Relaxed)
 }
 
 fn can_use(role: &Role, world: &World, account: &str, uid: u32) -> bool {
-    world.admin_card_accounts.contains(account)
+    is_admin(&world.modules, account)
         && !role.stats.is_dead()
         && role
             .stats
@@ -324,7 +431,7 @@ fn can_use(role: &Role, world: &World, account: &str, uid: u32) -> bool {
             .any(|item| item.uid == uid && is_card(item))
 }
 
-pub(crate) fn open(role: &mut Role, world: &World, account: &str, uid: u32) -> String {
+fn open(role: &mut Role, world: &World, account: &str, uid: u32) -> String {
     if !can_use(role, world, account, uid) {
         return "fail admin_card_denied\n".into();
     }
@@ -602,14 +709,14 @@ fn render(role: &mut Role, world: &World, uid: u32, page: Page) -> String {
         out.push_str(&format!("dlg_opt {idx} {label}\n"));
     }
     out.push_str("dlg_end\n");
-    role.dialog = Some(ActiveDialog::AdminCard(Dialog {
+    role.dialog = Some(window(Dialog {
         card_uid: uid,
         options,
     }));
     out
 }
 
-pub(crate) fn choose(
+fn choose(
     role: &mut Role,
     world: &World,
     account: &str,
@@ -672,7 +779,7 @@ pub(crate) fn choose(
         }
         Action::Give(points, n) => give(role, world, points, n),
         Action::Ask(points) => {
-            role.dialog = Some(ActiveDialog::AdminCardNumber(NumberPrompt { card_uid: uid, points }));
+            role.dialog = Some(window(NumberPrompt { card_uid: uid, points }));
             let (max, name) = (points.max(), points.name());
             (format!("dlg_close\nmsg Nhập số {name} muốn nhận (1 - {max}).\nnum_input {max}\n"), false)
         }
@@ -684,7 +791,7 @@ pub(crate) fn choose(
 
 /// The typed number for `prompt`. The caller has taken the prompt, so an answer sent twice
 /// gives nothing.
-pub(crate) fn answer_number(
+fn answer_number(
     role: &mut Role,
     world: &World,
     account: &str,

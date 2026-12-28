@@ -2,12 +2,16 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::OnceLock;
 
 use jx_data::DataRoot;
 
 use crate::combat::NpcInstance;
+use crate::listen::{Role, World};
+use crate::map_names::MapNames;
+use crate::module::{Call, ServerModule, WorldData};
 use crate::player::CharacterStats;
-use crate::region::LoadedMap;
+use crate::region::{parse_newworld_target, LoadedMap};
 
 #[derive(Clone, Debug)]
 struct NpcLoc {
@@ -45,6 +49,40 @@ fn quest_protocol_entry(q: &QuestEntry, normalized_names: &[(i32, String)]) -> S
     )
 }
 
+/// The quest window of the player.
+#[derive(Default)]
+pub(crate) struct QuestGuideModule {
+    index: OnceLock<QuestGuideIndex>,
+}
+
+impl ServerModule for QuestGuideModule {
+    fn id(&self) -> &'static str {
+        "quest-guide"
+    }
+
+    fn commands(&self) -> &'static [&'static str] {
+        &["quests"]
+    }
+
+    fn command(&self, world: &World, call: &Call) -> String {
+        let accounts = world.accounts.lock().expect("accounts");
+        let Some(role) = accounts.get(call.account).and_then(|a| a.role.as_ref()) else {
+            return "fail enter first\n".to_string();
+        };
+        format!("{}ok quests\n", self.status_lines(role))
+    }
+
+    fn load(&self, data: &WorldData) {
+        self.index.get_or_init(|| {
+            QuestGuideIndex::build(data.root, data.maps, data.npcs, data.trap_scripts, data.map_names.clone())
+        });
+    }
+
+    fn status_lines(&self, role: &Role) -> String {
+        self.index.get().map_or_else(String::new, |index| index.protocol_lines(role.world, &role.stats))
+    }
+}
+
 pub struct QuestGuideIndex {
     /// Lowercase normalized script path -> first matching dialog NPC location
     by_script: HashMap<String, NpcLoc>,
@@ -58,8 +96,7 @@ pub struct QuestGuideIndex {
     door_edges: HashMap<(i32, i32), (i32, i32)>,
     /// `dst_world` -> deterministic list of `(src_world, door_x, door_y, src_is_outdoor, walkable_count)`
     incoming_doors: HashMap<i32, Vec<(i32, i32, i32, bool, usize)>>,
-    /// `world_id` -> display name
-    world_names: HashMap<i32, String>,
+    map_names: MapNames,
     /// Pre-normalized `(world_id, name)` pairs for fast waypoint extraction in `protocol_lines`.
     normalized_world_names: Vec<(i32, String)>,
 }
@@ -98,138 +135,6 @@ fn active_notes<'a>(entries: &[QuestEntry], notes: &'a [String]) -> Vec<&'a str>
 
 fn norm_script(s: &str) -> String {
     s.trim().replace('/', "\\").to_ascii_lowercase()
-}
-
-pub(crate) fn parse_newworld_target(txt: &str) -> Option<i32> {
-    for line in txt.lines() {
-        let code = line.split("--").next().unwrap_or("");
-        if let Some(idx) = code.find("NewWorld") {
-            let rest = &code[idx + "NewWorld".len()..];
-            if let Some(open) = rest.find('(') {
-                let inner = &rest[open + 1..];
-                if let Some(comma) = inner.find(',') {
-                    if let Ok(wid) = inner[..comma].trim().parse::<i32>() {
-                        return Some(wid);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn load_maplist_names(root: &DataRoot) -> HashMap<i32, String> {
-    let mut out = HashMap::new();
-    let Ok(txt) = root.read_text(r"\settings\MapList.ini") else {
-        return out;
-    };
-    for raw in txt.lines() {
-        let line = raw.trim();
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let k = k.trim();
-        let Some(id_str) = k.strip_suffix("_name") else {
-            continue;
-        };
-        let Ok(wid) = id_str.parse::<i32>() else {
-            continue;
-        };
-        let name = v.trim();
-        if !name.is_empty() {
-            out.insert(wid, name.to_string());
-        }
-    }
-    out
-}
-
-fn curated_vietnamese_world_name(world_id: i32) -> Option<&'static str> {
-    Some(match world_id {
-        20 => "Giang Tân Thôn",
-        53 => "Ba Lăng Huyện",
-        99 => "Vĩnh Lạc Trấn",
-        100 => "Chu Tiên Trấn",
-        101 => "Đạo Hương Thôn",
-        174 => "Long Tuyền Thôn",
-        179 => "La Tiêu Sơn",
-        193 => "Vũ Di Sơn",
-        195 => "Nhạn Đãng Sơn",
-        21 => "Thanh Thành Sơn",
-        242..=248 => "Tẩy Tủy Đảo",
-        13 => "Nga Mi Sơn",
-        14 => "Mãnh Hổ Động Huyệt",
-        15 => "Giảng Kinh Đường",
-        16 => "Tiền Điện (Nga Mi)",
-        17 => "Chính Điện (Nga Mi)",
-        18 => "Tả Thiên Điện (Nga Mi)",
-        25 => "Đường Môn",
-        29 => "Ám Khí Phòng",
-        30 => "Hỏa Khí Phòng",
-        31 => "Võ Công Phòng",
-        32 => "Y Dược Phòng",
-        33 => "Hội Khách Đại Sảnh",
-        34 => "Nghị Sự Đại Sảnh",
-        35 => "Chính Phòng (Đường Môn)",
-        36 => "Tế Tổ Sảnh",
-        45 => "Thiên Nhẫn Giáo (Ngoài)",
-        46 => "Thiên Nhẫn Giáo (Tầng 1)",
-        47 => "Thiên Nhẫn Giáo (Tầng 2 Trái)",
-        48 => "Thiên Nhẫn Giáo (Tầng 2 Phải)",
-        49 => "Thiên Nhẫn Giáo (Tầng 3)",
-        50 => "Thất Sát Động Mê Cung",
-        51 => "Thiên Nhẫn Thánh Động 1",
-        52 => "Thiên Nhẫn Thánh Động 2",
-        59 => "Thiên Vương Đảo",
-        60 => "Tiền Điện (Thiên Vương)",
-        61 => "Thiên Vương Đại Điện",
-        62 => "Tẩm Cung (Thiên Vương)",
-        81 => "Võ Đang Sơn",
-        84 => "Tử Tiêu Đại Điện",
-        85 => "Thập Phương Điện",
-        86 => "Phụ Mẫu Điện",
-        87 => "Long Hổ Điện",
-        103 => "Thiếu Lâm Tự",
-        104 => "Tàng Kinh Các",
-        105 => "Đạt Ma Đường",
-        106 => "Đại Hùng Bảo Điện",
-        109 => "Phương Trượng Thiền Thất",
-        110 => "La Hán Đường",
-        111 => "Mộc Nhân Hạng",
-        112 => "Thiên Phật Điện",
-        114 => "La Hán Trận",
-        115 => "Cái Bang",
-        131 => "Côn Lôn Sơn",
-        137 => "Thiên Vi Điện",
-        138 => "Chính Điện (Côn Lôn)",
-        139 => "Tử Vi Điện",
-        154 => "Thúy Yên Môn",
-        155 => "Bách Hoa Sảnh",
-        156 => "Đệ Tử Phòng 1 (Thúy Yên)",
-        157 => "Đệ Tử Phòng 2 (Thúy Yên)",
-        183 => "Ngũ Độc Giáo",
-        184 => "Xích Yết Trại (Ngũ Độc)",
-        185 => "Kim Xà Trại (Ngũ Độc)",
-        186 => "Mặc Thù Trại (Ngũ Độc)",
-        187 => "Thanh Ngô Trại (Ngũ Độc)",
-        188 => "Ngân Thiềm Trại (Ngũ Độc)",
-        189 => "Tổng Trại (Ngũ Độc)",
-        190 => "Nhập Môn Mê Cung (Ngũ Độc)",
-        _ => return None,
-    })
-}
-
-fn vietnamese_world_name(world_id: i32, folder: &str, maplist_names: &HashMap<i32, String>) -> String {
-    if let Some(name) = curated_vietnamese_world_name(world_id) {
-        return name.to_string();
-    }
-    if let Some(name) = maplist_names.get(&world_id) {
-        return name.clone();
-    }
-    folder
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or(folder)
-        .to_string()
 }
 
 struct SectQuestTier {
@@ -480,12 +385,10 @@ impl QuestGuideIndex {
         maps: &[LoadedMap],
         npcs: &[NpcInstance],
         trap_scripts: &HashMap<u32, String>,
+        map_names: MapNames,
     ) -> Self {
-        let maplist_names = load_maplist_names(root);
-        let mut world_names = maplist_names.clone();
         let mut indoor_worlds = HashSet::new();
         for m in maps {
-            world_names.insert(m.id, vietnamese_world_name(m.id, &m.folder, &maplist_names));
             if m.indoor {
                 indoor_worlds.insert(m.id);
             }
@@ -564,8 +467,7 @@ impl QuestGuideIndex {
             });
         }
 
-        let raw_names: Vec<_> = world_names.iter().map(|(&id, name)| (id, name.clone())).collect();
-        let normalized_world_names = jx_data::quest_coord::normalize_map_names(&raw_names);
+        let normalized_world_names = jx_data::quest_coord::normalize_map_names(&map_names.pairs());
         Self {
             by_script,
             all_by_script,
@@ -573,16 +475,13 @@ impl QuestGuideIndex {
             indoor_worlds,
             door_edges,
             incoming_doors,
-            world_names,
+            map_names,
             normalized_world_names,
         }
     }
 
-    pub(crate) fn world_label(&self, wid: i32) -> String {
-        self.world_names
-            .get(&wid)
-            .cloned()
-            .unwrap_or_else(|| format!("Bản đồ {wid}"))
+    fn world_label(&self, wid: i32) -> String {
+        self.map_names.label(wid)
     }
 
     fn find_village_npc(&self, cur_world: i32, keywords: &[&str]) -> Option<&NpcLoc> {
@@ -2194,7 +2093,7 @@ mod tests {
             let id = jx_pak::file_name_to_id(&jx_data::encode_gbk(&vpath));
             trap_scripts.entry(id).or_insert(vpath);
         }
-        let idx = QuestGuideIndex::build(&root, &maps, &npcs, &trap_scripts);
+        let idx = QuestGuideIndex::build(&root, &maps, &npcs, &trap_scripts, MapNames::of_jx(&root, &maps));
         Some((root, tables, idx))
     }
 
@@ -2596,7 +2495,7 @@ mod tests {
                 }
             }
         }
-        let idx = QuestGuideIndex::build(&root, &maps, &[], &HashMap::new());
+        let idx = QuestGuideIndex::build(&root, &maps, &[], &HashMap::new(), MapNames::of_jx(&root, &maps));
         let mut stats = CharacterStats::new_wood(&tables);
         stats.level = 10;
         stats.faction = "wudu".into();
@@ -2645,7 +2544,7 @@ mod tests {
             .collect();
         crate::map_spawns::PlacedNpcs::of_jx().place(&mut maps);
         let npcs = build_npcs(&root, &maps, &NpcTemplateTable::default());
-        let idx = QuestGuideIndex::build(&root, &maps, &npcs, &HashMap::new());
+        let idx = QuestGuideIndex::build(&root, &maps, &npcs, &HashMap::new(), MapNames::of_jx(&root, &maps));
 
         for (faction, expected_npc, expected_coords, expected_wlm, expected_smith) in [
             ("shaolin", "Ngạo Vân Tông", "(198, 206)", "Võ Lâm Minh Truyền Nhân", "(202, 199)"),
@@ -2733,7 +2632,7 @@ mod tests {
             .collect();
         crate::map_spawns::PlacedNpcs::of_jx().place(&mut maps);
         let npcs = build_npcs(&root, &maps, &NpcTemplateTable::default());
-        let idx = QuestGuideIndex::build(&root, &maps, &npcs, &HashMap::new());
+        let idx = QuestGuideIndex::build(&root, &maps, &npcs, &HashMap::new(), MapNames::of_jx(&root, &maps));
 
         let mut stats = CharacterStats::new_wood(&tables);
         stats.faction = "wudu".into();
@@ -2809,25 +2708,6 @@ mod tests {
         let entries430 = idx.build_entries(53, &stats);
         assert!(entries430.iter().all(|e| !e.title.starts_with("Hoàng Kim Tà phái")));
         assert!(entries430.iter().any(|e| e.title.contains("Thưởng Hoàng Kim")));
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn quest_guide_uses_vietnamese_city_names_from_maplist() {
-        let root = DataRoot::open("../../data/server").unwrap();
-        let names = load_maplist_names(&root);
-        for (wid, expected) in [
-            (1, "Phượng Tường"),
-            (11, "Thành Đô"),
-            (37, "Biện Kinh"),
-            (78, "Tương Dương"),
-            (80, "Dương Châu"),
-            (162, "Đại Lý"),
-            (176, "Lâm An"),
-        ] {
-            assert_eq!(names.get(&wid).map(|s| s.as_str()), Some(expected), "world {wid}");
-        }
-        assert_eq!(vietnamese_world_name(37, r"中原北区\汴京\汴京", &names), "Biện Kinh");
     }
 
     /// `None` on a machine without the scripts of the Đại Lý maps, which are not in git.

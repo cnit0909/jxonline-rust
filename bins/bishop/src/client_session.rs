@@ -1,6 +1,6 @@
 //! Line-oriented TCP protocol handler for Client -> Bishop login & character selection.
 
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{IpAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,6 +66,16 @@ fn handle_command(line: &str, account: &mut Option<String>, state: &BishopState,
             }
             out.push_str(&format!("ok servers {}\n", list.len()));
             out
+        }
+        "login" if state.only_account.is_some() => {
+            let acct = state.only_account.clone().unwrap_or_default();
+            match state.goddess.get_role_list(&acct) {
+                Ok(roles) => {
+                    *account = Some(acct);
+                    format_roles_block(&roles, &format!("ok login existing {}\n", roles.len()))
+                }
+                Err(err) => map_goddess_error(err),
+            }
         }
         "login" => {
             let (Some(raw_acct), Some(password)) = (parts.next(), parts.next()) else {
@@ -212,8 +222,13 @@ pub fn serve_client(stream: TcpStream, state: Arc<BishopState>, peer: IpAddr) ->
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    let mut writer = stream.try_clone()?;
-    let mut reader = BufReader::new(stream);
+    let writer = stream.try_clone()?;
+    session(stream, writer, &state, peer)
+}
+
+/// One player at the gateway, from the first line to the last one.
+pub fn session(reader: impl Read, mut writer: impl Write, state: &BishopState, peer: IpAddr) -> std::io::Result<()> {
+    let mut reader = BufReader::new(reader);
     let mut account: Option<String> = None;
 
     loop {
@@ -224,7 +239,7 @@ pub fn serve_client(stream: TcpStream, state: Arc<BishopState>, peer: IpAddr) ->
         if trimmed.is_empty() {
             continue;
         }
-        let reply = handle_command(trimmed, &mut account, &state, peer);
+        let reply = handle_command(trimmed, &mut account, state, peer);
         writer.write_all(reply.as_bytes())?;
         writer.flush()?;
         if reply == "bye\n" {

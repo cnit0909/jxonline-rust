@@ -384,6 +384,18 @@ impl RoleStore {
         }
     }
 
+    /// Makes sure that the account of a game for one player exists. It has no password, so
+    /// [`Request::AuthAccount`] always refuses it.
+    pub fn add_local_account(&mut self, account: &str) -> io::Result<()> {
+        if self.accounts.contains_key(account) {
+            return Ok(());
+        }
+        let rec = AccountRecord { account: account.to_string(), password: String::new(), roles: Vec::new() };
+        write_json_atomic(&self.account_path(account), &rec)?;
+        self.accounts.insert(account.to_string(), rec);
+        Ok(())
+    }
+
     pub fn handle(&mut self, req: Request) -> Response {
         self.prune_expired_locks();
         match req {

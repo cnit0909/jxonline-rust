@@ -1,10 +1,6 @@
 //! Standalone JX Login Gateway & GameServer Router (`bishop`).
 //! Defaults (loopback): client port `5622`, GameServer link port `5632`, Goddess `127.0.0.1:5001`.
 
-mod client_session;
-mod gs_link;
-mod state;
-
 use std::env;
 use std::io::Write;
 use std::net::TcpListener;
@@ -15,9 +11,9 @@ use std::thread;
 
 use jx_role::{GoddessClient, DEFAULT_BISHOP_CLIENT_PORT, DEFAULT_BISHOP_GS_PORT};
 
-use crate::client_session::serve_client;
-use crate::gs_link::serve_gs;
-use crate::state::BishopState;
+use bishop::client_session::serve_client;
+use bishop::gs_link::serve_gs;
+use bishop::state::BishopState;
 
 fn env_usize(name: &str, default: usize) -> usize {
     env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)

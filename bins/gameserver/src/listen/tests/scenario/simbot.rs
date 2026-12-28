@@ -1,9 +1,9 @@
 //! A simbot plays through [`BotClient`]; a real character plays through a session (#657).
 
 use super::*;
-use crate::simbot::client::{BotClient, ChooseError, DialogState, TalkStep};
-use crate::simbot::travel::{Travel, TravelStep};
-use crate::simbot::walk::{WalkStep, Walker};
+use crate::module::simbot::client::{BotClient, ChooseError, DialogState, TalkStep};
+use crate::module::simbot::travel::{Travel, TravelStep};
+use crate::module::simbot::walk::{WalkStep, Walker};
 use std::time::{Duration, Instant};
 
 const DA_TAU: u32 = 7001;
@@ -271,12 +271,12 @@ fn hunting_bot_leaves_a_locked_monster_and_walks_round_a_wall() {
         dir.display()
     );
     std::fs::write(&cfg, json).unwrap();
-    sc.world.simbot = Mutex::new(Some(crate::simbot::SimbotHost::from_config_path(cfg)));
+    sc.world.modules.get::<crate::module::simbot::SimbotModule>().unwrap().set_host(Some(crate::module::simbot::SimbotHost::from_config_path(cfg)));
     // A player on the map makes the bot hunt with real commands.
     sc.spawn_player(PlayerCfg { x: 600, y: 200, ..PlayerCfg::new("real", "NguoiThat") });
-    crate::simbot::tick(&sc.world, 1);
+    crate::module::simbot::tick(&sc.world, 1);
     {
-        let mut host = sc.world.simbot.lock().unwrap();
+        let mut host = crate::module::simbot::lock_host(&sc.world);
         let bot = &mut host.as_mut().unwrap().snapshot.bots[0];
         (bot.world, bot.x, bot.y) = (53, 1000, 1000);
     }
@@ -291,7 +291,7 @@ fn hunting_bot_leaves_a_locked_monster_and_walks_round_a_wall() {
     for _ in 0..4000 {
         sc.tick(1);
         let now = sc.world.frames.load(Ordering::Relaxed);
-        crate::simbot::tick(&sc.world, now);
+        crate::module::simbot::tick(&sc.world, now);
         if sc.dummy_hp(behind) < 100_000 {
             break;
         }
@@ -407,15 +407,15 @@ fn bot_walks_through_an_exit_to_its_training_map() {
         to[2]
     );
     std::fs::write(&cfg, json).unwrap();
-    sc.world.simbot = Mutex::new(Some(crate::simbot::SimbotHost::from_config_path(cfg)));
-    crate::simbot::tick(&sc.world, 1);
+    sc.world.modules.get::<crate::module::simbot::SimbotModule>().unwrap().set_host(Some(crate::module::simbot::SimbotHost::from_config_path(cfg)));
+    crate::module::simbot::tick(&sc.world, 1);
     for (i, bot) in ["simbot:1", "simbot:2"].into_iter().enumerate() {
         sc.with_role_mut(bot, |r| {
             r.stats.level = 20;
             // Without the talisman the only way is the exit.
             r.stats.bag.clear();
         });
-        sc.world.simbot.lock().unwrap().as_mut().unwrap().snapshot.bots[i].level = 20;
+        crate::module::simbot::lock_host(&sc.world).as_mut().unwrap().snapshot.bots[i].level = 20;
     }
 
     let gates: Vec<(i32, i32)> = ["东", "南", "西", "北"]
@@ -430,7 +430,7 @@ fn bot_walks_through_an_exit_to_its_training_map() {
     let (mut last, mut ticks) = (place_of(&sc, "simbot:1"), 0);
     let run = sc.world.accounts.lock().unwrap()["simbot:1"].role.as_ref().unwrap().stats.run_speed;
     for now in 2..12_000 {
-        crate::simbot::tick(&sc.world, now);
+        crate::module::simbot::tick(&sc.world, now);
         let at = place_of(&sc, "simbot:1");
         if at.0 == 54 {
             break;
@@ -446,14 +446,14 @@ fn bot_walks_through_an_exit_to_its_training_map() {
     let at = place_of(&sc, "simbot:1");
     println!("map {} at {},{} after {ticks} ticks", at.0, at.1, at.2);
     assert_eq!(at.0, 54);
-    let host = sc.world.simbot.lock().unwrap();
+    let host = crate::module::simbot::lock_host(&sc.world);
     let saved = &host.as_ref().unwrap().snapshot.bots[0];
     assert_eq!((saved.world, saved.x, saved.y), at);
     drop(host);
 
     // Both bots walk on to their own place in the area.
     for now in ticks + 2..ticks + 3000 {
-        crate::simbot::tick(&sc.world, now);
+        crate::module::simbot::tick(&sc.world, now);
         std::thread::sleep(Duration::from_micros(200));
     }
     let (a, b) = (place_of(&sc, "simbot:1"), place_of(&sc, "simbot:2"));
@@ -510,7 +510,7 @@ fn bot_uses_its_talisman_like_a_player() {
         } else {
             target
         };
-        let bag = crate::simbot::bot_card::make_bot_talismans(&sc.world);
+        let bag = crate::module::simbot::bot_card::make_bot_talismans(&sc.world);
         sc.with_role_mut("simbot:77", |r| r.stats.bag = bag);
         let (result, sent) = play_trip(&sc, target);
         println!("map {}: {:?}", target.0, menu_cmds(&sent));
@@ -548,15 +548,15 @@ fn bot_saved_outside_the_map_starts_in_the_village() {
         dir.display()
     );
     std::fs::write(&cfg, json).unwrap();
-    let mut host = crate::simbot::SimbotHost::from_config_path(cfg);
+    let mut host = crate::module::simbot::SimbotHost::from_config_path(cfg);
     let (tx, ty) = sc.world.revive_positions[&(78, 29)];
     for (bot_id, x, y) in [(1, 1580, 3240), (2, tx, ty)] {
         let mut bot = jx_simbot::BotProfile::new(bot_id, format!("Bot{bot_id}"), "default".into(), "wudang".into());
         (bot.world, bot.x, bot.y) = (78, x, y);
         host.snapshot.bots.push(bot);
     }
-    sc.world.simbot = Mutex::new(Some(host));
-    crate::simbot::tick(&sc.world, 1);
+    sc.world.modules.get::<crate::module::simbot::SimbotModule>().unwrap().set_host(Some(host));
+    crate::module::simbot::tick(&sc.world, 1);
     let (map, x, y) = place_of(&sc, "simbot:1");
     assert_eq!(map, 53);
     assert!(crate::combat::scene_dist(x, y, sc.world.spawn_x, sc.world.spawn_y) < 400.0);

@@ -18,12 +18,46 @@ use crate::hud_ui::{PlayerStats, UiBlocker};
 use crate::inv_ui::{rgb, spawn_ini_text, stack_text, sync_item_icon, ClientItem, HeldItem, HeldOrigin, InvSlotRef, InventoryState};
 use crate::item_face::{item_back, item_glow, spawn_item_back, spawn_item_ring, ItemFace, GRID_INSET};
 use crate::item_hover::{CELL_PUT_DOWN, CELL_REFUSED};
+use crate::module::{add_lines, ClientSet, EnterGame, ModuleLines, ServerLine};
 use crate::p0_ui::P0State;
 use crate::rich_text::{self, RichLine, Slider, SliderPart};
 use crate::ui::{Ini, Rect4};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::window_drag::{MovableWindow, MovedWindows};
 use crate::{Form, Net};
+
+pub const ID: &str = "enchase";
+
+/// The state is a part of [`P0State`], because the bag hides the items that lie in the window.
+/// That resource starts anew when the player leaves the game.
+pub fn plugin(app: &mut App) {
+    add_lines(app, ID, &["enchase_open", "enchase_result", "itemdesc"]);
+    app.add_systems(ServerLine, read_line.after(crate::network)).add_systems(EnterGame, spawn).add_systems(
+        Update,
+        (
+            // The order of the windows that take the mouse: chest, enchasing, trade, shop.
+            update_enchase
+                .in_set(ClientSet::Input)
+                .after(crate::store_box_ui::update_store_box)
+                .before(crate::ktc_ui::update_ktc),
+            sync_enchase
+                .in_set(ClientSet::Draw)
+                .after(crate::store_box_ui::sync_store_box)
+                .before(crate::ktc_ui::sync_ktc),
+        )
+            .run_if(resource_exists::<EnchaseLayout>),
+    );
+}
+
+fn read_line(lines: Res<ModuleLines>, mut p0: ResMut<P0State>) {
+    if let Some(line) = lines.of(ID) {
+        p0.enchase.handle_server_line(line);
+    }
+}
+
+fn spawn(mut commands: Commands, files: Res<Files>, mut images: ResMut<Assets<Image>>) {
+    spawn_enchase_ui(&mut commands, &files, &mut images);
+}
 
 /// `[Main]` of `UiEnchase.ini`: place on the 800x600 screen and size.
 pub const WINDOW: Rect4 = Rect4 { x: 132.0, y: 100.0, w: 433.0, h: 301.0 };
@@ -505,7 +539,7 @@ fn tuple(r: Rect4) -> (f32, f32, f32, f32) {
     (r.x, r.y, r.w, r.h)
 }
 
-pub fn spawn_enchase_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
+fn spawn_enchase_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
     let mut layout = EnchaseLayout::load(files);
     let main = Ini::load(files, "UiEnchase");
     let image = |ini: &Ini, section: &str| ini.find(section).and_then(|s| s.str("Image")).unwrap_or_default().to_string();
@@ -923,7 +957,7 @@ mod tests {
             world.init_resource::<ChatState>();
             world.init_resource::<ButtonInput<MouseButton>>();
             world.init_resource::<Messages<MouseWheel>>();
-            world.resource_mut::<P0State>().handle_server_line("enchase_open");
+            world.resource_mut::<P0State>().enchase.handle_server_line("enchase_open");
             let mut schedule = Schedule::default();
             schedule.add_systems(update_enchase);
             Some(Self { world, schedule, sent })
@@ -1052,7 +1086,7 @@ mod tests {
         assert_eq!(c.sent().as_deref(), Some("enchase 5 1,2,3 4"));
 
         c.world.resource_mut::<InventoryState>().bag = vec![item(9, 0, 2, 0, 3)];
-        c.world.resource_mut::<P0State>().handle_server_line("enchase_result 5 0 9");
+        c.world.resource_mut::<P0State>().enchase.handle_server_line("enchase_result 5 0 9");
         c.wait(0.0);
         assert_eq!((c.state().main, c.state().extra), ([Some(9), None, None], [None; EXTRA_CELLS]));
     }

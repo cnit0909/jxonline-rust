@@ -1,10 +1,14 @@
 use super::*;
 use std::path::Path;
 
+use jx_role::{LadderEntry, LADDER_COUNT};
+
 mod emei;
 #[cfg(feature = "simbot")]
 mod replay;
 mod scenario;
+#[cfg(feature = "simbot")]
+mod session;
 mod six_sects;
 
 #[test]
@@ -13,9 +17,8 @@ fn admin_card_redeems_rewards_through_game_commands() {
     use crate::item::{BAG_CAPACITY, BAG_TABS};
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let root = DataRoot::open(path).expect("server data");
-    let mut world = World {
+    let world = World {
         accounts: Default::default(),
-        admin_card_accounts: HashSet::from(["cardtest".to_string()]),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -24,14 +27,14 @@ fn admin_card_redeems_rewards_through_game_commands() {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
         player_tables: PlayerTables::load(&root),
         item_catalog: ItemCatalog::load(&root),
-        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+        modules: Modules::of_jx(&root),
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
@@ -45,7 +48,6 @@ fn admin_card_redeems_rewards_through_game_commands() {
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -61,9 +63,8 @@ fn admin_card_redeems_rewards_through_game_commands() {
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
+    crate::module::admin_card::set_admins(&world.modules, &["cardtest"]);
     world.tickets.lock().unwrap().insert("cardtest-ticket".into(), PendingTicket {
         account: "cardtest".into(),
         role: "CardTest".into(),
@@ -77,7 +78,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
         role.stats.faction = "唐门".into();
-        role.stats.bag.iter().find(|it| crate::admin_card::is_card(it)).unwrap().clone()
+        role.stats.bag.iter().find(|it| crate::module::admin_card::is_card(it)).unwrap().clone()
     };
     let use_card = format!("useitem {}", card.uid);
     let run = |cmd: &str| command(cmd, &mut account.clone(), 1, &world);
@@ -124,7 +125,7 @@ fail admin_card_denied
         );
         // Skill 710 is post-SHXT (120); verify 9x skill 339 and Admin Card persistence.
         assert_eq!(restored.stats.have_magic(339), 20);
-        assert!(restored.stats.bag.iter().any(|it| it.uid == card.uid && crate::admin_card::is_card(it)));
+        assert!(restored.stats.bag.iter().any(|it| it.uid == card.uid && crate::module::admin_card::is_card(it)));
         assert!(restored.stats.bag.iter().any(|it| it.detail == 10 && it.req_level == 80));
         let dinh_quoc_five: Vec<_> = restored.stats.bag.iter().filter(|it| it.gold_set_id == 33).collect();
         assert!(dinh_quoc_five.len() >= 5 && dinh_quoc_five.iter().all(|it| !it.magic.is_empty()));
@@ -250,14 +251,14 @@ fail admin_card_denied
 "));
 
     assert!(run(&use_card).contains("Thẻ Admin"));
-    world.admin_card_accounts.clear();
+    crate::module::admin_card::set_admins(&world.modules, &[]);
     assert!(command("choose 4", &mut account, 1, &world).contains("admin_card_denied"));
 
-    world.admin_card_accounts.insert("cardtest".into());
+    crate::module::admin_card::set_admins(&world.modules, &["cardtest"]);
     for cmd in [use_card.as_str(), "choose 9", "choose 0"] {
         command(cmd, &mut account, 1, &world);
     }
-    world.admin_card_accounts.clear();
+    crate::module::admin_card::set_admins(&world.modules, &[]);
     assert!(command("dlg_number 5", &mut account, 1, &world).contains("admin_card_denied"));
 }
 
@@ -269,7 +270,6 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
     let npc_templates = NpcTemplateTable::load(&root);
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: HashSet::from(["cardtest".to_string()]),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -278,14 +278,14 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
         player_tables: PlayerTables::load(&root),
         item_catalog: ItemCatalog::load(&root),
-        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+        modules: Modules::of_jx(&root),
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
@@ -299,7 +299,6 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -313,11 +312,10 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
         pending_dismiss_mates: Default::default(),
         social: Default::default(),
     };
+    crate::module::admin_card::set_admins(&world.modules, &["cardtest"]);
     let (tx, rx) = std::sync::mpsc::channel();
     world.push_txs.lock().unwrap().insert(1, tx);
     world.tickets.lock().unwrap().insert(
@@ -338,7 +336,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         .stats
         .bag
         .iter()
-        .find(|it| crate::admin_card::is_card(it))
+        .find(|it| crate::module::admin_card::is_card(it))
         .unwrap()
         .uid;
     let find_opt = |menu: &str, needle: &str| -> usize {
@@ -1153,7 +1151,6 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
     let account = Account { password: String::new(), role: Some(role), active_session: Some(1) };
     World {
         accounts: Mutex::new(HashMap::from([(acct.to_string(), account)])),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 1,
         spawn_y: 1,
@@ -1169,14 +1166,14 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
         gold_templates: NpcGoldTemplateTable::load(&root),
         npc_templates: Default::default(),
-        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+        modules: Modules::of_jx(&root),
         root: Mutex::new(root),
         player_tables,
         loaded_worlds: HashMap::new(),
@@ -1190,7 +1187,6 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
         obstacles: HashMap::new(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -1199,8 +1195,6 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         map_rules: MapRules::of_jx(),
         safe_zones: HashMap::new(),
         toggle_gate_tids: HashSet::new(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     }
 }
 
@@ -1467,7 +1461,7 @@ fn box_money_rejected_while_trading_377() {
         role.stats.cash = 1000;
         role.stats.store_cash = 500;
     }
-    world.trades.lock().unwrap().sessions.push(crate::trade::TradeSession {
+    crate::module::trade::trades(&world).sessions.push(crate::module::trade::TradeSession {
         id: 1,
         requester: "acc".into(),
         target: "other".into(),
@@ -1763,13 +1757,13 @@ fn quickbar_supports_magicscript_rejects_invalid_and_duplicates_and_swaps_or_cle
 
     // 7. Trading blocks bindpotion, swapqpot, and clearqpot.
     {
-        let mut trades = world.trades.lock().unwrap();
-        trades.sessions.push(crate::trade::TradeSession {
+        let mut trades = crate::module::trade::trades(&world);
+        trades.sessions.push(crate::module::trade::TradeSession {
             id: 999,
             requester: "acc".to_string(),
             target: "other".to_string(),
             accepted: true,
-            offers: [crate::trade::Offer::default(), crate::trade::Offer::default()],
+            offers: [crate::module::trade::Offer::default(), crate::module::trade::Offer::default()],
             locked: [false, false],
             confirmed: [false, false],
             created_tick: 0,
@@ -1778,7 +1772,7 @@ fn quickbar_supports_magicscript_rejects_invalid_and_duplicates_and_swaps_or_cle
     assert!(run("bindpotion 4 1 1 6 14").contains("fail trading"));
     assert!(run("swapqpot 2 3").contains("fail trading"));
     assert!(run("clearqpot 2").contains("fail trading"));
-    world.trades.lock().unwrap().sessions.clear();
+    crate::module::trade::trades(&world).sessions.clear();
 }
 
 #[test]
@@ -1824,13 +1818,24 @@ fn a_ladder_query_returns_the_lines_of_one_board() {
     let entry = |name: &str, value| LadderEntry { name: name.into(), value };
     let mut boards = vec![Vec::new(); LADDER_COUNT];
     boards[1] = vec![entry("Đại Hiệp", 5_000_000_000), entry("a|b", 7)];
-    *world.ladder.lock().unwrap() = boards;
+    world.modules.get::<crate::module::ladder::LadderModule>().unwrap().set(boards);
     assert_eq!(ask("ladder 2"), "ladder 2|5000000000|Đại Hiệp\nladder 2|7|a|b\nladder_end 2\nok ladder\n");
     assert_eq!(ask("ladder 25"), "ladder_end 25\nok ladder\n");
     for bad in ["ladder", "ladder 0", "ladder 26", "ladder -1", "ladder x"] {
         assert!(ask(bad).starts_with("fail ladder"), "{bad}");
     }
     assert!(command("ladder 1", &mut None, 1, &world).starts_with("fail login"));
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn a_command_of_a_module_that_is_off_does_not_exist() {
+    let Some(mut world) = world_with_role("acc") else { return };
+    world.modules = Modules::default();
+    for line in ["ladder 2", "trade 5", "trade_confirm", "enchase 1 5", "quests", "dlg_number 5", "no_such_command"] {
+        assert_eq!(command(line, &mut Some("acc".to_string()), 1, &world), "fail unknown\n", "{line}");
+        assert_eq!(command(line, &mut None, 1, &world), "fail unknown\n", "{line}");
+    }
 }
 
 #[test]
@@ -1933,7 +1938,7 @@ fn useobj_original_showladder_signboards_emit_expected_boards() {
         name: "Thiên Vương".into(),
         value: 99,
     }];
-    *world.ladder.lock().unwrap() = boards;
+    world.modules.get::<crate::module::ladder::LadderModule>().unwrap().set(boards);
     assert_eq!(ask("ladder 6"), "ladder 6|99|Thiên Vương\nladder_end 6\nok ladder\n");
 }
 
@@ -2418,14 +2423,14 @@ fn admin_card_tianren_stops_at_shxt_90_u33b() {
         table.push_str(&format!("{id}\t20\n"));
     }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
-    let mut world = world_with_role_from_root("u33b", DataRoot::open(&path).unwrap());
+    let world = world_with_role_from_root("u33b", DataRoot::open(&path).unwrap());
     assert!(world.player_tables.skill_def(715).is_some());
-    world.admin_card_accounts.insert("u33b".into());
+    crate::module::admin_card::set_admins(&world.modules, &["u33b"]);
     let card_uid = {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("u33b").unwrap().role.as_mut().unwrap();
-        assert!(crate::admin_card::issue(role, &world, "u33b"));
-        role.stats.bag.iter().find(|item| crate::admin_card::is_card(item)).unwrap().uid
+        assert!(crate::module::admin_card::issue(role, &world, "u33b"));
+        role.stats.bag.iter().find(|item| crate::module::admin_card::is_card(item)).unwrap().uid
     };
     let run = |line: &str| command(line, &mut Some("u33b".into()), 1, &world);
     let use_card = format!("useitem {card_uid}");
@@ -4996,7 +5001,6 @@ end
     let root = DataRoot::open(&dir).expect("temp root");
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -5005,14 +5009,14 @@ end
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
         player_tables: PlayerTables::load(&root),
         item_catalog: ItemCatalog::load(&root),
-        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+        modules: Modules::of_jx(&root),
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
@@ -5026,7 +5030,6 @@ end
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -5042,8 +5045,6 @@ end
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
 
     let (tx_caller, rx_caller) = std::sync::mpsc::channel();
@@ -5131,7 +5132,6 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
     let root = DataRoot::open(&dir).expect("temp root");
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -5140,14 +5140,14 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
         player_tables: PlayerTables::load(&root),
         item_catalog: ItemCatalog::load(&root),
-        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+        modules: Modules::of_jx(&root),
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
@@ -5161,7 +5161,6 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -5177,8 +5176,6 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
     let role_name = "TempTaskTester";
     let acct = "temptask";
@@ -5716,7 +5713,6 @@ end
     }
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -5725,14 +5721,14 @@ end
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
         player_tables: PlayerTables::load(&root),
         item_catalog: ItemCatalog::load(&root),
-        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+        modules: Modules::of_jx(&root),
         root: Mutex::new(root),
         loaded_worlds: HashMap::from([(53, (51_200, 102_400))]),
         indoor_worlds: Default::default(),
@@ -5746,7 +5742,6 @@ end
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles,
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -5762,8 +5757,6 @@ end
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
 
     let acct = "rev305";
@@ -5979,7 +5972,6 @@ end
     let root = DataRoot::open(&dir).expect("temp root");
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -5988,14 +5980,14 @@ end
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
         player_tables: PlayerTables::load(&root),
         item_catalog: ItemCatalog::load(&root),
-        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+        modules: Modules::of_jx(&root),
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
@@ -6009,7 +6001,6 @@ end
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -6025,8 +6016,6 @@ end
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
 
     let acct = "fac277";
@@ -6099,7 +6088,7 @@ fn shop_sell_475_partial_stack_validation_and_rounding() {
             outcome,
             role,
             &world.player_tables,
-            &world.quest_guide,
+            &world.modules,
             &world.item_catalog,
             &world.next_uid,
             &mut out,
@@ -6227,7 +6216,7 @@ fn shop_sell_475_blocks_trading_lost_shop_and_cash_overflow() {
         role.open_shop_id = 7;
         role.open_shop_at = Some((role.world, role.x, role.y));
     }
-    world.trades.lock().unwrap().sessions.push(crate::trade::TradeSession {
+    crate::module::trade::trades(&world).sessions.push(crate::module::trade::TradeSession {
         id: 1,
         requester: "acc_sell_guard".to_string(),
         target: "acc_sell_peer".to_string(),
@@ -6389,7 +6378,6 @@ end
     let root = DataRoot::open(&dir).expect("temp root");
     let world = World {
         accounts: Default::default(),
-        admin_card_accounts: Default::default(),
         spawn_world: 53,
         spawn_x: 0,
         spawn_y: 0,
@@ -6398,14 +6386,14 @@ end
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
         player_tables: PlayerTables::load(&root),
         item_catalog: ItemCatalog::load(&root),
-        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+        modules: Modules::of_jx(&root),
         root: Mutex::new(root),
         loaded_worlds: Default::default(),
         indoor_worlds: Default::default(),
@@ -6419,7 +6407,6 @@ end
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -6435,8 +6422,6 @@ end
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
 
     let (tx1, rx1) = std::sync::mpsc::channel();
@@ -6633,7 +6618,6 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
     let root = DataRoot::open(&dir).unwrap();
     let world = World {
         accounts: Mutex::new(HashMap::new()),
-        admin_card_accounts: HashSet::new(),
         spawn_world: 53,
         spawn_x: 1000,
         spawn_y: 1000,
@@ -6642,14 +6626,14 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
         player_tables: PlayerTables::load(&root),
         item_catalog: ItemCatalog::load(&root),
-        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+        modules: Modules::of_jx(&root),
         root: Mutex::new(root),
         loaded_worlds: HashMap::from([(53, (1000, 1000))]),
         indoor_worlds: Default::default(),
@@ -6675,7 +6659,6 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         npc_script_params: Default::default(),
@@ -6691,8 +6674,6 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
 
     let (tx1, _rx1) = std::sync::mpsc::channel();
@@ -6808,7 +6789,6 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
     let root = DataRoot::open(&dir).unwrap();
     let world = World {
         accounts: Mutex::new(HashMap::new()),
-        admin_card_accounts: HashSet::new(),
         spawn_world: 53,
         spawn_x: 1000,
         spawn_y: 1000,
@@ -6817,14 +6797,14 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
-        ladder: Default::default(),
         save_tx: None,
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
         player_tables: PlayerTables::load(&root),
         item_catalog: ItemCatalog::load(&root),
-        quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+        map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+        modules: Modules::of_jx(&root),
         root: Mutex::new(root),
         loaded_worlds: HashMap::from([(53, (1000, 1000))]),
         indoor_worlds: Default::default(),
@@ -6850,7 +6830,6 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         ground_items: Default::default(),
         next_uid: AtomicU32::new(1),
         obstacles: Default::default(),
-        trades: Default::default(),
         teams: Default::default(),
         missions: Default::default(),
         projectiles: Default::default(),
@@ -6865,8 +6844,6 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         map_rules: MapRules::of_jx(),
         safe_zones: Default::default(),
         toggle_gate_tids: Default::default(),
-        #[cfg(feature = "simbot")]
-        simbot: Default::default(),
     };
     let (tx1, _rx1) = std::sync::mpsc::channel();
     let (tx2, _rx2) = std::sync::mpsc::channel();

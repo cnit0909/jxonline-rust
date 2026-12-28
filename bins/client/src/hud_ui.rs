@@ -1807,6 +1807,12 @@ const TOOL_BUTTONS: [(&str, Option<HudBtnAction>); 15] = [
     ("Options", Some(HudBtnAction::OpenSystemMenu)),
 ];
 
+/// The buttons without those of the modules that are off.
+fn tool_buttons(modules: &crate::module::ModulesOn) -> impl Iterator<Item = (&'static str, Option<HudBtnAction>)> {
+    let quests = modules.has(crate::quest_ui::ID);
+    TOOL_BUTTONS.into_iter().filter(move |(_, action)| quests || *action != Some(HudBtnAction::ToggleQuests))
+}
+
 /// The sections of one `Ui/ui3` layout file.
 struct Layout(Vec<Section>);
 
@@ -2056,6 +2062,7 @@ pub fn spawn_in_game_ui(
     role_name: &str,
     open_panels: bool,
     ui_state: &mut InGameUiState,
+    modules: &crate::module::ModulesOn,
 ) {
     ui_state.status_open = open_panels;
     ui_state.skills_open = open_panels;
@@ -2311,7 +2318,7 @@ pub fn spawn_in_game_ui(
                     spawn_ini_btn(frame, files, images, sec, origin, Some(HudBtnAction::OpenShop));
                 }
                 let tools_origin = tools.get("Main").map(|m| m.rect()).map_or(origin, |r| origin + Vec2::new(r.x, r.y));
-                for (name, action) in TOOL_BUTTONS {
+                for (name, action) in tool_buttons(modules) {
                     if let Some(sec) = tools.get(name) {
                         spawn_ini_btn(frame, files, images, sec, tools_origin, action);
                     }
@@ -3619,6 +3626,14 @@ mod tests {
             assert!(r.x + r.w <= skill.x, "slot {i} runs under the left skill");
             assert!(BOTTOM_SOLID.iter().any(|s| s.contains(Vec2::new(r.x, r.y))), "slot {i} lets clicks through");
         }
+    }
+
+    #[test]
+    fn the_quest_button_belongs_to_its_module() {
+        let names = |ids: &[&str]| tool_buttons(&crate::module::ModulesOn::of(ids)).map(|(name, _)| name).collect::<Vec<_>>();
+        assert_eq!(names(&["quest-guide"]), TOOL_BUTTONS.map(|(name, _)| name));
+        assert!(!names(&[]).contains(&"Task"));
+        assert_eq!(names(&[]).len(), TOOL_BUTTONS.len() - 1);
     }
 
     #[test]

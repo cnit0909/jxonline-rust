@@ -7,7 +7,7 @@ use std::path::Path;
 
 use jx_data::DataRoot;
 
-use crate::quest_guide::parse_newworld_target;
+use crate::region::parse_newworld_target;
 use crate::region::load_map;
 use crate::world::{load_worlds, WorldState};
 

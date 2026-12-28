@@ -50,6 +50,8 @@ pub struct BishopState {
     pending_permits: Mutex<HashMap<String, (u32, mpsc::SyncSender<Result<(), String>>)>>,
     online_accounts: Mutex<HashMap<String, (u32, String)>>,
     login_guard: Mutex<HashMap<IpAddr, LoginGuard>>,
+    /// The account of a game for one player: a login opens it, whatever name and password it has.
+    pub only_account: Option<String>,
 }
 
 impl BishopState {
@@ -62,6 +64,7 @@ impl BishopState {
             pending_permits: Mutex::new(HashMap::new()),
             online_accounts: Mutex::new(HashMap::new()),
             login_guard: Mutex::new(HashMap::new()),
+            only_account: None,
         }
     }
 

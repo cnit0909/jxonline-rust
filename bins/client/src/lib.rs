@@ -27,6 +27,7 @@ mod item_hover;
 mod jx_features;
 mod ktc_ui;
 mod minimap;
+mod module;
 mod options;
 mod options_ui;
 mod npcres;
@@ -57,7 +58,7 @@ mod world;
 
 use bitmap_font::{recolor, WorldText};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -67,6 +68,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
 use files::Files;
+use module::ClientSet;
 use npcres::{dir8_from_screen, NpcAction, PlayerAction, PlayerRes, PLAYER_PARTS};
 use pregame_ui::Notice;
 use store_box_layout::{MoneyMove, MoneyPrompt};
@@ -85,6 +87,8 @@ struct Form {
     phase: char_ui::LoginPhase,
     /// Message plate shown instead of the current screen.
     notice: Option<Notice>,
+    /// A game for one player: no list of servers and no login screen.
+    local: bool,
     in_game: bool,
     started: bool,
     mouse_armed: bool,
@@ -669,32 +673,70 @@ impl Sync {
     }
 }
 
-/// Opens the window of the game, and returns when the player closes it.
+/// Opens the window of the online game, and returns when the player closes it.
 pub fn run() {
     let (args, pack) = arguments(std::env::args().skip(1));
     let root = PathBuf::from(args.first().map(String::as_str).unwrap_or("data/client"));
     let addr = given_address().unwrap_or_else(|| "127.0.0.1:5622".into());
-
-    let upper = match pack.map(jx_data::Pack::open) {
-        Some(Ok(pack)) => pack.client,
-        Some(Err(err)) => {
+    let pack = pack.map(|dir| {
+        jx_data::Pack::open(dir).unwrap_or_else(|err| {
             eprintln!("client: {err}");
             std::process::exit(1);
-        }
-        None => Vec::new(),
+        })
+    });
+    open_window(root, pack, addr, None);
+}
+
+/// The servers of a game for one player. They are in the same program.
+pub struct LocalGame {
+    /// Address of the login gateway.
+    pub gateway: String,
+    pub connect: Connect,
+    /// Saves the game. It runs before the program ends, also when the system closes it.
+    pub leave: Box<dyn FnMut() + Send + std::marker::Sync>,
+}
+
+/// Opens the window of a game for one player at the choice of a character.
+pub fn run_local(data: PathBuf, pack: jx_data::Pack, local: LocalGame) {
+    let gateway = local.gateway.clone();
+    open_window(data, Some(pack), gateway, Some(local));
+}
+
+/// Bevy drops its resources on each way out of the program, but not each way returns from `App::run`.
+#[derive(Resource)]
+struct Leave(Box<dyn FnMut() + Send + std::marker::Sync>);
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: Option<LocalGame>) {
+    let (upper, modules) = match pack {
+        Some(pack) => (pack.client, Some(pack.modules)),
+        None => (Vec::new(), None),
+    };
+    let (connect, leave) = match local {
+        Some(local) => (local.connect, Some(Leave(local.leave))),
+        None => (Box::new(open_connection) as Connect, None),
     };
     let files = Files::scan_layers(&upper, &root);
     vi::load_dict(&files);
     let (cmd_tx, cmd_rx) = channel::<String>();
     let (rep_tx, rep_rx) = channel::<String>();
     let thread_addr = addr.clone();
-    std::thread::spawn(move || net_thread(thread_addr, cmd_rx, rep_tx));
+    std::thread::spawn(move || net_thread(thread_addr, connect, cmd_rx, rep_tx));
 
     let mut form = Form {
         bishop_addr: addr,
+        local: leave.is_some(),
         ..default()
     };
-    if let Ok(v) = std::env::var("JX_AUTOLOGIN") {
+    if form.local {
+        form.phase = char_ui::LoginPhase::Login;
+        form.auto_enter = auto_enter();
+    } else if let Ok(v) = std::env::var("JX_AUTOLOGIN") {
         if let Some((a, p)) = v.split_once(':') {
             form.auto = Some((a.into(), p.into()));
             form.phase = char_ui::LoginPhase::Login;
@@ -713,8 +755,8 @@ pub fn run() {
     let (moved_windows, saved_chat) = window_drag::load_saved_layout();
     let mut initial_chat = chat_ui::ChatState::default();
     initial_chat.apply_saved(saved_chat.moved, saved_chat.height);
-    App::new()
-        .add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
             // the text shaper warns once per Chinese string; it is harmless
             filter: "info,wgpu=error,naga=warn,icu_provider=off,symphonia_core=error,symphonia_bundle_mp3=error".into(),
             ..default()
@@ -772,8 +814,6 @@ pub fn run() {
         .insert_resource(sysmsg_ui::SysMsgState::default())
         .insert_resource(sysmsg_ui::SysMsgAssets::default())
         .insert_resource(PreGameEntities::default())
-        .insert_resource(quest_ui::QuestJournalState::default())
-        .init_resource::<rank_ui::RankState>()
         .init_resource::<AfterimageQueue>()
         .insert_resource(jx_features::WorldMapState::default())
         .insert_resource(jx_features::ShopState::default())
@@ -821,7 +861,7 @@ pub fn run() {
                     options::resize_window,
                     virtual_res::sync,
                     pregame_ui::update_input,
-                    network,
+                    module::read_server,
                     char_ui::sync_char_screen_lifecycle,
                     char_ui::update_char_select_input,
                     char_ui::animate_char_portraits,
@@ -831,10 +871,11 @@ pub fn run() {
                     pregame_ui::sync_widgets,
                     pregame_ui::hide_menu_under_options,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(ClientSet::Net),
                 enter_game,
                 (
-                    (ui_manager::resolve_ui_pointer, window_drag::drag_windows).chain(),
+                    (ui_manager::resolve_ui_pointer, window_drag::drag_windows).chain().in_set(ClientSet::Pointer),
                     (
                         handle_warp,
                         minimap::sync_minimap_asset,
@@ -844,8 +885,7 @@ pub fn run() {
                         jx_features::update_shop_confirm_ui,
                         (jx_features::update_world_map, cave_map::update_cave_map).chain(),
                         p0_ui::handle_p0_buttons_and_keys,
-                        (store_box_ui::update_store_box, enchase_ui::update_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>), trade_ui::update_trade, ktc_ui::update_ktc).chain(),
-                        quest_ui::update_quest_input,
+                        (store_box_ui::update_store_box, ktc_ui::update_ktc).chain(),
                         inv_ui::update_inventory_ui,
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
@@ -853,11 +893,11 @@ pub fn run() {
                         chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                         team_ui::update_team_ui,
                         (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
-                        rank_ui::update_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
                         esc_menu::update_esc_menu,
                         ui_manager::handle_escape_key,
                     )
-                        .chain(),
+                        .chain()
+                        .in_set(ClientSet::Input),
                     (
                         ui_manager::enforce_window_exclusivity,
                         item_hover::release_held_item,
@@ -866,44 +906,49 @@ pub fn run() {
                         send_actions,
                         audio_hotkeys,
                     )
-                        .chain(),
+                        .chain()
+                        .in_set(ClientSet::Act),
                     (
-                        p0_ui::rebuild_p0_bar,
-                        p0_ui::rebuild_p0_panels,
-                        p0_ui::animate_elite_auras,
-                    ),
-                    (ui_manager::sync_responsive_dock_layout, window_drag::place_windows),
-                    (
-                        hud_ui::sync_top_and_bars,
-                        hud_ui::sync_buff_hud,
-                        hud_ui::sync_status_panel,
-                        status_ui::sync_status_window,
-                        skill_ui::sync_skill_ui,
-                        inv_ui::sync_inventory_ui,
-                        store_box_ui::sync_store_box,
-                        enchase_ui::sync_enchase.run_if(resource_exists::<enchase_ui::EnchaseLayout>),
-                        (trade_ui::sync_trade, ktc_ui::sync_ktc),
-                        item_hover::sync_carried_item,
-                        item_hover::sync_item_hover,
+                        (
+                            p0_ui::rebuild_p0_bar,
+                            p0_ui::rebuild_p0_panels,
+                            p0_ui::animate_elite_auras,
+                        ),
+                        (ui_manager::sync_responsive_dock_layout, window_drag::place_windows),
                     )
-                        .chain(),
+                        .chain()
+                        .in_set(ClientSet::Sync),
                     (
-                        minimap::sync_minimap_ui,
-                        minimap::sync_minimap_coord_ui,
-                        minimap::sync_minimap_path_dots,
-                        dialog_ui::sync_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
-                        chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
-                        quest_ui::sync_quest_ui,
-                        esc_menu::sync_esc_menu,
-                        team_ui::sync_team_ui,
-                        team_ui::sync_team_panel,
-                        (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
-                        nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
-                        rank_ui::sync_rank_ui.run_if(resource_exists::<rank_ui::RankLayout>),
+                        (
+                            hud_ui::sync_top_and_bars,
+                            hud_ui::sync_buff_hud,
+                            hud_ui::sync_status_panel,
+                            status_ui::sync_status_window,
+                            skill_ui::sync_skill_ui,
+                            inv_ui::sync_inventory_ui,
+                            store_box_ui::sync_store_box,
+                            ktc_ui::sync_ktc,
+                            item_hover::sync_carried_item,
+                            item_hover::sync_item_hover,
+                        )
+                            .chain(),
+                        (
+                            minimap::sync_minimap_ui,
+                            minimap::sync_minimap_coord_ui,
+                            minimap::sync_minimap_path_dots,
+                            dialog_ui::sync_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
+                            chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
+                            esc_menu::sync_esc_menu,
+                            team_ui::sync_team_ui,
+                            team_ui::sync_team_panel,
+                            (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
+                            nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
+                        )
+                            .chain(),
                     )
-                        .chain(),
-                )
-                    .chain(),
+                        .chain()
+                        .in_set(ClientSet::Draw),
+                ),
                 (
                     jx_features::handle_horse_and_potions,
                     jx_features::tick_skill_missiles,
@@ -937,7 +982,13 @@ pub fn run() {
                 (autologin, shot).chain(),
             ),
         )
-        .run();
+        .add_systems(module::ServerLine, network);
+    module::add_modules(&mut app, modules.as_deref());
+    if let Some(leave) = leave {
+        app.insert_resource(leave)
+            .add_systems(Update, pregame_ui::open_local_game.in_set(ClientSet::Net).before(pregame_ui::update_input));
+    }
+    app.run();
 }
 
 fn setup(
@@ -992,7 +1043,24 @@ fn setup(
     commands.insert_resource(pregame_ui::PreGame::load(&files, &f.bishop_addr));
 }
 
-fn open_connection(addr: &str) -> std::io::Result<(TcpStream, BufReader<TcpStream>)> {
+/// An open connection to a server.
+pub struct Link {
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    /// To close a TCP connection for the reader too.
+    tcp: Option<TcpStream>,
+}
+
+/// Opens a connection to an address.
+pub type Connect = Box<dyn FnMut(&str) -> std::io::Result<Link> + Send>;
+
+impl From<jx_role::net::Wire> for Link {
+    fn from(wire: jx_role::net::Wire) -> Self {
+        Self { reader: Box::new(wire.reader), writer: Box::new(wire.writer), tcp: None }
+    }
+}
+
+fn open_connection(addr: &str) -> std::io::Result<Link> {
     use std::net::ToSocketAddrs;
     // "localhost" may resolve to IPv6 first while the gateway listens on IPv4 only.
     let mut result = Err(std::io::ErrorKind::AddrNotAvailable.into());
@@ -1005,16 +1073,16 @@ fn open_connection(addr: &str) -> std::io::Result<(TcpStream, BufReader<TcpStrea
     let s = result?;
     let _ = s.set_nodelay(true);
     s.set_read_timeout(None)?;
-    let r = s.try_clone()?;
-    Ok((s, BufReader::new(r)))
+    Ok(Link { reader: Box::new(s.try_clone()?), writer: Box::new(s.try_clone()?), tcp: Some(s) })
 }
 
 fn spawn_net_reader(
-    mut r: BufReader<TcpStream>,
+    r: Box<dyn Read + Send>,
     replies: Sender<String>,
     alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     std::thread::spawn(move || {
+        let mut r = BufReader::new(r);
         loop {
             if !alive.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
@@ -1108,16 +1176,29 @@ fn spawn_net_reader(
     });
 }
 
-fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
+fn net_thread(addr: String, mut connect: Connect, cmds: Receiver<String>, replies: Sender<String>) {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     let mut current_addr = addr;
-    let mut conn: Option<(TcpStream, Arc<AtomicBool>)> = None;
-    let close_conn = |c: &mut Option<(TcpStream, Arc<AtomicBool>)>| {
-        if let Some((s, alive)) = c.take() {
+    struct Conn {
+        writer: Box<dyn Write + Send>,
+        tcp: Option<TcpStream>,
+        alive: Arc<AtomicBool>,
+    }
+    let mut conn: Option<Conn> = None;
+    let close_conn = |c: &mut Option<Conn>| {
+        if let Some(Conn { tcp, alive, .. }) = c.take() {
             alive.store(false, Ordering::Relaxed);
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            if let Some(tcp) = tcp {
+                let _ = tcp.shutdown(std::net::Shutdown::Both);
+            }
         }
+    };
+    let mut open = |addr: &str| {
+        let Link { reader, writer, tcp } = connect(addr)?;
+        let alive = Arc::new(AtomicBool::new(true));
+        spawn_net_reader(reader, replies.clone(), Arc::clone(&alive));
+        std::io::Result::Ok(Conn { writer, tcp, alive })
     };
     while let Ok(cmd) = cmds.recv() {
         if let Some(mark) = cmd.strip_prefix("::echo ") {
@@ -1127,11 +1208,9 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
         if let Some(new_addr) = cmd.strip_prefix("::connect ") {
             close_conn(&mut conn);
             current_addr = new_addr.trim().to_string();
-            match open_connection(&current_addr) {
-                Ok((s, r)) => {
-                    let alive = Arc::new(AtomicBool::new(true));
-                    spawn_net_reader(r, replies.clone(), Arc::clone(&alive));
-                    conn = Some((s, alive));
+            match open(&current_addr) {
+                Ok(opened) => {
+                    conn = Some(opened);
                     let _ = replies.send("::connected".into());
                 }
                 Err(e) => {
@@ -1142,24 +1221,20 @@ fn net_thread(addr: String, cmds: Receiver<String>, replies: Sender<String>) {
         }
         if conn
             .as_ref()
-            .is_some_and(|(_, alive)| !alive.load(Ordering::Relaxed))
+            .is_some_and(|conn| !conn.alive.load(Ordering::Relaxed))
         {
             close_conn(&mut conn);
         }
         if conn.is_none() {
-            match open_connection(&current_addr) {
-                Ok((s, r)) => {
-                    let alive = Arc::new(AtomicBool::new(true));
-                    spawn_net_reader(r, replies.clone(), Arc::clone(&alive));
-                    conn = Some((s, alive));
-                }
+            match open(&current_addr) {
+                Ok(opened) => conn = Some(opened),
                 Err(e) => {
                     let _ = replies.send(format!("fail connect {e}"));
                     continue;
                 }
             }
         }
-        let (s, _) = conn.as_mut().unwrap();
+        let s = &mut conn.as_mut().unwrap().writer;
         if writeln!(s, "{cmd}").and_then(|_| s.flush()).is_err() {
             close_conn(&mut conn);
             let _ = replies.send("fail connection lost".into());
@@ -1179,7 +1254,8 @@ struct NetExtras<'w> {
     friend: ResMut<'w, friend_ui::FriendState>,
     sysmsg: ResMut<'w, sysmsg_ui::SysMsgState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
-    rank: ResMut<'w, rank_ui::RankState>,
+    lines: ResMut<'w, module::ModuleLines>,
+    modules: Res<'w, module::ModulesOn>,
     net_health: ResMut<'w, hud_ui::NetHealth>,
 }
 
@@ -1193,7 +1269,6 @@ fn network(
     mut loot: ResMut<GroundLoot>,
     mut map_objs: ResMut<MapObjs>,
     mut dialog: ResMut<dialog_ui::DialogState>,
-    mut quests: ResMut<quest_ui::QuestJournalState>,
     mut shop: ResMut<jx_features::ShopState>,
     mut chat: ResMut<chat_ui::ChatState>,
     mut p0: ResMut<p0_ui::P0State>,
@@ -1209,7 +1284,8 @@ fn network(
         mut friend,
         mut sysmsg,
         mut pregame,
-        mut rank,
+        mut lines,
+        modules,
         mut net_health,
     } = extras;
     let now_s = time.elapsed_secs_f64();
@@ -1246,15 +1322,15 @@ fn network(
             }
             continue;
         }
+        if lines.take(&msg) {
+            return;
+        }
         if team.handle_line(&msg) {
             if let Some((leader_id, leader_name)) = team.invite.take() {
                 if sysmsg.push_team_invite(leader_id, leader_name, now_s) {
                     audio.play_ui(audio::UiSound::PopupOutgameWnd);
                 }
             }
-            continue;
-        }
-        if rank.handle_line(&msg) {
             continue;
         }
         if p0.handle_server_line(&msg) {
@@ -1269,42 +1345,7 @@ fn network(
             }
             continue;
         }
-        if let Some(rest) = msg.strip_prefix("quest ") {
-            quests.push_incoming_quest(rest);
-            continue;
-        }
-        if let Some(rest) = msg.strip_prefix("note ") {
-            quests.push_incoming_note(rest);
-            continue;
-        }
-        if msg == "quests_end" {
-            let prev_dirty = quests.dirty;
-            let prev_len = quests.entries.len();
-            quests.commit_incoming();
-            if stats.synced && quests.dirty && !prev_dirty && quests.entries.len() >= prev_len && !quests.entries.is_empty() {
-                sysmsg.push_mission_notice("Nhật ký nhiệm vụ (F12) có cập nhật mới!", now_s);
-            }
-            continue;
-        }
         let parts: Vec<&str> = msg.split_whitespace().collect();
-        if parts.first().is_some_and(|k| k.starts_with("trade_")) {
-            match parts[..] {
-                ["trade_request", _, from, ..] => {
-                    if sysmsg.push_trade_invite(from.replace('_', " "), now_s) {
-                        audio.play_ui(audio::UiSound::PopupOutgameWnd);
-                    }
-                }
-                ["trade_open" | "trade_closed", ..] => {
-                    team.trade_invite = None;
-                    sysmsg.clear_trade_invites();
-                }
-                _ => {}
-            }
-            if let Some(text) = p0.trade.handle_line(&parts) {
-                chat.push_sys(text);
-            }
-            continue;
-        }
         if parts.first() == Some(&"stat") {
             let first_sync = !stats.synced;
             let (synced, pk_value) = (stats.synced, stats.pk_value);
@@ -1981,7 +2022,7 @@ fn network(
             char_ui.slot_click_anim = [None; jx_role::MAX_ROLES_PER_ACCOUNT];
             char_ui.last_voice_key = None;
             let reauth = std::mem::take(&mut f.reauth_after_handoff_fail);
-            if std::env::var_os("JX_AUTOLOGIN").is_none() {
+            if !f.local && std::env::var_os("JX_AUTOLOGIN").is_none() {
                 pregame.save_choice(&f.account);
             }
             if reauth {
@@ -2060,7 +2101,9 @@ fn network(
             let _ = net.tx.send("stats".into());
             let _ = net.tx.send("skills".into());
             let _ = net.tx.send("inv".into());
-            let _ = net.tx.send("quests".into());
+            if modules.has(quest_ui::ID) {
+                let _ = net.tx.send("quests".into());
+            }
         } else if f.in_game {
             let hint = match msg.as_str() {
                 "fail cannot_upgrade_basic" => "Đánh thường không thể cộng điểm nâng cấp!",
@@ -2165,7 +2208,7 @@ fn enter_game(
     mut ui_state: ResMut<hud_ui::InGameUiState>,
     mut wm: ResMut<jx_features::WorldMapState>,
     _potions: Res<hud_ui::PotionCatalog>,
-    (all_entities, mut pregame): (Query<Entity>, ResMut<PreGameEntities>),
+    (all_entities, mut pregame, modules): (Query<Entity>, ResMut<PreGameEntities>, Res<module::ModulesOn>),
 ) {
     if !f.in_game || f.started {
         return;
@@ -2204,6 +2247,7 @@ fn enter_game(
         &f.role,
         open_panels,
         &mut ui_state,
+        &modules,
     );
     if open_inv {
         ui_state.status_open = true;
@@ -2213,22 +2257,19 @@ fn enter_game(
     }
     inv_ui::spawn_inventory_panel(&mut commands, &files, &mut images, open_inv || show_tip);
     store_box_ui::spawn_store_box(&mut commands, &files, &mut images);
-    enchase_ui::spawn_enchase_ui(&mut commands, &files, &mut images);
-    trade_ui::spawn_trade_ui(&mut commands, &files, &mut images);
     ktc_ui::spawn_ktc_ui(&mut commands, &files, &mut images);
     item_hover::spawn_item_hover(&mut commands);
     minimap::spawn_minimap_ui(&mut commands, &files, &mut images);
     dialog_ui::spawn_dialog_ui(&mut commands, &files, &mut images);
-    quest_ui::spawn_quest_panel(&mut commands, &files, &mut images);
-    rank_ui::spawn_rank_ui(&mut commands, &files, &mut images);
+    commands.run_schedule(module::EnterGame);
     jx_features::spawn_world_map_ui(&mut commands, &files, &mut images, &mut wm);
     cave_map::spawn_cave_map_ui(&mut commands, &files, &mut images);
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
     chat_ui::spawn_chat_ui(&mut commands, &files, &mut images);
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
-    team_ui::spawn_team_ui(&mut commands, &files, &mut images);
+    team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
-    nearby_ui::spawn(&mut commands, &files, &mut images);
+    nearby_ui::spawn(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_hp(&mut commands);
     friend_ui::spawn_friend_ui(&mut commands, &files, &mut images);
     sysmsg_ui::spawn_sysmsg_ui(&mut commands, &files, &mut images);
@@ -2326,6 +2367,7 @@ fn enter_game(
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct WarpQueries<'w, 's> {
+    modules: Res<'w, module::ModulesOn>,
     vres: Res<'w, virtual_res::VirtualRes>,
     npcs_q: Query<'w, 's, Entity, (With<NpcMark>, Without<GroundDropRoot>, Without<MapObjRoot>)>,
     drops_q: Query<'w, 's, Entity, (With<GroundDropRoot>, Without<NpcMark>, Without<MapObjRoot>)>,
@@ -2411,7 +2453,9 @@ fn handle_warp(
         let (win_w, win_h) = q.vres.view_size();
         world::prime_viewport(&mut commands, &files, &mut images, &mut view, cam_x, cam_y, win_w, win_h);
         audio.play_map_music(wid);
-        let _ = net.tx.send("quests".into());
+        if q.modules.has(quest_ui::ID) {
+            let _ = net.tx.send("quests".into());
+        }
     }
     sync.last_npcs_rx = 0;
     sync.since_report = 10.0;
@@ -5610,8 +5654,7 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(MapObjs::default());
     world.insert_resource(GroundLoot::default());
     world.insert_resource(dialog_ui::DialogState::default());
-    world.insert_resource(quest_ui::QuestJournalState::default());
-    world.insert_resource(rank_ui::RankState::default());
+    let _ = world.try_run_schedule(module::LeaveGame);
     world.insert_resource(jx_features::WorldMapState::default());
     world.insert_resource(jx_features::ShopState::default());
     world.insert_resource(chat_ui::ChatState::default());
@@ -5653,14 +5696,19 @@ fn return_to_login(world: &mut World) {
     audio.play_title_music();
 }
 
+/// Goes into the game with the first character, for screenshots and tests by script.
+fn auto_enter() -> bool {
+    std::env::var("JX_PHASE").as_deref() != Ok("select")
+        && (std::env::var_os("JX_SHOT").is_some() || std::env::var_os("JX_AUTOENTER").is_some())
+}
+
 fn autologin(mut f: ResMut<Form>, net: Res<Net>) {
     f.frame += 1;
     if f.frame == 30 {
         if let Some((a, p)) = f.auto.take() {
             f.account = a;
             f.password = p;
-            f.auto_enter = std::env::var("JX_PHASE").as_deref() != Ok("select")
-                && (std::env::var_os("JX_SHOT").is_some() || std::env::var_os("JX_AUTOENTER").is_some());
+            f.auto_enter = auto_enter();
             pregame_ui::submit(&mut f, &net);
         }
     }
@@ -5677,7 +5725,7 @@ fn shot(
     let Ok(path) = std::env::var("JX_SHOT") else { return };
     let ready = if std::env::var("JX_PHASE").as_deref() == Ok("select") {
         f.phase == char_ui::LoginPhase::CharSelect || (f.frame > 200 && f.notice.is_some())
-    } else if std::env::var("JX_AUTOLOGIN").is_ok() {
+    } else if f.local || std::env::var("JX_AUTOLOGIN").is_ok() {
         f.in_game && view.loaded.len() >= 9 && !registry.active.is_empty() && stats.synced && !stats.skills.is_empty()
     } else {
         f.frame > 60
@@ -5692,7 +5740,8 @@ fn shot(
     if f.shot_at.is_some_and(|s| f.frame > s + 30) {
         exit.write(AppExit::Success);
     }
-    if f.frame > 1500 {
+    // A game for one player reads its world first.
+    if f.frame > if f.local { 100_000 } else { 1500 } {
         exit.write(AppExit::Success);
     }
 }

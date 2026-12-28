@@ -60,38 +60,6 @@ pub(super) fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjI
     out
 }
 
-pub(super) type Ladder = Arc<Mutex<Vec<Vec<LadderEntry>>>>;
-
-/// Time between two reads of the ranking boards (`defMAX_STAT_QUERY_TIME`).
-pub(super) const LADDER_INTERVAL: Duration = Duration::from_secs(5 * 3600);
-pub(super) const LADDER_RETRY: Duration = Duration::from_secs(60);
-
-/// Keeps the copy of the ranking boards fresh, outside of the game loop. The old copy stays when
-/// Goddess does not answer.
-pub(super) fn spawn_ladder_updates(goddess: Arc<GoddessClient>, ladder: Ladder) {
-    thread::spawn(move || loop {
-        let wait = match goddess.get_ladder() {
-            Ok(boards) => {
-                *ladder.lock().expect("ladder") = boards;
-                LADDER_INTERVAL
-            }
-            Err(err) => {
-                eprintln!("goddess ladder: {err}");
-                LADDER_RETRY
-            }
-        };
-        thread::sleep(wait);
-    });
-}
-
-/// Reply to a query of one ranking board (`KProtocolProcess::LadderQuery`). The name is last,
-/// because it can hold any character.
-pub(super) fn ladder_lines(boards: &[Vec<LadderEntry>], id: usize) -> String {
-    let board = id.checked_sub(1).and_then(|i| boards.get(i)).map_or(&[][..], Vec::as_slice);
-    let lines: String = board.iter().map(|e| format!("ladder {id}|{}|{}\n", e.value, e.name)).collect();
-    format!("{lines}ladder_end {id}\n")
-}
-
 pub(super) fn load_revive_positions(root: &DataRoot) -> (HashMap<(i32, i32), (i32, i32)>, HashMap<i32, (i32, i32)>) {
     let mut exact = HashMap::new();
     let mut defaults = HashMap::new();

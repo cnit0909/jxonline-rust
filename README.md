@@ -27,6 +27,18 @@ JX_ADMIN_CARD_ACCOUNTS=ten_account_admin ./start.sh
 cargo run -p client -- data/client
 ```
 
+## Chơi một mình
+
+Không cần server, cổng mạng hay mật khẩu. Một chương trình mở cửa sổ game và chạy luôn thế giới:
+
+```bash
+cargo run --release -p solo
+```
+
+- `solo [thư mục gói] [thư mục dữ liệu]`, ví dụ `cargo run --release -p solo -- packs/jx`. Mặc định là gói `packs/jx` và thư mục `data`, có `client/` và `server/`.
+- Nhân vật được lưu trong thư mục dữ liệu người dùng của hệ điều hành, mỗi gói một chỗ: `jxonline/saves/<id của gói>`. `data/roledb` không bị dùng tới.
+- Đóng cửa sổ hoặc thoát thì game lưu nhân vật rồi mới dừng.
+
 ## Bot simbot
 
 Chép `data/simbot/config.example.json` thành `data/simbot/config.json` rồi đặt `enabled` là `true`. Bot chỉ gửi lệnh như người chơi: luyện cấp, đi tiệm và làm nhiệm vụ thật.

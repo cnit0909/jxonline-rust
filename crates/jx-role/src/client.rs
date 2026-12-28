@@ -102,11 +102,16 @@ impl Conn {
     }
 }
 
+/// Answers a request without a connection.
+type Answer = Box<dyn Fn(Request) -> Response + Send + Sync>;
+
 pub struct GoddessClient {
     addr: String,
     owner_id: String,
     token: String,
     conn: Mutex<Option<Conn>>,
+    /// The store in this program. Then there is no connection.
+    local: Option<Answer>,
 }
 
 impl GoddessClient {
@@ -116,6 +121,18 @@ impl GoddessClient {
             owner_id: owner_id.into(),
             token: std::env::var("JX_INTERNAL_TOKEN").unwrap_or_default(),
             conn: Mutex::new(None),
+            local: None,
+        }
+    }
+
+    /// A client of a store that is in the same program.
+    pub fn local(owner_id: impl Into<String>, answer: impl Fn(Request) -> Response + Send + Sync + 'static) -> Self {
+        Self {
+            addr: "this program".into(),
+            owner_id: owner_id.into(),
+            token: String::new(),
+            conn: Mutex::new(None),
+            local: Some(Box::new(answer)),
         }
     }
 
@@ -124,6 +141,12 @@ impl GoddessClient {
     }
 
     fn request(&self, req: &Request) -> Result<Response, ClientError> {
+        if let Some(answer) = &self.local {
+            return match answer(req.clone()) {
+                Response::Error { code, message } => Err(ClientError::Remote { code, message }),
+                resp => Ok(resp),
+            };
+        }
         let mut guard = self.conn.lock().expect("goddess client mutex");
         let mut last_err = String::new();
         for attempt in 0..2 {

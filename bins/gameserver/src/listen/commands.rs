@@ -171,7 +171,7 @@ fn execute_magic_script_item(
             outcome,
             role,
             &world.player_tables,
-            &world.quest_guide,
+            &world.modules,
             &world.item_catalog,
             &world.next_uid,
             &mut out,
@@ -186,7 +186,7 @@ fn execute_magic_script_item(
         }
         out.push_str(ok_line);
         if prev_world != role.world {
-            crate::trade::close_for_player_locked(world, &mut accounts, name, "map_change");
+            world.modules.on_map_change(world, &mut accounts, name);
         }
         let other_deliveries =
             apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
@@ -259,7 +259,7 @@ pub(super) fn emit_script_outcome(
     outcome: ScriptOutcome,
     role: &mut Role,
     tables: &PlayerTables,
-    quest_guide: &QuestGuideIndex,
+    modules: &crate::module::Modules,
     item_catalog: &ItemCatalog,
     next_uid: &AtomicU32,
     out: &mut String,
@@ -269,7 +269,7 @@ pub(super) fn emit_script_outcome(
         outcome,
         role,
         tables,
-        quest_guide,
+        modules,
         item_catalog,
         next_uid,
         true,
@@ -283,7 +283,7 @@ fn emit_script_outcome_inner(
     outcome: ScriptOutcome,
     role: &mut Role,
     tables: &PlayerTables,
-    quest_guide: &QuestGuideIndex,
+    modules: &crate::module::Modules,
     item_catalog: &ItemCatalog,
     next_uid: &AtomicU32,
     close_dialog_if_none: bool,
@@ -465,7 +465,7 @@ fn emit_script_outcome_inner(
     if script.to_ascii_lowercase().contains("seasonnpc") {
         emit_datau_lines(role, false, out);
     }
-    out.push_str(&quest_guide.protocol_lines(role.world, &role.stats));
+    out.push_str(&modules.status_lines(role));
     if let Some((title, prompt, cb)) = &outcome.give_item_ui {
         role.dialog = Some(ActiveDialog::GiveItem {
             script: script.clone(),
@@ -576,7 +576,7 @@ pub(super) fn apply_other_script_players_locked(
             u.outcome,
             role,
             &world.player_tables,
-            &world.quest_guide,
+            &world.modules,
             &world.item_catalog,
             &world.next_uid,
             false,
@@ -586,7 +586,7 @@ pub(super) fn apply_other_script_players_locked(
             push.push_str(&role.stats.inv_lines());
         }
         if prev_world != role.world {
-            crate::trade::close_for_player_locked(world, accounts, &u.acct, "map_change");
+            world.modules.on_map_change(world, accounts, &u.acct);
         }
         deliveries.push((u.acct, push, leave_team));
     }
@@ -1108,14 +1108,14 @@ pub(super) fn run_mission_player_hook(
                 out.clone(),
                 role,
                 &world.player_tables,
-                &world.quest_guide,
+                &world.modules,
                 &world.item_catalog,
                 &world.next_uid,
                 false,
                 &mut push,
             );
             let left_world = if prev_world != role.world {
-                crate::trade::close_for_player_locked(world, &mut accounts, target_acct, "map_change");
+                world.modules.on_map_change(world, &mut accounts, target_acct);
                 Some(prev_world)
             } else {
                 None
@@ -1697,7 +1697,7 @@ pub(super) fn tick_player_timers_and_missions(world: &World, now: u64) {
                     pushes.push(role.stats.stat_line(&world.player_tables));
                 }
                 if map_changed {
-                    crate::trade::close_for_player_locked(world, &mut accounts, &acct, "map_change");
+                    world.modules.on_map_change(world, &mut accounts, &acct);
                 }
                 apply_other_script_players_locked(world, &mut accounts, &script, snap.others)
             };
@@ -2090,9 +2090,6 @@ pub(super) fn rebuild_vip_skillbook(stats: &mut CharacterStats, faction: &str) {
 }
 
 pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, session_id: u64) -> String {
-    // Read before `accounts` is locked: the lock order is `simbot` -> `accounts`.
-    #[cfg(feature = "simbot")]
-    let simbot_on = crate::simbot::is_enabled(world);
     let mut cached_reply: Option<(String, bool)> = None;
     // Switching to another role of this account leaves the party (spec R5).
     let switching = world
@@ -2145,17 +2142,10 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     );
                     relocated = true;
                 }
-                if matches!(existing.dialog, Some(ActiveDialog::AdminCard(_) | ActiveDialog::AdminCardNumber(_))) {
-                    existing.dialog = None;
-                }
-                let issued = crate::admin_card::issue(existing, world, acct_name);
-                #[cfg(feature = "simbot")]
-                let bot_issued = crate::simbot::bot_card::issue_if_enabled(existing, world, acct_name, simbot_on);
-                #[cfg(not(feature = "simbot"))]
-                let bot_issued = false;
+                let issued = world.modules.on_enter(world, existing, acct_name);
                 cached_reply = Some((
                     format!("ok {} {} {} {}\n", existing.name, existing.world, existing.x, existing.y),
-                    relocated || issued || bot_issued,
+                    relocated || issued,
                 ));
                 None
             } else {
@@ -2495,9 +2485,7 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
         (make_starter(), false)
     };
 
-    let issued = crate::admin_card::issue(&mut loaded_role, world, acct_name);
-    #[cfg(feature = "simbot")]
-    let _bot_issued = crate::simbot::bot_card::issue_if_enabled(&mut loaded_role, world, acct_name, simbot_on);
+    let issued = world.modules.on_enter(world, &mut loaded_role, acct_name);
     let (reply, role_out, online) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let record = accounts
@@ -3663,7 +3651,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             wy = ry;
                         }
                         out.push_str(&format!("warp {w} {wx} {wy}\n"));
-                        out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+                        out.push_str(&world.modules.status_lines(role));
                     }
                 }
                 let _ = sync_world_transition_fight_state(&world.safe_zones, tr_prev_world, tr_prev_fight, role);
@@ -3703,7 +3691,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let push_line = format!("pmove {self_hash} {fx} {fy} {fstate} {feff_rs} {fdir}\n");
                 let map_changed = fworld != tr_prev_world;
                 if map_changed {
-                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                    world.modules.on_map_change(world, &mut accounts, &name);
                 }
                 let other_deliveries = if let Some(vp) = trap_vpath.as_deref() {
                     apply_other_script_players_locked(world, &mut accounts, vp, trap_others)
@@ -3740,28 +3728,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return "fail enter first\n".to_string();
             };
             format!("{}ok skills\n", role.stats.skill_lines(&world.player_tables))
-        }
-        "quests" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let accounts = world.accounts.lock().expect("accounts");
-            let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
-                return "fail enter first\n".to_string();
-            };
-            format!(
-                "{}ok quests\n",
-                world.quest_guide.protocol_lines(role.world, &role.stats)
-            )
-        }
-        "ladder" => {
-            if account.is_none() {
-                return "fail login first\n".to_string();
-            }
-            let Some(id) = parts.next().and_then(|v| v.parse().ok()).filter(|id| (1..=LADDER_COUNT).contains(id)) else {
-                return "fail ladder <id>\n".to_string();
-            };
-            format!("{}ok ladder\n", ladder_lines(&world.ladder.lock().expect("ladder"), id))
         }
         "addstat" => {
             let Some(name) = account.clone() else {
@@ -3934,7 +3900,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 format!(
                     "{}{}ok addexp {levels}\n",
                     role.stats.stat_line(&world.player_tables),
-                    world.quest_guide.protocol_lines(role.world, &role.stats)
+                    world.modules.status_lines(role)
                 )
             };
             save_account_snapshot(world, &name);
@@ -4093,13 +4059,13 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,
                 );
                 if prev_world != role.world {
-                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                    world.modules.on_map_change(world, &mut accounts, &name);
                 }
                 out.push_str("ok talk\n");
                 let deliveries =
@@ -4159,14 +4125,14 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,
                 );
                 out.push_str("ok useobj\n");
                 if prev_world != role.world {
-                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                    world.modules.on_map_change(world, &mut accounts, &name);
                 }
                 let deliveries =
                     apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
@@ -4194,30 +4160,13 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     return "fail enter first\n".to_string();
                 };
                 match role.dialog.take() {
-                    None | Some(ActiveDialog::AdminCardNumber(_)) | Some(ActiveDialog::GiveItem { .. }) => {
+                    None | Some(ActiveDialog::GiveItem { .. }) => {
                         return "dlg_close\nok choose\n".to_string()
                     }
-                    #[cfg(feature = "simbot")]
-                    Some(ActiveDialog::Select { script, .. }) if script == "simbot_card" => {
+                    Some(ActiveDialog::Module(dialog)) => {
                         drop(accounts);
-                        let resp = crate::simbot::bot_card::handle_bot_card_action(world, &name, idx);
-                        return format!("dlg_close\nmsg {resp}\nok dlg\n");
-                    }
-                    Some(ActiveDialog::AdminCard(dialog)) => {
-                        if !active {
-                            role.dialog = Some(ActiveDialog::AdminCard(dialog));
-                            return "dlg_close\nfail admin_card_denied\n".into();
-                        }
-                        let (reply, changed, global_news) =
-                            crate::admin_card::choose(role, world, &name, dialog, idx);
-                        drop(accounts);
-                        if let Some(news) = global_news {
-                            broadcast_global_news(world, &news);
-                        }
-                        if changed {
-                            save_account_snapshot(world, &name);
-                        }
-                        return reply;
+                        let choice = crate::module::Choice { account: &name, data: dialog.data, index: idx, active };
+                        return world.modules.choose(world, dialog.module, choice);
                     }
                     Some(ActiveDialog::Talk {
                         script,
@@ -4287,14 +4236,14 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,
                 );
                 out.push_str("ok choose\n");
                 if prev_world != role.world {
-                    crate::trade::close_for_player_locked(world, &mut accounts, &name, "map_change");
+                    world.modules.on_map_change(world, &mut accounts, &name);
                 }
                 let deliveries =
                     apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
@@ -5852,23 +5801,11 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             };
             crate::team::command(world, &name, verb, &mut parts)
         }
-        "trade" | "trade_accept" | "trade_decline" | "trade_offer" | "trade_move" | "trade_remove"
-        | "trade_cash" | "trade_lock" | "trade_unlock" | "trade_confirm" | "trade_unconfirm"
-        | "trade_cancel" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let (reply, save_accts) = crate::trade::command(world, &name, verb, &mut parts);
-            for acct in save_accts {
-                save_account_snapshot(world, &acct);
-            }
-            reply
-        }
         "pickup" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể nhặt vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(drop_id) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -5934,7 +5871,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let mut out = String::new();
                 match picked.kind {
                     GroundKind::Money(amt) => {
-                        let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, amt) else {
+                        let Some(next_cash) = crate::item::checked_add_cash(role.stats.cash, amt) else {
                             ground.insert(pos, picked);
                             return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
                         };
@@ -6025,7 +5962,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             out.push_str(&format!("msg Nhặt được [{}]!\n", item.name));
                             out.push_str(&role.stats.stat_line(&world.player_tables));
                             role.stat_dirty = false;
-                            out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+                            out.push_str(&world.modules.status_lines(role));
                         } else {
                             let iname = item.name.clone();
                             match role.stats.add_to_bag(item) {
@@ -6133,31 +6070,11 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             save_account_snapshot(world, &name);
             reply
         }
-        "enchase" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let reply = crate::enchase::request(world, &name, parts);
-            save_account_snapshot(world, &name);
-            reply
-        }
-        "enchase_preview" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            crate::enchase::preview(world, &name, parts)
-        }
-        "itemdesc" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            crate::enchase::describe(world, &name, parts.next())
-        }
         "dropitem" => {
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể vứt vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6172,13 +6089,12 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if role.stats.is_dead() {
                     return "fail player_dead\n".to_string();
                 }
-                #[cfg(feature = "simbot")]
                 if role
                     .stats
                     .bag
                     .iter()
                     .find(|i| i.uid == uid)
-                    .is_some_and(crate::simbot::bot_card::is_bot_bound_instance)
+                    .is_some_and(|item| world.modules.is_bound(item))
                 {
                     return "msg Vật phẩm cố định không thể vứt bỏ!\nfail bound_item\n".to_string();
                 }
@@ -6319,32 +6235,6 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             }
             "ok shop_close\n".to_string()
         }
-        "dlg_number" => {
-            let Some(name) = account.clone() else {
-                return "fail login first\n".to_string();
-            };
-            let number = parts.next().and_then(|v| v.parse::<i32>().ok());
-            let mut accounts = world.accounts.lock().expect("accounts");
-            let Some(record) = accounts.get_mut(&name) else {
-                return "fail enter first\n".to_string();
-            };
-            let active = record.active_session == Some(session_id);
-            let Some(role) = record.role.as_mut() else {
-                return "fail enter first\n".to_string();
-            };
-            if !active || !matches!(role.dialog, Some(ActiveDialog::AdminCardNumber(_))) {
-                return "fail dlg_number\n".to_string();
-            }
-            let Some(ActiveDialog::AdminCardNumber(prompt)) = role.dialog.take() else {
-                return "fail dlg_number\n".to_string();
-            };
-            let (reply, changed) = crate::admin_card::answer_number(role, world, &name, prompt, number);
-            drop(accounts);
-            if changed {
-                save_account_snapshot(world, &name);
-            }
-            reply
-        }
         "dialog_close" => {
             if let Some(name) = account.clone() {
                 let mut accounts = world.accounts.lock().expect("accounts");
@@ -6403,7 +6293,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể cất vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6447,7 +6337,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể lấy vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6491,7 +6381,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể di chuyển vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6562,7 +6452,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể tách vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6600,7 +6490,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể trang bị từ Rương khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -6643,7 +6533,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(req) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
                 return "fail box_deposit <amount>\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể gửi tiền khi đang giao dịch!\nfail trading\n".to_string();
             }
             let out = {
@@ -6662,7 +6552,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if amt <= 0 {
                     return "msg Không đủ ngân lượng để gửi vào Rương.\nfail no_cash\n".to_string();
                 }
-                let Some(next_store) = crate::trade::checked_add_cash(role.stats.store_cash, amt) else {
+                let Some(next_store) = crate::item::checked_add_cash(role.stats.store_cash, amt) else {
                     return "msg Ngân lượng trong Rương đã đầy!\nfail cash_overflow\n".to_string();
                 };
                 role.stats.cash -= amt;
@@ -6683,7 +6573,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(req) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
                 return "fail box_withdraw <amount>\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể rút tiền khi đang giao dịch!\nfail trading\n".to_string();
             }
             let out = {
@@ -6702,7 +6592,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if amt <= 0 {
                     return "msg Không đủ ngân lượng trong Rương để rút.\nfail no_cash\n".to_string();
                 }
-                let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, amt) else {
+                let Some(next_cash) = crate::item::checked_add_cash(role.stats.cash, amt) else {
                     return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
                 };
                 role.stats.store_cash -= amt;
@@ -6721,7 +6611,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể sử dụng vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let out = {
@@ -6802,7 +6692,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     outcome,
                     role,
                     &world.player_tables,
-                    &world.quest_guide,
+                    &world.modules,
                     &world.item_catalog,
                     &world.next_uid,
                     &mut out,
@@ -7576,11 +7466,8 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 }
             }
             if channel == "near" {
-                #[cfg(feature = "simbot")]
-                {
-                    drop(accounts);
-                    let _ = crate::simbot::bot_card::respond_to_player_chat(world, &name, &clean);
-                }
+                drop(accounts);
+                world.modules.on_near_chat(world, &name, &clean);
             }
             format!("{line}\nok say\n")
         }
@@ -7588,7 +7475,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể dùng thuốc khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(slot) = parts.next().and_then(parse_quick_slot) else {
@@ -7711,7 +7598,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể sử dụng vật phẩm khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -7736,20 +7623,9 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(idx) = role.stats.bag.iter().position(|i| i.uid == uid) else {
                     return "fail no_item\n".to_string();
                 };
-                if crate::admin_card::is_card(&role.stats.bag[idx]) {
-                    return if active {
-                        crate::admin_card::open(role, world, &name, uid)
-                    } else {
-                        "fail admin_card_denied\n".into()
-                    };
-                }
-                #[cfg(feature = "simbot")]
-                if crate::simbot::bot_card::is_bot_card(&role.stats.bag[idx]) {
-                    return if active && crate::simbot::is_gm_account(world, &name) {
-                        crate::simbot::bot_card::open_dialog_reply(role)
-                    } else {
-                        "fail bot_card_denied\n".into()
-                    };
+                let item = role.stats.bag[idx].clone();
+                if let Some(reply) = world.modules.use_item(world, role, &name, &item, active) {
+                    return reply;
                 }
                 let item_genre = role.stats.bag[idx].genre;
                 if item_genre == ITEM_GENRE_TOWNPORTAL {
@@ -7836,7 +7712,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể thay đổi ô nhanh khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(slot) = parts.next().and_then(parse_quick_slot) else {
@@ -7899,7 +7775,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể thay đổi ô nhanh khi đang giao dịch!\nfail trading\n".to_string();
             }
             let (Some(src), Some(dst)) = (
@@ -7929,7 +7805,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Không thể thay đổi ô nhanh khi đang giao dịch!\nfail trading\n".to_string();
             }
             let Some(slot) = parts.next().and_then(parse_quick_slot) else {
@@ -7954,7 +7830,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Đang giao dịch, không thể bán vật phẩm!\nfail trading\n".to_string();
             }
             let Some(uid) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
@@ -7989,8 +7865,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(idx) = role.stats.bag.iter().position(|i| i.uid == uid) else {
                     return "msg Vật phẩm không còn trong hành trang.\nok sell fail\n".to_string();
                 };
-                #[cfg(feature = "simbot")]
-                if crate::simbot::bot_card::is_bot_bound_instance(&role.stats.bag[idx]) {
+                if world.modules.is_bound(&role.stats.bag[idx]) {
                     return "msg Vật phẩm cố định không thể bán!\nok sell fail\n".to_string();
                 }
                 if !role.stats.bag[idx].is_sellable() {
@@ -8005,7 +7880,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     }
                 };
                 let gain = role.stats.bag[idx].sell_price_for_qty(sell_qty);
-                let Some(next_cash) = crate::trade::checked_add_cash(role.stats.cash, gain) else {
+                let Some(next_cash) = crate::item::checked_add_cash(role.stats.cash, gain) else {
                     return "msg Ngân lượng mang theo đã đầy!\nfail cash_overflow\n".to_string();
                 };
                 let iname = if sell_qty == available {
@@ -8112,7 +7987,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Đang giao dịch, không thể bán vật phẩm!\nfail trading\n".to_string();
             }
             let reply = {
@@ -8135,7 +8010,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 role.stats.bag.retain(|it| {
                     if it.genre == crate::item::ITEM_GENRE_EQUIP && it.quality == 0 && it.is_sellable() {
                         let gain = it.sell_price();
-                        if let Some(next) = crate::trade::checked_add_cash(cash_cursor, gain) {
+                        if let Some(next) = crate::item::checked_add_cash(cash_cursor, gain) {
                             cash_cursor = next;
                             total_gain = total_gain.saturating_add(gain);
                             sold_count += 1;
@@ -8169,7 +8044,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(name) = account.clone() else {
                 return "fail login first\n".to_string();
             };
-            if crate::trade::is_trading(world, &name) {
+            if world.modules.is_busy(&name) {
                 return "msg Đang giao dịch, không thể mua vật phẩm!\nfail trading\n".to_string();
             }
             let Some(item_key) = parts.next() else {
@@ -8301,7 +8176,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             reply
         }
         "quit" => "bye\n".to_string(),
-        _ => "fail unknown\n".to_string(),
+        _ => world.modules.command(world, verb, account.as_deref(), session_id, &parts.collect::<Vec<_>>()),
     }
 }
 

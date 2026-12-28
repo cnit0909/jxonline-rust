@@ -6,7 +6,7 @@ use jx_data::DataRoot;
 use crate::{
     lua_vm::{run_script, ScriptPlayerView},
     player::{CharacterStats, PlayerTables},
-    quest_guide::parse_newworld_target,
+    region::parse_newworld_target,
     region::load_map,
     world::{load_worlds, WorldState},
 };

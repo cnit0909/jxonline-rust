@@ -714,11 +714,11 @@ fn settle(
 
 /// [`settle`] with the trade and ground locks. The caller holds `accounts`.
 pub fn settle_death(world: &World, accounts: &mut HashMap<String, Account>, victim: &str, killer: &str, now: u64) {
-    let trading = crate::trade::is_trading(world, victim);
+    let trading = world.modules.is_busy(victim);
     let seed = now ^ (fnv1a(victim) as u64) << 21 ^ fnv1a(killer) as u64;
     let falls = settle(accounts, &world.player_tables, victim, killer, trading, seed);
     crate::social::make_enemy_on_pk_death(accounts, victim, killer);
-    crate::trade::close_for_player_locked(world, accounts, victim, "dead");
+    world.modules.on_death(world, accounts, victim);
     let Some(v) = role(accounts, victim) else { return };
     let mut ground = world.ground_items.lock().expect("ground_items");
     for kind in falls {

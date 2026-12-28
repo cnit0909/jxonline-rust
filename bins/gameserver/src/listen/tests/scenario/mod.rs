@@ -170,7 +170,6 @@ impl ScenarioWorld {
         }
         let world = World {
             accounts: Default::default(),
-            admin_card_accounts: Default::default(),
             spawn_world: world_id,
             spawn_x: 1000,
             spawn_y: 1000,
@@ -179,14 +178,14 @@ impl ScenarioWorld {
             push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             goddess: None,
-            ladder: Default::default(),
             save_tx: None,
             tickets: Default::default(),
             online_count: Default::default(),
             bishop_tx: None,
             player_tables: tables,
             item_catalog: catalog,
-            quest_guide: QuestGuideIndex::build(&root, &[], &[], &HashMap::new()),
+            map_names: crate::map_names::MapNames::of_jx(&root, &[]),
+            modules: crate::module::Modules::of_jx(&root),
             root: Mutex::new(root),
             loaded_worlds: Default::default(),
             indoor_worlds: Default::default(),
@@ -200,7 +199,6 @@ impl ScenarioWorld {
             ground_items: Default::default(),
             next_uid: AtomicU32::new(1),
             obstacles,
-            trades: Default::default(),
             teams: Default::default(),
             missions: Default::default(),
             npc_script_params: Default::default(),
@@ -216,8 +214,6 @@ impl ScenarioWorld {
             map_rules: crate::map_rules::MapRules::of_jx(),
             safe_zones: Default::default(),
             toggle_gate_tids: Default::default(),
-            #[cfg(feature = "simbot")]
-            simbot: Default::default(),
         };
         Some(Self {
             world,

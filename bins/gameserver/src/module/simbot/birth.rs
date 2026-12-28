@@ -34,7 +34,7 @@ pub fn build_role(world: &World, profile: &BotProfile, arch: Option<&ArchetypeCo
         }
         None => {
             let fid = faction_id_from_str(&profile.faction).map(usize::from);
-            let series = fid.and_then(crate::admin_card::faction_series).unwrap_or((profile.bot_id % 5) as u8);
+            let series = fid.and_then(crate::module::admin_card::faction_series).unwrap_or((profile.bot_id % 5) as u8);
             let sex = (profile.bot_id / 5 % 2) as i32;
             let data = starter_role_data(&account_of(profile), &profile.name, series, sex, world.spawn_world);
             let mut role = load(&data);
@@ -42,7 +42,7 @@ pub fn build_role(world: &World, profile: &BotProfile, arch: Option<&ArchetypeCo
             role.stats.exp = profile.exp.min(role.stats.next_exp.max(1) as u64 - 1) as i32;
             role.stats.cash = profile.cash.max(0);
             if let Some(fid) = fid.filter(|_| role.stats.level >= FACTION_LEVEL) {
-                crate::admin_card::join_faction(&mut role, world, fid);
+                crate::module::admin_card::join_faction(&mut role, world, fid);
             }
             // Skills of a version 1 save. They were paid with points, so they do not come on top.
             for s in &profile.skills {

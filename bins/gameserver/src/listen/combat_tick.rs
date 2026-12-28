@@ -389,7 +389,7 @@ pub(super) fn apply_npc_death_rewards(
         out.push_str(&role.stats.skill_lines(&world.player_tables));
         out.push_str("skills_end\n");
     }
-    out.push_str(&world.quest_guide.protocol_lines(role.world, &role.stats));
+    out.push_str(&world.modules.status_lines(role));
     role.stat_dirty = true;
 }
 

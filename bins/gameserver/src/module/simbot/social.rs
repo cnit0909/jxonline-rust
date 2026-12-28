@@ -45,7 +45,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use crate::listen::{new_simbot_test_world, Account};
-    use crate::simbot::{handle_gm_command, SimbotHost};
+    use crate::module::simbot::{handle_gm_command, SimbotHost};
 
     #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
