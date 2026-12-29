@@ -69,6 +69,7 @@ pub enum UiSurfaceKind {
     StoreBoxPanel,
     EnchasePanel,
     TradePanel,
+    CompanionPanel,
     /// Kỳ Trân Các and its purchase box.
     KtcPanel,
     KtcCart,

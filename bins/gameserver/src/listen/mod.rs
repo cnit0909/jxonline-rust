@@ -1055,6 +1055,9 @@ pub(crate) struct World {
     pub(crate) frames: AtomicU64,
     next_session: AtomicU64,
     pub(crate) push_txs: Mutex<HashMap<u64, mpsc::Sender<String>>>,
+    /// When a session temporarily controls a recruited companion (`simbot_swap`),
+    /// maps `session_id -> original home account` so disconnect saves the real character.
+    pub(crate) swapped_home: Mutex<HashMap<u64, String>>,
     /// Last frame (18 FPS) each account/bot sent a world-channel message (`SendMsgInterval=60000`).
     /// Stored on `World` (not `Role`) so relogging never resets the cooldown.
     pub(crate) world_chat_last_tick: Mutex<HashMap<String, u64>>,
@@ -1590,6 +1593,7 @@ fn build_world(
         frames: AtomicU64::new(0),
         next_session: AtomicU64::new(1),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess,
@@ -1869,7 +1873,28 @@ pub(crate) fn escrowed_data(world: &World, acct: &str) -> Vec<ItemData> {
 
 fn disconnect_session(world: &World, account: Option<&str>, session_id: u64) {
     world.push_txs.lock().expect("push_txs").remove(&session_id);
-    let Some(acct_name) = account else { return };
+    // If this session was swapped into a companion, detach the bot safely and
+    // run normal disconnect/save against the player's home account instead.
+    let swapped_home = world.swapped_home.lock().expect("swapped_home").remove(&session_id);
+    let acct_name_owned: String;
+    let acct_name: &str = if let Some(home) = swapped_home {
+        if let Some(bot_acct) = account {
+            let mut accounts = world.accounts.lock().expect("accounts");
+            if let Some(bot) = accounts.get_mut(bot_acct) {
+                if bot.active_session == Some(session_id) {
+                    bot.active_session = None;
+                }
+            }
+            if let Some(h) = accounts.get_mut(&home) {
+                h.active_session = Some(session_id);
+            }
+        }
+        acct_name_owned = home;
+        &acct_name_owned
+    } else {
+        let Some(a) = account else { return };
+        a
+    };
     {
         let accounts = world.accounts.lock().expect("accounts");
         let active = accounts

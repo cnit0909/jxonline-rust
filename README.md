@@ -46,6 +46,26 @@ Lệnh GM:
 | `simbot quest <bot> da_tau` | Cho bot làm Dã Tẩu ngay |
 | `simbot quest <bot> stop` | Dừng nhiệm vụ của bot |
 
+### Đội bot (đồng đội riêng)
+
+Cho phép tài khoản GM chiêu mộ và điều khiển đội hình tối đa **7 đồng đội** (chạy được cả khi `target_online: 0`, `online_min: 0`).
+
+- **Mở cửa sổ:** nhấn phím **`U`** trong game (đóng bằng `Esc`). Có thể dùng trực tiếp cửa sổ `C`, `K`, `F4` khi chọn/đổi sang đồng đội.
+- **Lệnh đội trong cửa sổ `U`:** nút **Triệu hồi**, **Theo** (`follow`/`stay` trong 280px quanh mốc ra lệnh) và **Đánh** (`attack`/`hold` - giữ hồi máu, buff và uống thuốc khi `hold`).
+- **Cấp lãnh đạo cần để gọi bot** (theo `level_lead_exp.txt`, người chơi thật trong đội giữ chỗ riêng):
+
+| Số bot trong đội | Cấp lãnh đạo tối thiểu |
+|---|---|
+| 3 bot | Cấp 1 (1-5) |
+| 4 bot | Cấp 6 (6-11) |
+| 5 bot | Cấp 12 (12-18) |
+| 6 bot | Cấp 19 (19-26) |
+| 7 bot | Cấp 27 trở lên |
+
+- **Lưu ý:** chủ đội phải vào môn phái trước khi triệu hồi đồng đội có phái (`KTeam::CheckAddCondition`). Đồng đội luôn được lưu riêng và không chịu giới hạn `target_online` của bot thế giới.
+- **Lệnh nhanh:** `simbot_recruit <faction> <level>`, `simbot_summon`, `simbot_order <follow|stay|attack|hold>`, `simbot_swap <bot_id>`, `simbot_unswap`, `simbot_toggle <bot_id> <0|1>`, `simbot_reset_stats <bot_id>`, `simbot_reset_skills <bot_id>`.
+
+
 ## Chạy server bằng Podman hoặc Docker
 
 Cần Podman kèm compose provider (`podman-compose` hoặc Docker Compose), hoặc

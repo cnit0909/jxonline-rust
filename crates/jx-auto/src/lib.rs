@@ -8,12 +8,32 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod datau;
+pub mod storage;
+
 pub const MSG_EMERGENCY_PORTAL: &str =
     "Auto: Sinh lực nguy kịch & hết thuốc — tự dùng Thổ Địa Phù hồi thành!";
+pub const MSG_PORTAL_LIFE_LESS: &str =
+    "Auto: Sinh lực dưới ngưỡng cài đặt — tự dùng Thổ Địa Phù hồi thành!";
+pub const MSG_PORTAL_MANA_LESS: &str =
+    "Auto: Nội lực dưới ngưỡng cài đặt — tự dùng Thổ Địa Phù hồi thành!";
+pub const MSG_PORTAL_NO_BLOOD: &str =
+    "Auto: Hết bình sinh lực — tự dùng Thổ Địa Phù hồi thành!";
+pub const MSG_PORTAL_NO_MANA: &str =
+    "Auto: Hết bình nội lực — tự dùng Thổ Địa Phù hồi thành!";
+pub const MSG_PORTAL_HIGH_MONEY: &str =
+    "Auto: Ngân lượng vượt ngưỡng — tự dùng Thổ Địa Phù hồi thành!";
+pub const MSG_PORTAL_DAMAGED_EQUIP: &str =
+    "Auto: Trang bị sắp hỏng — tự dùng Thổ Địa Phù hồi thành!";
+pub const MSG_PORTAL_BAG_FULL: &str =
+    "Auto: Hành trang sắp đầy — tự dùng Thổ Địa Phù hồi thành!";
+pub const MSG_RETURN_FROM_PORTAL: &str =
+    "Auto: Quay lại bãi luyện công qua Thổ Địa Phù!";
 pub const MSG_SAFE_ZONE: &str =
     "Auto: Bạn đang trong khu an toàn — hãy ra ngoài thành hoặc đi Xa Phu tới bản đồ luyện công.";
 
 pub const POTION_COOLDOWN_SECS: f32 = 0.85;
+pub const ANTI_POISON_COOLDOWN_SECS: f32 = 1.0;
 pub const BUFF_COOLDOWN_SECS: f32 = 24.0;
 pub const PICKUP_COOLDOWN_SECS: f32 = 0.6;
 pub const STUCK_TIMEOUT_SECS: f32 = 4.0;
@@ -53,26 +73,177 @@ impl PickupFilter {
 #[serde(default)]
 pub struct AutoConfig {
     pub radius: f32,
+    // --- Recovery (Tab 1: Phục hồi, VLOFFLINE `UiAutoPlay.ini`) ---
+    /// `LifeChecker`: enable HP potion drinking.
+    pub life_enabled: bool,
+    /// `LifeEdit1`: flat HP threshold (0 = disabled).
+    pub life_val: i32,
+    /// `LifeEdit2`: HP percent threshold.
     pub hp_pct: i32,
+    /// `LifeEdit3`: cooldown between HP potions (ms).
+    pub life_cd_ms: u32,
+    /// `ManaChecker`: enable MP potion drinking.
+    pub mana_enabled: bool,
+    /// `ManaEdit1`: flat MP threshold (0 = disabled).
+    pub mana_val: i32,
+    /// `ManaEdit2`: MP percent threshold.
     pub mp_pct: i32,
+    /// `ManaEdit3`: cooldown between MP potions (ms).
+    pub mana_cd_ms: u32,
+    /// `ComboLife`: drink up to 3 quickbar potion slots in order until HP reaches `combo_life_stop_pct`.
+    pub combo_life_enabled: bool,
+    /// `ComboLife.StopPercent`.
+    pub combo_life_stop_pct: i32,
+    /// `ComboLife.GapMs`.
+    pub combo_life_gap_ms: u32,
+    /// Quickbar slots (1-based) used sequentially by ComboLife.
+    pub combo_life_slots: [u8; 3],
+    /// `OtherAntiPoisonCK` / `UsePoisonCK`: automatically use antidote when poisoned.
+    pub anti_poison: bool,
+    // --- Town Portal conditions (`TP*`) ---
+    /// Emergency Town Portal when HP <= 18% and both HP & dual potions are empty.
+    pub auto_portal: bool,
+    /// `TPLifeLessCK` / `TPLifeEdit`.
+    pub tp_life_less: bool,
+    pub tp_life_val: i32,
+    /// `TPManaLessCK` / `TPManaEdit`.
+    pub tp_mana_less: bool,
+    pub tp_mana_val: i32,
+    /// `TPNotMedicineBloodCK`.
+    pub tp_no_blood: bool,
+    /// `TPNotMedicineManaCK`.
+    pub tp_no_mana: bool,
+    /// `TPHightMoneyCK` / `TPHightMoneyEdit` (in vạn = 10,000 lượng).
+    pub tp_high_money: bool,
+    pub tp_high_money_van: i32,
+    /// `TPDamageEquipCK` / `TPDamageEquipEdit`.
+    pub tp_damage_equip: bool,
+    pub tp_damage_dur: i32,
+    /// `TPNotEquipmentChecker`: portal when bag free cells <= `tp_bag_free_min`.
+    pub tp_bag_full: bool,
+    pub tp_bag_free_min: i32,
+    /// `OtherReturnFromPortalCK` / `OtherReturnFromPortalEdit`.
+    pub return_from_portal: bool,
+    pub return_from_portal_secs: u32,
+    // --- Other tabs ---
     pub auto_buff: bool,
     pub pickup: PickupFilter,
     pub return_to_anchor: bool,
-    pub auto_portal: bool,
+}
+
+impl AutoConfig {
+    /// Safe default configuration used on first launch and Reset Auto (#675):
+    /// all silver-spending, item-selling, or risky auto-exit toggles are OFF.
+    pub fn safe_default() -> Self {
+        Self::default()
+    }
 }
 
 impl Default for AutoConfig {
     fn default() -> Self {
         Self {
             radius: 750.0,
+            life_enabled: true,
+            life_val: 0,
             hp_pct: 65,
+            life_cd_ms: 850,
+            mana_enabled: true,
+            mana_val: 0,
             mp_pct: 40,
+            mana_cd_ms: 850,
+            combo_life_enabled: false,
+            combo_life_stop_pct: 85,
+            combo_life_gap_ms: 300,
+            combo_life_slots: [1, 3, 2],
+            anti_poison: false,
+            auto_portal: false,
+            tp_life_less: false,
+            tp_life_val: 0,
+            tp_mana_less: false,
+            tp_mana_val: 0,
+            tp_no_blood: false,
+            tp_no_mana: false,
+            tp_high_money: false,
+            tp_high_money_van: 100,
+            tp_damage_equip: false,
+            tp_damage_dur: 5,
+            tp_bag_full: false,
+            tp_bag_free_min: 0,
+            return_from_portal: false,
+            return_from_portal_secs: 5,
             auto_buff: true,
             pickup: PickupFilter::All,
             return_to_anchor: true,
-            auto_portal: false,
         }
     }
+}
+
+/// Reason a Town Portal was triggered by Auto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortalTrigger {
+    EmergencyLowHp,
+    LifeLess,
+    ManaLess,
+    NoBloodPotion,
+    NoManaPotion,
+    HighMoney,
+    DamagedEquip,
+    BagFull,
+}
+
+impl PortalTrigger {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::EmergencyLowHp => MSG_EMERGENCY_PORTAL,
+            Self::LifeLess => MSG_PORTAL_LIFE_LESS,
+            Self::ManaLess => MSG_PORTAL_MANA_LESS,
+            Self::NoBloodPotion => MSG_PORTAL_NO_BLOOD,
+            Self::NoManaPotion => MSG_PORTAL_NO_MANA,
+            Self::HighMoney => MSG_PORTAL_HIGH_MONEY,
+            Self::DamagedEquip => MSG_PORTAL_DAMAGED_EQUIP,
+            Self::BagFull => MSG_PORTAL_BAG_FULL,
+        }
+    }
+}
+
+/// Evaluate all enabled Town Portal (`TP*`) conditions in priority order.
+pub fn check_town_portal(cfg: &AutoConfig, p: &AutoPlayer) -> Option<PortalTrigger> {
+    if p.hp <= 0 || p.fight_state == 0 {
+        return None;
+    }
+    let hp_pct = (p.hp * 100) / p.hp_max.max(1);
+    if cfg.auto_portal && hp_pct <= 18 && p.potions[0] == 0 && p.potions[2] == 0 {
+        return Some(PortalTrigger::EmergencyLowHp);
+    }
+    if cfg.tp_life_less && cfg.tp_life_val > 0 && p.hp < cfg.tp_life_val {
+        return Some(PortalTrigger::LifeLess);
+    }
+    if cfg.tp_mana_less && cfg.tp_mana_val > 0 && p.mp < cfg.tp_mana_val {
+        return Some(PortalTrigger::ManaLess);
+    }
+    if cfg.tp_no_blood && p.potions[0] <= 0 && p.potions[2] <= 0 {
+        return Some(PortalTrigger::NoBloodPotion);
+    }
+    if cfg.tp_no_mana && p.potions[1] <= 0 && p.potions[2] <= 0 {
+        return Some(PortalTrigger::NoManaPotion);
+    }
+    if cfg.tp_high_money && cfg.tp_high_money_van > 0 {
+        let threshold = (cfg.tp_high_money_van as i64).saturating_mul(10_000);
+        if (p.money as i64) > threshold {
+            return Some(PortalTrigger::HighMoney);
+        }
+    }
+    if cfg.tp_damage_equip {
+        if let Some(dur) = p.min_equip_durability {
+            if dur < cfg.tp_damage_dur {
+                return Some(PortalTrigger::DamagedEquip);
+            }
+        }
+    }
+    if cfg.tp_bag_full && p.bag_free_cells <= cfg.tp_bag_free_min {
+        return Some(PortalTrigger::BagFull);
+    }
+    None
 }
 
 /// Ephemeral runtime state of Auto-Play (not persisted).
@@ -80,7 +251,17 @@ impl Default for AutoConfig {
 pub struct AutoState {
     pub enabled: bool,
     pub anchor: Option<[f32; 2]>,
+    /// Legacy combined cooldown (kept in sync with `hp_potion_cd.max(mp_potion_cd)`).
     pub potion_cd: f32,
+    pub hp_potion_cd: f32,
+    pub mp_potion_cd: f32,
+    pub anti_poison_cd: f32,
+    pub combo_active: bool,
+    pub combo_step: u8,
+    pub combo_gap_cd: f32,
+    pub waiting_portal_return: bool,
+    pub portal_return_timer: f32,
+    pub saved_anchor: Option<[f32; 2]>,
     pub buff_cd: f32,
     pub pickup_cd: f32,
     pub stuck_target: Option<u32>,
@@ -97,12 +278,18 @@ impl AutoState {
         self.stuck_target = None;
         self.stuck_t = 0.0;
         self.blacklist.clear();
+        self.combo_active = false;
+        self.combo_step = 0;
+        self.combo_gap_cd = 0.0;
     }
 
     /// Toggle Auto on/off, anchoring at `pos` when enabling.
     pub fn toggle(&mut self, pos: [f32; 2]) -> bool {
         self.enabled = !self.enabled;
         self.reset_tracking();
+        self.waiting_portal_return = false;
+        self.portal_return_timer = 0.0;
+        self.saved_anchor = None;
         if self.enabled {
             self.anchor = Some(pos);
         }
@@ -143,6 +330,15 @@ pub struct AutoPlayer {
     pub fight_state: u8,
     /// `[hp, mp, dual]` quick potion counts.
     pub potions: [i32; 3],
+    pub is_poisoned: bool,
+    /// 1-based quickbar slot containing an available antidote potion, if any.
+    pub anti_poison_slot: Option<u8>,
+    /// Current money in lượng.
+    pub money: i32,
+    /// Lowest current durability across equipped repairable items.
+    pub min_equip_durability: Option<i32>,
+    /// Number of free cells in the player's main bag.
+    pub bag_free_cells: i32,
     pub is_jumping: bool,
     pub attack_cd: f32,
     pub attack_target: Option<u32>,
@@ -183,7 +379,8 @@ pub struct AutoInput<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AutoAction {
     UsePortal,
-    /// `1` = HP potion, `2` = MP potion, `3` = dual (HP+MP) potion.
+    ReturnFromPortal,
+    /// `1`-`9` quickbar potion slot (`1` = HP, `2` = MP, `3` = dual by default).
     UsePotion(u8),
     CastBuff {
         skill_id: u16,
@@ -224,7 +421,11 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
         return Vec::new();
     }
     let dt = input.dt.min(0.1).max(0.0);
-    state.potion_cd = (state.potion_cd - dt).max(0.0);
+    state.hp_potion_cd = (state.hp_potion_cd - dt).max(0.0);
+    state.mp_potion_cd = (state.mp_potion_cd - dt).max(0.0);
+    state.potion_cd = state.hp_potion_cd.max(state.mp_potion_cd);
+    state.anti_poison_cd = (state.anti_poison_cd - dt).max(0.0);
+    state.combo_gap_cd = (state.combo_gap_cd - dt).max(0.0);
     state.buff_cd = (state.buff_cd - dt).max(0.0);
     state.pickup_cd = (state.pickup_cd - dt).max(0.0);
     state.blacklist.retain(|_, ttl| {
@@ -236,26 +437,91 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
     let p = input.player;
     let mut actions = Vec::new();
 
-    // 1. ComboLife auto HP/MP potion drinker + emergency TownPortal
-    let hp_pct = (p.hp * 100) / p.hp_max.max(1);
-    let mp_pct = (p.mp * 100) / p.mp_max.max(1);
-    if cfg.auto_portal && hp_pct > 0 && hp_pct <= 18 && p.potions[0] == 0 && p.potions[2] == 0 {
-        state.enabled = false;
-        actions.push(AutoAction::UsePortal);
-        actions.push(AutoAction::SystemMessage(MSG_EMERGENCY_PORTAL));
+    // 0. Waiting in town to return via Town Portal (`ReturnFromPortal`)
+    if state.waiting_portal_return {
+        state.portal_return_timer -= dt;
+        if state.portal_return_timer <= 0.0 {
+            state.waiting_portal_return = false;
+            state.portal_return_timer = 0.0;
+            if let Some(saved) = state.saved_anchor.take() {
+                state.anchor = Some(saved);
+            }
+            state.warned_safe_zone = false;
+            actions.push(AutoAction::ReturnFromPortal);
+            actions.push(AutoAction::SystemMessage(MSG_RETURN_FROM_PORTAL));
+        }
         return actions;
     }
-    if state.potion_cd <= 0.0 {
+
+    // 1. Town Portal conditions (`TP*`) + Emergency TownPortal
+    let hp_pct = (p.hp * 100) / p.hp_max.max(1);
+    let mp_pct = (p.mp * 100) / p.mp_max.max(1);
+    if let Some(trigger) = check_town_portal(cfg, p) {
+        if cfg.return_from_portal {
+            state.waiting_portal_return = true;
+            state.portal_return_timer = cfg.return_from_portal_secs as f32;
+            state.saved_anchor = state.anchor;
+        } else {
+            state.enabled = false;
+        }
+        actions.push(AutoAction::UsePortal);
+        actions.push(AutoAction::SystemMessage(trigger.message()));
+        return actions;
+    }
+
+    // 1b. Anti-poison (`UsePoisonCK` / `OtherAntiPoisonCK`)
+    if cfg.anti_poison && p.is_poisoned && state.anti_poison_cd <= 0.0 {
+        if let Some(slot) = p.anti_poison_slot {
+            actions.push(AutoAction::UsePotion(slot));
+            state.anti_poison_cd = ANTI_POISON_COOLDOWN_SECS;
+        }
+    }
+
+    // 1c. ComboLife 3-slot sequential potion drinker or independent Life/Mana timers
+    let hp_low = (cfg.life_val > 0 && p.hp <= cfg.life_val) || hp_pct <= cfg.hp_pct;
+    let mp_low = (cfg.mana_val > 0 && p.mp <= cfg.mana_val) || mp_pct <= cfg.mp_pct;
+    if cfg.combo_life_enabled && cfg.life_enabled {
+        if hp_pct >= cfg.combo_life_stop_pct {
+            state.combo_active = false;
+            state.combo_step = 0;
+        } else if hp_low {
+            state.combo_active = true;
+        }
+        if state.combo_active && state.combo_gap_cd <= 0.0 {
+            let mut drank = false;
+            for offset in 0..3 {
+                let idx = (state.combo_step as usize + offset) % 3;
+                let slot = cfg.combo_life_slots[idx];
+                if (1..=3).contains(&slot) && p.potions[(slot - 1) as usize] > 0 {
+                    actions.push(AutoAction::UsePotion(slot));
+                    state.combo_step = ((idx + 1) % 3) as u8;
+                    state.combo_gap_cd = cfg.combo_life_gap_ms.max(50) as f32 / 1000.0;
+                    state.hp_potion_cd = state.combo_gap_cd;
+                    state.potion_cd = state.hp_potion_cd.max(state.mp_potion_cd);
+                    drank = true;
+                    break;
+                }
+            }
+            if !drank {
+                state.combo_active = false;
+            }
+        }
+    } else if cfg.life_enabled && state.hp_potion_cd <= 0.0 && hp_low {
         if hp_pct <= 35 && p.potions[2] > 0 {
             actions.push(AutoAction::UsePotion(3));
-            state.potion_cd = POTION_COOLDOWN_SECS;
-        } else if hp_pct <= cfg.hp_pct && p.potions[0] > 0 {
+            state.hp_potion_cd = cfg.life_cd_ms.max(100) as f32 / 1000.0;
+            state.potion_cd = state.hp_potion_cd.max(state.mp_potion_cd);
+        } else if p.potions[0] > 0 {
             actions.push(AutoAction::UsePotion(1));
-            state.potion_cd = POTION_COOLDOWN_SECS;
-        } else if mp_pct <= cfg.mp_pct && p.potions[1] > 0 {
-            actions.push(AutoAction::UsePotion(2));
-            state.potion_cd = POTION_COOLDOWN_SECS;
+            state.hp_potion_cd = cfg.life_cd_ms.max(100) as f32 / 1000.0;
+            state.potion_cd = state.hp_potion_cd.max(state.mp_potion_cd);
         }
+    }
+
+    if cfg.mana_enabled && state.mp_potion_cd <= 0.0 && mp_low && p.potions[1] > 0 {
+        actions.push(AutoAction::UsePotion(2));
+        state.mp_potion_cd = cfg.mana_cd_ms.max(100) as f32 / 1000.0;
+        state.potion_cd = state.hp_potion_cd.max(state.mp_potion_cd);
     }
 
     // 2. Periodic Auto-Buff (caller filters by HorseLimit & EqtLimit)
@@ -390,6 +656,11 @@ mod tests {
             mp_max: 100,
             fight_state: 1,
             potions: [5, 5, 5],
+            is_poisoned: false,
+            anti_poison_slot: None,
+            money: 0,
+            min_equip_durability: None,
+            bag_free_cells: 60,
             is_jumping: false,
             attack_cd: 0.0,
             attack_target: None,
@@ -429,10 +700,29 @@ mod tests {
             radius: 900.0,
             hp_pct: 55,
             mp_pct: 30,
+            life_val: 1200,
+            life_cd_ms: 600,
+            mana_val: 400,
+            mana_cd_ms: 1200,
+            combo_life_enabled: true,
+            combo_life_stop_pct: 90,
+            combo_life_gap_ms: 250,
+            anti_poison: true,
+            tp_life_less: true,
+            tp_life_val: 300,
+            tp_high_money: true,
+            tp_high_money_van: 50,
+            tp_damage_equip: true,
+            tp_damage_dur: 3,
+            tp_bag_full: true,
+            tp_bag_free_min: 2,
+            return_from_portal: true,
+            return_from_portal_secs: 8,
             auto_buff: false,
             pickup: PickupFilter::GoldAndMoney,
             return_to_anchor: false,
             auto_portal: true,
+            ..AutoConfig::default()
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let back: AutoConfig = serde_json::from_str(&json).unwrap();
@@ -442,6 +732,10 @@ mod tests {
         assert_eq!(partial.hp_pct, 80);
         assert_eq!(partial.radius, AutoConfig::default().radius);
         assert_eq!(partial.pickup, PickupFilter::All);
+        assert!(partial.life_enabled);
+        assert!(partial.mana_enabled);
+        assert!(!partial.tp_no_blood);
+        assert!(!partial.return_from_portal);
     }
 
     #[test]
@@ -647,5 +941,207 @@ mod tests {
         p.fight_state = 1;
         let _ = tick(&mut st, &input(&cfg, &p, &[], &[], &[]));
         assert!(!st.warned_safe_zone);
+    }
+
+    #[test]
+    fn independent_life_and_mana_thresholds_and_cooldowns() {
+        let mut cfg = AutoConfig::default();
+        cfg.life_val = 40;
+        cfg.hp_pct = 20;
+        cfg.life_cd_ms = 500;
+        cfg.mana_val = 30;
+        cfg.mp_pct = 10;
+        cfg.mana_cd_ms = 1200;
+        let mut st = state_on();
+        let mut p = player();
+        p.hp = 38; // above 20% but <= flat life_val 40
+        p.mp = 28; // above 10% but <= flat mana_val 30
+
+        // Both HP and MP trigger on the first tick with independent timers
+        assert_eq!(
+            tick(&mut st, &input(&cfg, &p, &[], &[], &[])),
+            vec![AutoAction::UsePotion(1), AutoAction::UsePotion(2)]
+        );
+        assert!((st.hp_potion_cd - 0.5).abs() < 0.01);
+        assert!((st.mp_potion_cd - 1.2).abs() < 0.01);
+
+        // After 0.6s, only HP potion can fire again; MP is still on cooldown
+        let mut inp = input(&cfg, &p, &[], &[], &[]);
+        inp.dt = 0.1;
+        for _ in 0..5 {
+            assert!(tick(&mut st, &inp).is_empty());
+        }
+        assert_eq!(tick(&mut st, &inp), vec![AutoAction::UsePotion(1)]);
+    }
+
+    #[test]
+    fn combo_life_cycles_three_slots_and_stops_at_threshold() {
+        let mut cfg = AutoConfig::default();
+        cfg.combo_life_enabled = true;
+        cfg.hp_pct = 60;
+        cfg.combo_life_stop_pct = 85;
+        cfg.combo_life_gap_ms = 200;
+        cfg.combo_life_slots = [1, 3, 2];
+        let mut st = state_on();
+        let mut p = player();
+        p.hp = 50;
+        p.potions = [5, 5, 5];
+
+        // 1st -> slot 1
+        assert_eq!(
+            tick(&mut st, &input(&cfg, &p, &[], &[], &[])),
+            vec![AutoAction::UsePotion(1)]
+        );
+        let mut inp = input(&cfg, &p, &[], &[], &[]);
+        inp.dt = 0.1;
+        assert!(tick(&mut st, &inp).is_empty()); // gap = 0.2s
+        // 2nd -> slot 3
+        assert_eq!(tick(&mut st, &inp), vec![AutoAction::UsePotion(3)]);
+
+        // Wait 0.2s, slot 3 empty check -> skip to slot 2
+        p.hp = 70; // still below stop_pct (85%) -> combo stays active!
+        let mut inp2 = input(&cfg, &p, &[], &[], &[]);
+        inp2.dt = 0.1;
+        assert!(tick(&mut st, &inp2).is_empty());
+        assert_eq!(tick(&mut st, &inp2), vec![AutoAction::UsePotion(2)]);
+
+        // Once HP reaches stop_pct (85%), combo stops and resets to step 0
+        p.hp = 85;
+        let mut inp3 = input(&cfg, &p, &[], &[], &[]);
+        inp3.dt = 0.1;
+        for _ in 0..3 {
+            assert!(tick(&mut st, &inp3).is_empty());
+        }
+        assert!(!st.combo_active);
+        assert_eq!(st.combo_step, 0);
+    }
+
+    #[test]
+    fn anti_poison_uses_antidote_slot_when_poisoned() {
+        let mut cfg = AutoConfig::default();
+        cfg.anti_poison = true;
+        let mut st = state_on();
+        let mut p = player();
+        p.is_poisoned = true;
+        p.anti_poison_slot = Some(4);
+
+        assert_eq!(
+            tick(&mut st, &input(&cfg, &p, &[], &[], &[])),
+            vec![AutoAction::UsePotion(4)]
+        );
+        // Cooldown prevents spamming antidote
+        assert!(tick(&mut st, &input(&cfg, &p, &[], &[], &[])).is_empty());
+    }
+
+    #[test]
+    fn town_portal_triggers_every_condition_individually() {
+        let mut p = player();
+        p.potions = [5, 5, 5];
+
+        // 1. Safe zone never triggers
+        let mut cfg = AutoConfig::default();
+        cfg.tp_no_blood = true;
+        p.fight_state = 0;
+        p.potions = [0, 0, 0];
+        assert_eq!(check_town_portal(&cfg, &p), None);
+        p.fight_state = 1;
+        p.potions = [5, 5, 5];
+
+        // 2. LifeLess
+        let mut cfg = AutoConfig::default();
+        cfg.tp_life_less = true;
+        cfg.tp_life_val = 500;
+        p.hp = 450;
+        p.hp_max = 1000;
+        assert_eq!(check_town_portal(&cfg, &p), Some(PortalTrigger::LifeLess));
+
+        // 3. ManaLess
+        let mut cfg = AutoConfig::default();
+        cfg.tp_mana_less = true;
+        cfg.tp_mana_val = 200;
+        p.mp = 150;
+        p.mp_max = 500;
+        assert_eq!(check_town_portal(&cfg, &p), Some(PortalTrigger::ManaLess));
+
+        // 4. NoBloodPotion
+        let mut cfg = AutoConfig::default();
+        cfg.tp_no_blood = true;
+        p.potions = [0, 5, 0];
+        assert_eq!(check_town_portal(&cfg, &p), Some(PortalTrigger::NoBloodPotion));
+
+        // 5. NoManaPotion
+        let mut cfg = AutoConfig::default();
+        cfg.tp_no_mana = true;
+        p.potions = [5, 0, 0];
+        assert_eq!(check_town_portal(&cfg, &p), Some(PortalTrigger::NoManaPotion));
+
+        // 6. HighMoney (in vạn = 10,000 lượng)
+        let mut cfg = AutoConfig::default();
+        cfg.tp_high_money = true;
+        cfg.tp_high_money_van = 50;
+        p.money = 500_001;
+        assert_eq!(check_town_portal(&cfg, &p), Some(PortalTrigger::HighMoney));
+        p.money = 500_000;
+        assert_eq!(check_town_portal(&cfg, &p), None);
+
+        // 7. DamagedEquip
+        let mut cfg = AutoConfig::default();
+        cfg.tp_damage_equip = true;
+        cfg.tp_damage_dur = 5;
+        p.min_equip_durability = Some(4);
+        assert_eq!(check_town_portal(&cfg, &p), Some(PortalTrigger::DamagedEquip));
+        p.min_equip_durability = Some(5);
+        assert_eq!(check_town_portal(&cfg, &p), None);
+
+        // 8. BagFull
+        let mut cfg = AutoConfig::default();
+        cfg.tp_bag_full = true;
+        cfg.tp_bag_free_min = 2;
+        p.bag_free_cells = 2;
+        assert_eq!(check_town_portal(&cfg, &p), Some(PortalTrigger::BagFull));
+        p.bag_free_cells = 3;
+        assert_eq!(check_town_portal(&cfg, &p), None);
+    }
+
+    #[test]
+    fn return_from_portal_keeps_auto_enabled_and_restores_anchor() {
+        let mut cfg = AutoConfig::default();
+        cfg.tp_no_blood = true;
+        cfg.return_from_portal = true;
+        cfg.return_from_portal_secs = 1;
+        let mut st = AutoState::default();
+        st.toggle([123.0, 456.0]);
+
+        let mut p = player();
+        p.potions = [0, 5, 0];
+        let acts = tick(&mut st, &input(&cfg, &p, &[], &[], &[]));
+        assert!(st.enabled);
+        assert!(st.waiting_portal_return);
+        assert_eq!(st.saved_anchor, Some([123.0, 456.0]));
+        assert_eq!(
+            acts,
+            vec![
+                AutoAction::UsePortal,
+                AutoAction::SystemMessage(MSG_PORTAL_NO_BLOOD)
+            ]
+        );
+
+        // Simulate arriving in town and waiting 1.0s
+        p.fight_state = 0;
+        let mut inp = input(&cfg, &p, &[], &[], &[]);
+        inp.dt = 0.1;
+        for _ in 0..9 {
+            assert!(tick(&mut st, &inp).is_empty());
+        }
+        assert_eq!(
+            tick(&mut st, &inp),
+            vec![
+                AutoAction::ReturnFromPortal,
+                AutoAction::SystemMessage(MSG_RETURN_FROM_PORTAL)
+            ]
+        );
+        assert!(!st.waiting_portal_return);
+        assert_eq!(st.anchor, Some([123.0, 456.0]));
+        assert!(st.enabled);
     }
 }

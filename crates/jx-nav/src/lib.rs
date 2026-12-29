@@ -2,6 +2,8 @@
 //!
 //! All points are scene coordinates; a cell is 32 x 32 scene units.
 
+pub mod world_graph;
+
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs::File;

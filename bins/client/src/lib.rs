@@ -38,6 +38,7 @@ mod pathfind;
 mod pixel_snap;
 mod pregame_ui;
 mod quest_ui;
+mod companion_ui;
 mod rank_ui;
 mod rich_text;
 mod skill_layout;
@@ -324,7 +325,7 @@ struct PlayerHpFill {
 }
 
 #[derive(Component)]
-struct PlayerNameTag;
+pub(crate) struct PlayerNameTag;
 
 #[derive(Component)]
 pub(crate) struct NpcMark {
@@ -1237,6 +1238,7 @@ fn spawn_net_reader(
                         || l == "skills_end"
                         || l.starts_with("quest ")
                         || l.starts_with("note ")
+                        || l.starts_with("companion_")
                         || l == "quests_end"
                         || l.starts_with("ladder")
                         || l.starts_with("hit ")
@@ -2199,6 +2201,8 @@ fn network(
             f.phase = char_ui::LoginPhase::InGame;
             f.in_game = true;
             char_ui.busy = false;
+            p0.auto.load_for_character(&f.account, &f.role, &mut chat);
+            p0.ui_dirty = true;
             let _ = net.tx.send("stats".into());
             let _ = net.tx.send("skills".into());
             let _ = net.tx.send("inv".into());
@@ -2518,6 +2522,11 @@ fn handle_warp(
         p.obj_target = None;
         p.moving = false;
         p.sitting = false;
+        p.attack_anim_t = 0.0;
+        p.attack_anim_init = false;
+        p.attack_anim_action = None;
+        p.attack_cd = 0.0;
+        p.melee_combo_left = 0;
         if !world_changed && (new_pos - prev_pos).length() <= 512.0 {
             if let Some(goal) = old_goal {
                 minimap_state.pending_move_target = Some(goal);
@@ -2629,10 +2638,17 @@ fn send_actions(
         }
     }
     if let Some(stat) = actions.add_stat.take() {
-        let _ = net.tx.send(format!("addstat {stat} 1"));
+        let fill = std::mem::take(&mut actions.add_stat_fill);
+        let amt = if fill { stats.attr_pts.max(1) } else { 1 };
+        let _ = net.tx.send(format!("addstat {stat} {amt}"));
     }
     if let Some(sid) = actions.add_skill.take() {
-        let _ = net.tx.send(format!("addskill {sid}"));
+        let fill = std::mem::take(&mut actions.add_skill_fill);
+        if fill {
+            let _ = net.tx.send(format!("addskill {sid} fill"));
+        } else {
+            let _ = net.tx.send(format!("addskill {sid}"));
+        }
     }
     if std::mem::take(&mut actions.toggle_pk) {
         let _ = net.tx.send("pk".to_string());
@@ -4688,6 +4704,7 @@ fn animate_player(
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
     mut player: Query<&mut Player>,
+    companion: Option<Res<companion_ui::CompanionState>>,
     mut shadow_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PlayerShadow>, Without<PlayerPart>)>,
     mut part_q: Query<(&PlayerPart, &mut Sprite, &mut Transform, &mut Visibility), Without<PlayerShadow>>,
 ) {
@@ -4697,7 +4714,11 @@ fn animate_player(
     let Ok(mut p) = player.single_mut() else { return };
     p.hurt_flash_t = (p.hurt_flash_t - time.delta_secs()).max(0.0);
     p.stealth_t = (p.stealth_t - time.delta_secs()).max(0.0);
-    let my_sflags = remote.status_flags.get(&fnv1a_acct(&f.account)).copied().unwrap_or(0);
+    let my_sflags = remote
+        .status_flags
+        .get(&local_player_id(&f.account, companion.as_deref()))
+        .copied()
+        .unwrap_or(0);
     let my_stunned = (my_sflags & 4) != 0 && !dialog.dead && stats.hp > 0;
     if my_stunned {
         p.moving = false;
@@ -6168,6 +6189,14 @@ pub(crate) fn fnv1a_acct(acct: &str) -> u32 {
     hash
 }
 
+fn local_player_id(account: &str, companion: Option<&companion_ui::CompanionState>) -> u32 {
+    if let Some(bot_id) = companion.and_then(|c| c.viewing_id) {
+        fnv1a_acct(&format!("simbot:{bot_id}"))
+    } else {
+        fnv1a_acct(account)
+    }
+}
+
 fn sync_remote_players(
     mut commands: Commands,
     f: Res<Form>,
@@ -6175,6 +6204,7 @@ fn sync_remote_players(
     catalog: Res<hud_ui::SkillCatalog>,
     player_res: Res<PlayerRes>,
     audio: Res<audio::Audio>,
+    companion: Option<Res<companion_ui::CompanionState>>,
     mut remote: ResMut<RemotePlayers>,
     mut actions: ResMut<hud_ui::HudActions>,
     mut player_q: Query<&mut Player>,
@@ -6235,7 +6265,7 @@ fn sync_remote_players(
         actions.pending_hit_impacts.push((sid, pos));
     }
     let casts = std::mem::take(&mut remote.pending_casts);
-    let my_id = fnv1a_acct(&f.account);
+    let my_id = local_player_id(&f.account, companion.as_deref());
     for (id, act_str, dir, skill_id, dur, src, dst, srv, explicit_lv) in casts {
         let meta_opt = catalog.0.get(&skill_id);
         let is_melee_special = meta_opt.is_some_and(|m| m.skill_style == 1);
@@ -6681,7 +6711,7 @@ fn sync_remote_player_name_colors(
 
 /// Seconds for which another player still runs after its last new place: longer than the time
 /// between two reports of a player (0.05) or a bot (0.11).
-const REMOTE_MOVE_GRACE: f32 = 0.22;
+const REMOTE_MOVE_GRACE: f32 = 0.35;
 
 /// Another player runs only while it goes to a new place, never because of its reported state alone:
 /// a report can be late or lost, and then it would run on the spot.
@@ -6693,12 +6723,14 @@ fn remote_moves(dist: f32, move_grace: f32) -> bool {
 fn remote_step(from: Vec2, to: Vec2, speed: i32, dt: f32) -> Vec2 {
     let diff = to - from;
     let dist = diff.length();
-    if dist > 450.0 || dist <= 1.5 {
+    if dist > 450.0 || dist <= 0.5 {
         return to;
     }
-    let catchup = if dist > 32.0 { (dist / 32.0).min(3.5) } else { 1.0 };
-    let step = hud_ui::scene_step(diff, speed, dt * catchup);
-    if step.length() >= dist { to } else { from + step }
+    // Smoothly glide across ~110-180ms bot/player updates instead of racing to `to` and stalling.
+    let base_px_s = (speed.max(5) as f32) * hud_ui::GAME_FPS;
+    let gap_px_s = dist / 0.16;
+    let move_px = gap_px_s.clamp(base_px_s * 0.5, base_px_s * 1.6) * dt;
+    if move_px >= dist { to } else { from + diff * (move_px / dist) }
 }
 
 fn animate_remote_players(

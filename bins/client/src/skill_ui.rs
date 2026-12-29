@@ -171,6 +171,7 @@ fn put_in_slot(stats: &mut PlayerStats, catalog: &SkillCatalog, skill: &SkillEnt
 #[allow(clippy::too_many_arguments)]
 pub fn update_skill_ui(
     f: Res<Form>,
+    keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     audio: Res<Audio>,
     catalog: Res<SkillCatalog>,
@@ -226,7 +227,10 @@ pub fn update_skill_ui(
     audio.play_ui(UiSound::WndOpenClose);
     match hot {
         // The server checks the level and the limit of the skill.
-        SkillHit::Plus(i) => actions.add_skill = Some(shown[i].id),
+        SkillHit::Plus(i) => {
+            actions.add_skill = Some(shown[i].id);
+            actions.add_skill_fill = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        }
         SkillHit::Cell(i) => {
             let s = &shown[i];
             let right = s.id == KHINH_CONG || catalog.0.get(&s.id).is_some_and(|m| m.is_aura);

@@ -923,7 +923,7 @@ pub struct ActiveSkillState {
     pub remaining_secs: f32,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct PlayerStats {
     pub series: u8,
     pub level: i32,
@@ -1557,7 +1557,9 @@ pub struct HudActions {
     pub pending_buffs: Vec<u16>,
     pub cast_skill: Option<u16>,
     pub add_stat: Option<&'static str>,
+    pub add_stat_fill: bool,
     pub add_skill: Option<u16>,
+    pub add_skill_fill: bool,
     pub add_exp: Option<i32>,
     pub toggle_pk: bool,
     pub set_pk_mode: Option<u8>,
@@ -2695,12 +2697,8 @@ pub fn update_ui_input(
                 HudBtnAction::OpenShop => actions.open_shop = true,
                 HudBtnAction::UsePotion(_) => {}
                 HudBtnAction::AddStat(stat) => {
-                    if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
-                        let kind = crate::store_box_layout::MoneyMove::Stat(stat);
-                        p0.money_box = Some(crate::store_box_layout::MoneyPrompt::new(kind, stats.attr_pts));
-                    } else {
-                        actions.add_stat = Some(stat);
-                    }
+                    actions.add_stat = Some(stat);
+                    actions.add_stat_fill = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
                 }
             }
         }
@@ -3162,14 +3160,17 @@ mod tests {
             ));
             world.run_system_once(sync_button_states).expect("button states");
             world.run_system_once(update_ui_input).expect("click");
-            let (added, asked) = (world.resource::<HudActions>().add_stat, world.resource::<crate::p0_ui::P0State>().money_box);
-            let prompt = MoneyPrompt { kind: MoneyMove::Stat("dex"), amount: 0, max: 9 };
+            let (added, fill, asked) = (
+                world.resource::<HudActions>().add_stat,
+                world.resource::<HudActions>().add_stat_fill,
+                world.resource::<crate::p0_ui::P0State>().money_box,
+            );
             let want = match (key, points) {
-                (_, 0) => (None, None),
-                (None, _) => (Some("dex"), None),
-                (Some(_), _) => (None, Some(prompt)),
+                (_, 0) => (None, false, None),
+                (None, _) => (Some("dex"), false, None),
+                (Some(_), _) => (Some("dex"), true, None),
             };
-            assert_eq!((added, asked), want, "{key:?} with {points} points");
+            assert_eq!((added, fill, asked), want, "{key:?} with {points} points");
         }
     }
 

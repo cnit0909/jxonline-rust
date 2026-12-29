@@ -298,6 +298,11 @@ pub fn leave_party(world: &World, acct: &str) {
     leave_all(&mut People::new(&mut accounts), &mut teams, &world.player_tables, acct);
 }
 
+/// Clears the 1-second `team_invite` cooldown for system-driven companion joins (`simbot_summon` / `simbot_toggle`).
+pub fn clear_invite_cooldown(world: &World, acct: &str) {
+    world.teams.lock().expect("teams").last_invite.remove(acct);
+}
+
 /// Queue the snapshot of `acct`'s party for `acct` only (same role entered again on a new socket).
 pub fn resend_snapshot(people: &mut People, teams: &TeamManager, tables: &PlayerTables, acct: &str) {
     let Some(team) = teams.team_of(acct) else {

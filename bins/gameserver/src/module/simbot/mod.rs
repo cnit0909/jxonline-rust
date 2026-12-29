@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod birth;
 pub mod bot_card;
 pub mod client;
+pub mod companion;
 mod da_tau;
 pub mod gear;
 pub mod life;
@@ -69,10 +70,29 @@ impl ServerModule for SimbotModule {
     }
 
     fn commands(&self) -> &'static [&'static str] {
-        &["simbot_stall"]
+        &[
+            "simbot_stall",
+            "simbot_recruit",
+            "simbot_list",
+            "simbot_get",
+            "simbot_toggle",
+            "simbot_delete",
+            "simbot_summon",
+            "simbot_addstat",
+            "simbot_addskill",
+            "simbot_addskill_fill",
+            "simbot_reset_stats",
+            "simbot_reset_skills",
+            "simbot_gear",
+            "simbot_give_equip",
+            "simbot_unequip",
+        ]
     }
 
     fn command(&self, world: &World, call: &crate::module::Call) -> String {
+        if let Some(reply) = companion::handle_command(world, call) {
+            return reply;
+        }
         if call.name == "simbot_stall" {
             let Some(id) = call.args.first().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail simbot_stall <player_id>\n".into();
@@ -172,7 +192,7 @@ pub struct SimbotHost {
     pub spawned_accounts: HashSet<String>,
     pub last_lod: LodCounts,
     life: Life,
-    last_save_tick: u64,
+    pub(crate) last_save_tick: u64,
     /// Bots changed since the last save.
     pub(crate) dirty: bool,
     /// `bots.json` was read (or is absent). Before that nothing may be saved over it.
@@ -395,7 +415,7 @@ impl SimbotHost {
 
         let now_unix = unix_now();
         let is_ready = |b: &&BotProfile| b.quests.wait_until.get(quest::OFFLINE).is_none_or(|t| now_unix >= *t);
-        let desired_keys: HashSet<String> = self
+        let mut desired_keys: HashSet<String> = self
             .snapshot
             .bots
             .iter()
@@ -403,6 +423,11 @@ impl SimbotHost {
             .filter(is_ready)
             .map(|b| format!("{BOT_ACCOUNT_PREFIX}{}", b.bot_id))
             .collect();
+        // Player-recruited custom companions stay online regardless of circadian/population cap
+        // so `reconcile_online` never despawns them and drops them from the player's party.
+        for b in self.snapshot.bots.iter().filter(|b| b.archetype == "custom") {
+            desired_keys.insert(format!("{BOT_ACCOUNT_PREFIX}{}", b.bot_id));
+        }
 
         let to_remove: Vec<String> = self
             .spawned_accounts
@@ -414,11 +439,9 @@ impl SimbotHost {
             .snapshot
             .bots
             .iter()
-            .take(desired_online)
-            .filter(is_ready)
             .filter(|b| {
                 let k = format!("{BOT_ACCOUNT_PREFIX}{}", b.bot_id);
-                !self.spawned_accounts.contains(&k)
+                desired_keys.contains(&k) && !self.spawned_accounts.contains(&k)
             })
             .cloned()
             .collect();
@@ -644,7 +667,15 @@ impl SimbotHost {
             self.life.start_tick(&scene);
             self.life.quests.start_tick(self.snapshot.bots.iter().filter(|b| b.quests.active.is_some()).count());
             for (rank, bot) in self.snapshot.bots.iter_mut().enumerate() {
-                let tier = classify_lod(bot.world, rank, desired_online, &real_worlds);
+                let tier = if bot.archetype == "custom" {
+                    if real_worlds.contains(&bot.world) {
+                        LodTier::Active
+                    } else {
+                        LodTier::Background
+                    }
+                } else {
+                    classify_lod(bot.world, rank, desired_online, &real_worlds)
+                };
                 counts.record(tier);
                 // A player on the map sees each step. Without one, the bot decides less often.
                 let pace = match tier {
@@ -656,7 +687,12 @@ impl SimbotHost {
                     continue;
                 }
                 let key = account_of(bot);
-                let Some(role) = accounts.get_mut(&key).and_then(|a| a.role.as_mut()).filter(|r| r.is_simbot) else {
+                let Some(role) = accounts
+                    .get_mut(&key)
+                    .and_then(|a| (!a.active_session.is_some()).then_some(a))
+                    .and_then(|a| a.role.as_mut())
+                    .filter(|r| r.is_simbot)
+                else {
                     continue;
                 };
                 let lines = client::read_pending(role, &world.player_tables);
@@ -797,6 +833,7 @@ fn event_of(bot: &BotProfile, tick: u64, event: EventKind, reason: Option<Reason
 /// Commands run without the lock of the host, because a command can need it (near chat, Bot Card).
 pub fn tick(world: &World, now: u64) {
     let start = std::time::Instant::now();
+    companion::sync_custom_companions_to_leader(world);
     let cmds = match lock_host(world).as_mut() {
         Some(host) => host.plan_tick(world, now),
         None => return,
@@ -2161,7 +2198,7 @@ mod tests {
         for file in fs::read_dir(folder).unwrap() {
             let path = file.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap().to_string();
-            if name == "birth.rs" || path.is_dir() {
+            if name == "birth.rs" || name == "companion.rs" || path.is_dir() {
                 continue;
             }
             let text = fs::read_to_string(&path).unwrap();

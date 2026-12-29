@@ -3962,6 +3962,139 @@ fn point_ahead(x: i32, y: i32, dir: u8, dist: f64) -> (i32, i32) {
 /// Lays a trap in front of the caster, or at the feet when that spot is blocked. The original
 /// (`SKILL_MF_AtFirer`) always uses the feet; the project owner decided otherwise. It needs no target and gives no
 /// damage by itself: `tick_missiles` makes it explode when a monster comes near.
+/// Targeted ally cast (`cast <skill_id> @<player_id>`, `#716`): supports non-aura learned
+/// skills with `TargetAlly = 1` (e.g. `93` Từ Hàng Phổ Độ, `171`, `173`, `178`).
+fn cast_on_ally(world: &World, name: &str, skill_id: u16, target_pid: u32) -> String {
+    let now = world.frames.load(Ordering::Relaxed);
+    let mut accounts = world.accounts.lock().expect("accounts");
+    let Some(target_acct) = accounts
+        .iter()
+        .find(|(acct, a)| a.role.is_some() && crate::team::fnv1a(acct) == target_pid)
+        .map(|(acct, _)| acct.clone())
+    else {
+        return "fail target_not_found\n".to_string();
+    };
+    let (caster_world, cx, cy, caster_camp, caster_pk, caster_team, lv, sdef_clone, attribs, cost_type, skill_cost, range) = {
+        let Some(role) = accounts.get(name).and_then(|a| a.role.as_ref()) else {
+            return "fail enter first\n".to_string();
+        };
+        if role.stats.is_dead() {
+            return "fail player_dead\n".to_string();
+        }
+        if role.status.is_locked(now) {
+            return "fail stunned\n".to_string();
+        }
+        if role.stats.have_magic(skill_id) < 1 {
+            return "fail skill_not_learned\n".to_string();
+        }
+        let Some(d) = world.player_tables.skill_def(skill_id) else {
+            return "fail unknown_skill\n".to_string();
+        };
+        if d.is_aura || !d.target_ally {
+            return "fail not_ally_skill\n".to_string();
+        }
+        if let Err(err_msg) = d.check_horse(role.stats.horse) {
+            return format!("msg {err_msg}\nfail horse_limit\n");
+        }
+        if let Err(req_wp) = d.check_weapon(role.stats.equipped_weapon_code()) {
+            return format!(
+                "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
+            );
+        }
+        let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
+        let attribs = skill_attribs(world, d, lv);
+        let (cost_type, skill_cost, range) = {
+            let root = world.root.lock().expect("root");
+            let (ct, sc) = d.skill_cost_at_level(&root, lv);
+            let rng = world.player_tables.skill_range_at_level(&root, skill_id, lv) as f64;
+            (ct, sc, rng.max(d.attack_radius as f64))
+        };
+        if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
+            return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+        }
+        if let Err(code) = role.check_skill_cadence(skill_id, now) {
+            return format!("fail {code}\n");
+        }
+        (
+            role.world,
+            role.x,
+            role.y,
+            role.stats.camp,
+            role.stats.pk_mode,
+            role.team_id,
+            lv,
+            d.clone(),
+            attribs,
+            cost_type,
+            skill_cost,
+            range,
+        )
+    };
+    let (target_world, tx, ty) = {
+        let Some(target) = accounts.get(&target_acct).and_then(|a| a.role.as_ref()) else {
+            return "fail target_not_found\n".to_string();
+        };
+        if target.world != caster_world || target.stats.is_dead() {
+            return "fail target_unavailable\n".to_string();
+        }
+        if target_acct != name && !crate::aura::is_aura_ally(caster_camp, caster_pk, caster_team, target) {
+            return "fail not_ally\n".to_string();
+        }
+        if target_acct != name && range > 0.0 && scene_dist(cx, cy, target.x, target.y) > range {
+            return "fail too_far\n".to_string();
+        }
+        (target.world, target.x, target.y)
+    };
+
+    // Apply effect directly to the target ally.
+    let (bonus, frames) = crate::aura::extract_timed_bonus_from_attrs(&attribs);
+    let heal_val = attribs.get("lifereplenish_v").copied().unwrap_or_default();
+    let msg = {
+        let target = accounts.get_mut(&target_acct).and_then(|a| a.role.as_mut()).expect("checked");
+        if skill_id == 93 || (heal_val.0 > 0 && frames == 0) {
+            let cell = crate::replenish::cell_of(target_world, tx, ty);
+            target.stats.life_replenish.cast(skill_id, lv, &sdef_clone, heal_val, now, cell);
+            format!("Thi triển hỗ trợ lên đồng đội, hồi phục {} Sinh lực mỗi nhịp!", heal_val.0)
+        } else if frames > 0 && target.stats.apply_skill_state(skill_id, lv, frames) {
+            if bonus != crate::player::AuraStateBonus::default() {
+                target.stats.set_aura_bonus(skill_id, bonus);
+                target.stats.recalc_equip_bonuses(&world.player_tables);
+            }
+            target.stat_dirty = true;
+            "Thi triển võ công hỗ trợ lên đồng đội thành công!".to_string()
+        } else {
+            return "fail no_effect\n".to_string();
+        }
+    };
+
+    // Deduct caster cost and commit action/delay timers.
+    let caster_stat_line = {
+        let role = accounts.get_mut(name).and_then(|a| a.role.as_mut()).expect("checked");
+        if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+            return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+        }
+        let pre_action_frames = role.action_frames(&world.player_tables, skill_id, now).max(0) as u64;
+        role.action_ready_frame = now.saturating_add(pre_action_frames);
+        let pre_delay_frames = role.stats.skill_delay_frames(&world.player_tables, skill_id);
+        if pre_delay_frames > 0 {
+            role.skill_next_cast_frame
+                .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
+        } else {
+            role.skill_next_cast_frame.remove(&skill_id);
+        }
+        role.stat_dirty = true;
+        role.stats.stat_line_with_curse(
+            &world.player_tables,
+            role.status.curse_walk_speed_p(now),
+        )
+    };
+    let caster_hash = crate::team::fnv1a(name);
+    let cdir = accounts.get(name).and_then(|a| a.role.as_ref()).map_or(0, |r| r.dir);
+    let cast_line = format!("pcast {caster_hash} magic {cdir} {skill_id} 18 {cx} {cy} {tx} {ty}\n");
+    push_to_world_others_locked(&accounts, world, "", caster_world, &cast_line);
+    format!("msg {msg}\n{caster_stat_line}ok cast {skill_id} @{target_pid}\n")
+}
+
 fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
     let now = world.frames.load(Ordering::Relaxed);
     let mut accounts = world.accounts.lock().expect("accounts");
@@ -4094,6 +4227,92 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
         return "fail empty\n".to_string();
     };
     match verb {
+        "simbot_swap" => {
+            let Some(cur_acct) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let Some(id_str) = parts.next() else {
+                return "fail simbot_swap <bot_id>\n".to_string();
+            };
+            let Ok(bot_id) = id_str.parse::<u32>() else {
+                return "fail bad_bot_id\n".to_string();
+            };
+            let target_key = format!("simbot:{bot_id}");
+            let home = world
+                .swapped_home
+                .lock()
+                .expect("swapped_home")
+                .get(&session_id)
+                .cloned()
+                .unwrap_or_else(|| cur_acct.clone());
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let target_ok = accounts
+                .get(&target_key)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| r.is_simbot);
+            if !target_ok {
+                return "companion_msg Không tìm thấy đồng đội.\nfail companion_not_found\n".to_string();
+            }
+            if cur_acct != target_key {
+                if let Some(prev) = accounts.get_mut(&cur_acct) {
+                    if prev.active_session == Some(session_id) {
+                        prev.active_session = None;
+                    }
+                }
+                if let Some(next) = accounts.get_mut(&target_key) {
+                    next.active_session = Some(session_id);
+                }
+            }
+            let Some(role) = accounts.get(&target_key).and_then(|a| a.role.as_ref()) else {
+                return "fail companion_not_found\n".to_string();
+            };
+            let mut out = format!("companion_swapped {bot_id} {}\n", role.name);
+            out.push_str(&format!("warp {} {} {}\n", role.world, role.x, role.y));
+            out.push_str(&format!("ok {} {} {} {}\n", role.name, role.world, role.x, role.y));
+            out.push_str(&role.stats.stat_line(&world.player_tables));
+            out.push_str(&role.stats.skill_lines(&world.player_tables));
+            out.push_str("skills_end\n");
+            out.push_str(&role.stats.inv_lines());
+            out.push_str(&format!("companion_msg Đang điều khiển {} (skill, hành trang, thả đồ đầy đủ).\n", role.name));
+            out.push_str(&format!("ok simbot_swap {bot_id}\n"));
+            drop(accounts);
+            world.swapped_home.lock().expect("swapped_home").insert(session_id, home);
+            *account = Some(target_key);
+            return out;
+        }
+        "simbot_unswap" => {
+            let Some(home) = world.swapped_home.lock().expect("swapped_home").remove(&session_id) else {
+                return "companion_unswapped\nok simbot_unswap\n".to_string();
+            };
+            let cur_acct = account.clone();
+            let mut accounts = world.accounts.lock().expect("accounts");
+            if let Some(prev_key) = cur_acct.as_deref() {
+                if prev_key != home {
+                    if let Some(prev) = accounts.get_mut(prev_key) {
+                        if prev.active_session == Some(session_id) {
+                            prev.active_session = None;
+                        }
+                    }
+                }
+            }
+            if let Some(h) = accounts.get_mut(&home) {
+                h.active_session = Some(session_id);
+            }
+            let mut out = String::from("companion_unswapped\n");
+            if let Some(role) = accounts.get(&home).and_then(|a| a.role.as_ref()) {
+                out.push_str(&format!("warp {} {} {}\n", role.world, role.x, role.y));
+                out.push_str(&format!("ok {} {} {} {}\n", role.name, role.world, role.x, role.y));
+                out.push_str(&role.stats.stat_line(&world.player_tables));
+                out.push_str(&role.stats.skill_lines(&world.player_tables));
+                out.push_str("skills_end\n");
+                out.push_str(&role.stats.inv_lines());
+                out.push_str(&format!("companion_msg Đã về nhân vật chính: {}.\n", role.name));
+            }
+            out.push_str("ok simbot_unswap\n");
+            drop(accounts);
+            *account = Some(home);
+            return out;
+        }
         "login" => {
             let Some(name) = parts.next() else {
                 return "fail login <account> <password>\n".to_string();
@@ -4547,12 +4766,49 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(skill_id) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
                 return "fail addskill <id>\n".to_string();
             };
+            let fill = matches!(parts.next(), Some("fill"));
             let level_up_script = world
                 .player_tables
                 .skill_def(skill_id)
                 .map(|d| d.level_up_script.clone())
                 .unwrap_or_default();
-            let (reply, should_save) = if !level_up_script.is_empty() {
+            let (reply, should_save) = if fill {
+                let mut last_ok: Option<String> = None;
+                let mut first_fail: Option<String> = None;
+                for _ in 0..200 {
+                    let (r, ok) = if !level_up_script.is_empty() {
+                        add_skill_with_script(world, &name, skill_id, &level_up_script)
+                    } else {
+                        let mut accounts = world.accounts.lock().expect("accounts");
+                        let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                            return "fail enter first\n".to_string();
+                        };
+                        match role.stats.add_skill(skill_id, &world.player_tables) {
+                            Ok(_) => (
+                                format!(
+                                    "{}{}ok addskill {skill_id}\n",
+                                    role.stats.stat_line(&world.player_tables),
+                                    role.stats.skill_lines(&world.player_tables)
+                                ),
+                                true,
+                            ),
+                            Err(reason) => (format!("fail {reason}\n"), false),
+                        }
+                    };
+                    if ok {
+                        last_ok = Some(r);
+                    } else {
+                        if first_fail.is_none() {
+                            first_fail = Some(r);
+                        }
+                        break;
+                    }
+                }
+                match last_ok {
+                    Some(r) => (r, true),
+                    None => (first_fail.unwrap_or_else(|| "fail cannot_add\n".to_string()), false),
+                }
+            } else if !level_up_script.is_empty() {
                 add_skill_with_script(world, &name, skill_id, &level_up_script)
             } else {
                 let mut accounts = world.accounts.lock().expect("accounts");
@@ -5051,13 +5307,24 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(skill_id) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
                 return "fail cast <skill_id>\n".to_string();
             };
-            let ground_xy = match (parts.next(), parts.next()) {
+            let first_arg = parts.next();
+            let second_arg = parts.next();
+            let (target_player_id, ground_xy) = match (first_arg, second_arg) {
+                (Some(tok), None) if tok.starts_with('@') => {
+                    let Ok(pid) = tok[1..].parse::<u32>() else {
+                        return "fail bad_target\n".to_string();
+                    };
+                    (Some(pid), None)
+                }
                 (Some(xs), Some(ys)) => match (xs.parse::<i32>(), ys.parse::<i32>()) {
-                    (Ok(x), Ok(y)) => Some((x, y)),
+                    (Ok(x), Ok(y)) => (None, Some((x, y))),
                     _ => return "fail bad_coords\n".to_string(),
                 },
-                _ => None,
+                _ => (None, None),
             };
+            if let Some(target_pid) = target_player_id {
+                return cast_on_ally(world, &name, skill_id, target_pid);
+            }
             if crate::player::is_trap_skill(skill_id) {
                 return lay_trap(world, &name, skill_id);
             }
@@ -7489,6 +7756,51 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     Ok(reply) => reply,
                     Err(err) => return err,
                 }
+            };
+            save_account_snapshot(world, &name);
+            out
+        }
+        // Quay lại bãi qua Thổ Địa Phù (`KPlayer::BackToTownPortal` `0x080c22d0`).
+        "return_portal" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            if world.modules.is_busy(&name) {
+                return "msg Không thể quay lại khi đang giao dịch!\nfail trading\n".to_string();
+            }
+            let out = {
+                let mut accounts = world.accounts.lock().expect("accounts");
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if role.stats.is_dead() {
+                    return "fail player_dead\n".to_string();
+                }
+                let Some(p) = role.stats.portal_pos.take() else {
+                    return "msg Không có điểm quay lại của Thổ Địa Phù!\nfail no_portal_pos\n".to_string();
+                };
+                if p.remaining_frames <= 0 {
+                    return "msg Điểm quay lại của Thổ Địa Phù đã hết hạn!\nfail portal_expired\n".to_string();
+                }
+                role.world = p.world;
+                role.x = p.x;
+                role.y = p.y;
+                role.stats.set_fight_state(1);
+                role.last_trap_id = 0;
+                role.open_box_at = None;
+                role.open_shop_at = None;
+                role.open_shop_id = 0;
+                role.open_ktc = false;
+                role.dialog = None;
+                role.stat_dirty = false;
+                format!(
+                    "warp {} {} {}\nmsg Quay lại vị trí Thổ Địa Phù cũ!\n{}ok return_portal {}\n",
+                    p.world,
+                    p.x,
+                    p.y,
+                    role.stats.stat_line(&world.player_tables),
+                    p.world
+                )
             };
             save_account_snapshot(world, &name);
             out

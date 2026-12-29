@@ -166,7 +166,7 @@ fn spend_points(role: &mut Role, world: &World, arch: Option<&ArchetypeConfig>) 
 }
 
 /// Starting clothes and weapon of the level: common blue items, never gold or purple ones.
-fn dress(role: &mut Role, world: &World, arch: Option<&ArchetypeConfig>, path: Option<&CompanionPath>, seed: u32) {
+pub(super) fn dress(role: &mut Role, world: &World, arch: Option<&ArchetypeConfig>, path: Option<&CompanionPath>, seed: u32) {
     let tables = &world.player_tables;
     // Kiếm for a character without attack skills.
     // Equip the chosen path's weapon even before its level-90 skill is unlocked.
