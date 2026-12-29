@@ -1,4 +1,4 @@
-//! Người chơi gần đó, từ `Ui/ui3/选择附近玩家.ini` của client SHXT 2006.
+//! Người chơi gần đó, từ `Ui/ui3/tuyen_trach_phu_can_ngoan_gia.ini` của client SHXT 2006.
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
@@ -67,7 +67,7 @@ fn command(action: i32, target: Option<u32>, can_invite: bool) -> Option<String>
 const TRADE: i32 = 2;
 
 pub fn spawn(commands: &mut Commands, files: &Files, images: &mut Assets<Image>, modules: &ModulesOn) {
-    let ini = Ini::load(files, "选择附近玩家");
+    let ini = Ini::load(files, "tuyen_trach_phu_can_ngoan_gia");
     let main = ini.rect("Main");
     let image = |section: &str| ini.find(section).and_then(|s| s.str("Image"));
     let bg = image("Main").and_then(|p| load_spr_frame(files, images, p, 0));
@@ -347,7 +347,7 @@ mod tests {
         let files = Files::scan(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client"),
         );
-        let ini = Ini::load(&files, "选择附近玩家");
+        let ini = Ini::load(&files, "tuyen_trach_phu_can_ngoan_gia");
         let main = ini.rect("Main");
         assert_eq!((main.w, main.h), (433.0, 300.0));
         assert_eq!(ini.num("PlayerList", "NumColumn"), COLUMNS as f32);

@@ -4,6 +4,7 @@
 #[cfg(unix)]
 mod admin;
 mod aura;
+mod battle;
 mod bishop_link;
 mod boot;
 mod combat;
@@ -28,6 +29,7 @@ mod kunlun_data_tests;
 #[cfg(test)]
 mod mission_lua_tests;
 mod item;
+mod late_maps;
 mod listen;
 pub mod local;
 mod lua_vm;
@@ -133,7 +135,7 @@ pub fn run() -> ExitCode {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "127.0.0.1".to_string());
-    let (root, start, modules) = match open_data(&data, pack_dir.as_deref()) {
+    let (root, start, only_maps, modules) = match open_data(&data, pack_dir.as_deref()) {
         Ok(opened) => opened,
         Err(err) => {
             eprintln!("gameserver: {err}");
@@ -146,7 +148,8 @@ pub fn run() -> ExitCode {
             pak_root.display()
         );
     }
-    let (maps, player_tables) = load_maps(&root);
+    let (slots, player_tables) = find_maps(&root, only_maps.as_deref());
+    let maps = load_maps(&root, &slots);
     if let Err(err) = listen::serve(port, root, &maps, start, modules, player_tables, goddess_addr, bishop_addr, public_host) {
         eprintln!("gameserver: {err}");
         return ExitCode::from(1);
@@ -154,24 +157,31 @@ pub fn run() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Reads all maps of the data, and prints the start report.
-fn load_maps(root: &DataRoot) -> (Vec<region::LoadedMap>, player::PlayerTables) {
-    let report = boot(root);
+/// Finds these maps, or else all maps of the data, and prints the start report.
+fn find_maps(root: &DataRoot, only_maps: Option<&[i32]>) -> (Vec<world::WorldSlot>, player::PlayerTables) {
+    let report = boot(root, only_maps);
     print_report(root, &report);
-    let player_tables = player::PlayerTables::load(root);
+    (report.worlds, player::PlayerTables::load(root))
+}
+
+/// Reads all regions of these maps.
+fn load_maps(root: &DataRoot, slots: &[world::WorldSlot]) -> Vec<region::LoadedMap> {
     println!("regions");
     let _ = std::io::stdout().flush();
-    let maps = load_all(root, &report.worlds);
+    let maps = load_all(root, slots);
     let cells: usize = maps.iter().map(|map| map.cells).sum();
     let npcs: usize = maps.iter().map(|map| map.npcs.len()).sum();
     println!("loaded {} maps, {cells} cells, {npcs} npcs", maps.len());
     let _ = std::io::stdout().flush();
-    (maps, player_tables)
+    maps
 }
 
-/// The data folder with the layers of the pack on top of it, the start place and the modules of the pack.
+/// The data folder with the layers of the pack on top of it, the start place, the list of maps and
+/// the modules of the pack.
+type OpenPack = (DataRoot, Start, Option<Vec<i32>>, Modules);
+
 /// Without a pack in the arguments, it is the original game.
-fn open_data(data: &str, pack_dir: Option<&str>) -> Result<(DataRoot, Start, Modules), Box<dyn std::error::Error>> {
+fn open_data(data: &str, pack_dir: Option<&str>) -> Result<OpenPack, Box<dyn std::error::Error>> {
     let pack = match pack_dir {
         Some(dir) => Pack::open(dir)?,
         None => Pack::open(jx_data::original_pack_dir())?,
@@ -179,12 +189,12 @@ fn open_data(data: &str, pack_dir: Option<&str>) -> Result<(DataRoot, Start, Mod
     open_pack(data, pack)
 }
 
-fn open_pack(data: &str, pack: Pack) -> Result<(DataRoot, Start, Modules), Box<dyn std::error::Error>> {
+fn open_pack(data: &str, pack: Pack) -> Result<OpenPack, Box<dyn std::error::Error>> {
     println!("pack {}: {}", pack.id, pack.name);
     let modules = Modules::of_pack(&pack.modules).map_err(|err| format!("pack {}: {err}", pack.id))?;
     let mut layers = pack.server;
     layers.push(Layer { dir: data.into(), ..Layer::default() });
-    Ok((DataRoot::open_layers(layers)?, pack.start, modules))
+    Ok((DataRoot::open_layers(layers)?, pack.start, pack.maps, modules))
 }
 
 #[cfg(test)]
@@ -209,7 +219,7 @@ mod tests {
             pak_root.display()
         );
     }
-    let report = boot(&root);
+    let report = boot(&root, None);
         assert!(report.missing.is_empty(), "{:?}", report.missing);
         assert!(report.lua_files >= 500);
         assert!(report.worlds.len() >= 121);

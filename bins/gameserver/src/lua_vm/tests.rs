@@ -43,18 +43,24 @@ fn uk2n_action_frames_clamp_at_integer_limits() {
 }
 
 mod emei;
+mod emei_disciple;
 mod kunlun;
 mod kunlun_30_40;
 mod kunlun_50_departure;
+mod kunlun_90;
 mod kunlun_disciple;
 mod six_sects;
 mod tianren;
 mod tianren_30_50;
+mod tianren_90;
 mod tianren_disciple;
+mod tianren_graduation;
 mod tianwang;
 mod tianwang_30_40;
 mod tianwang_50_graduation;
+mod tianwang_90;
 mod tianwang_disciple;
+mod wudu_enrollment;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
     use crate::player::PlayerSkill;
@@ -301,8 +307,8 @@ fn tangmen_script_blocks_under_lv10_and_requires_sect_entry_quest() {
     loaded_worlds.insert(25, (3982 * 32, 5235 * 32));
 
     for (wid, pos, script) in [
-        (53, (50432, 100864), r"\script\两湖区\巴陵县\npc\巴陵县_唐门弟子对话.lua"),
-        (99, (52160, 102368), r"\script\西北南区\永乐镇\npc\永乐镇_唐门弟子对话.lua"),
+        (53, (50432, 100864), r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_duong_mon_de_tu_doi_thoai.lua"),
+        (99, (52160, 102368), r"\script\tay_bac_nam_khu\vinh_lac_tran\npc\vinh_lac_tran_duong_mon_de_tu_doi_thoai.lua"),
     ] {
         // 1. Lv 5 Wood novice -> Talk -> select -> rejected ("cấp 10"), no skill 45
         let mut pv5 = ScriptPlayerView {
@@ -380,11 +386,11 @@ fn tianren_script_is_identical_across_all_5_starter_villages() {
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(49, (1644 * 32, 3215 * 32));
     let villages = [
-        (53, r"\script\两湖区\巴陵县\npc\巴陵县_天忍教徒对话.lua"),
-        (20, r"\script\西南北区\江津村\职能npc\西南北区--江津村-天忍教徒对话.lua"),
-        (99, r"\script\西北南区\永乐镇\npc\永乐镇_天忍教徒对话.lua"),
-        (100, r"\script\中原北区\朱仙镇\npc\朱仙镇_天忍教徒对话.lua"),
-        (101, r"\script\中原南区\稻香村\npc\稻香村_天忍教徒对话.lua"),
+        (53, r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_thien_nhan_giao_do_doi_thoai.lua"),
+        (20, r"\script\tay_nam_bac_khu\giang_tan_thon\chuc_nang_npc\tay_nam_bac_khu--giang_tan_thon-thien_nhan_giao_do_doi_thoai.lua"),
+        (99, r"\script\tay_bac_nam_khu\vinh_lac_tran\npc\vinh_lac_tran_thien_nhan_giao_do_doi_thoai.lua"),
+        (100, r"\script\trung_nguyen_bac_khu\chu_tien_tran\npc\chu_tien_tran_thien_nhan_giao_do_doi_thoai.lua"),
+        (101, r"\script\trung_nguyen_nam_khu\dao_huong_thon\npc\dao_huong_thon_thien_nhan_giao_do_doi_thoai.lua"),
     ];
     let mut expected_main: Option<LuaDialog> = None;
     for (wid, script) in villages {
@@ -523,7 +529,7 @@ fn baling_east_gate_trap_toggles_fight_state_and_pos() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
     let loaded_worlds = HashMap::new();
-    let script = r"\script\两湖区\巴陵县\trap\巴陵县东门.lua";
+    let script = r"\script\luong_ho_khu\ba_lang_huyen\trap\ba_lang_huyen_dong_mon.lua";
     let mut pv = ScriptPlayerView {
         name: "Thiếu hiệp".into(),
         team: Default::default(),
@@ -549,10 +555,10 @@ fn baling_martial_master_quest_teaches_khinh_cong_210() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
     let loaded_worlds = HashMap::new();
-    let master = r"\script\两湖区\巴陵县\npc\巴陵县武师.lua";
-    let stake = r"\script\两湖区\巴陵县\npc\巴陵县木桩.lua";
-    let sandbag = r"\script\两湖区\巴陵县\npc\巴陵县沙袋.lua";
-    let dummy = r"\script\两湖区\巴陵县\npc\巴陵县木人.lua";
+    let master = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_vu_su.lua";
+    let stake = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_moc_trang.lua";
+    let sandbag = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_sa_dai.lua";
+    let dummy = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_moc_nhan.lua";
 
     let mut pv = ScriptPlayerView {
         name: "Thiếu hiệp".into(),
@@ -647,7 +653,7 @@ fn baling_martial_master_quest_teaches_khinh_cong_210() {
         &root,
         &tables,
         &loaded_worlds,
-        r"\script\西北南区\永乐镇\npc\永乐镇武师.lua",
+        r"\script\tay_bac_nam_khu\vinh_lac_tran\npc\vinh_lac_tran_vu_su.lua",
         "main",
         &mut pv_yl,
     )
@@ -662,16 +668,16 @@ fn all_10_sect_masters_run_without_vng_event_errors() {
     let tables = PlayerTables::load(&root);
     let loaded_worlds = HashMap::new();
     let masters = [
-        r"\script\两湖区\天王帮\寝宫\npc\twnpc10\twnpc10.lua",
-        r"\script\中原北区\少林派\方丈禅室\npc\路人_方丈玄因.lua",
-        r"\script\中原北区\天忍教\天忍教室内3\npc\trnpc09\trnpc09.lua",
-        r"\script\中原南区\丐帮\丐帮\npc\路人_何人我.lua",
-        r"\script\中原南区\武当派\紫霄大殿\npc\wdnpc02\wdnpc02.lua",
-        r"\script\江南区\五毒教\总寨\npc\路人_教主黑面郎君.lua",
-        r"\script\西北北区\昆仑派\正殿\npc\路人_璇玑子.lua",
-        r"\script\西南北区\唐门\会客大厅\npc\tmnpc07\tmnpc07.lua",
-        r"\script\西南北区\峨嵋派\正殿\npc\emnpc01\emnpc01.lua",
-        r"\script\西南南区\翠烟门\主房\npc\路人_尹含烟.lua",
+        r"\script\luong_ho_khu\thien_vuong_bang\tam_cung\npc\twnpc10\twnpc10.lua",
+        r"\script\trung_nguyen_bac_khu\thieu_lam_phai\phuong_truong_thien_that\npc\lo_nhan_phuong_truong_huyen_nhan.lua",
+        r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_that_noi_3\npc\trnpc09\trnpc09.lua",
+        r"\script\trung_nguyen_nam_khu\cai_bang\cai_bang\npc\lo_nhan_ha_nhan_nga.lua",
+        r"\script\trung_nguyen_nam_khu\vo_dang_phai\tu_tieu_dai_dien\npc\wdnpc02\wdnpc02.lua",
+        r"\script\giang_nam_khu\ngu_doc_giao\tong_trai\npc\lo_nhan_giao_chu_hac_dien_lang_quan.lua",
+        r"\script\tay_bac_bac_khu\con_lon_phai\chinh_dien\npc\lo_nhan_tuyen_co_tu.lua",
+        r"\script\tay_nam_bac_khu\duong_mon\hoi_khach_dai_sanh\npc\tmnpc07\tmnpc07.lua",
+        r"\script\tay_nam_bac_khu\nga_my_phai\chinh_dien\npc\emnpc01\emnpc01.lua",
+        r"\script\tay_nam_nam_khu\thuy_yen_mon\chu_phong\npc\lo_nhan_doan_ham_yen.lua",
     ];
     for script in masters {
         let mut pv = ScriptPlayerView {
@@ -707,7 +713,7 @@ fn wudu_lv10_sangzhu_accept_and_complete() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
     let loaded_worlds = HashMap::new();
-    let script = r"\script\江南区\五毒教\墨蛛寨\npc\路人_桑珠.lua";
+    let script = r"\script\giang_nam_khu\ngu_doc_giao\mac_thu_trai\npc\lo_nhan_tang_chau.lua";
 
     let mut pv = ScriptPlayerView {
         name: "Thiếu hiệp".into(),
@@ -742,8 +748,8 @@ fn wudu_lv10_sangzhu_accept_and_complete() {
     assert!(pv.stats.notes.iter().any(|n| n.contains("Tang Châu")));
 
     // 3. Handing in 10 spiders ("86") + 10 arsenic ("220") advances via GetItemCount(86) & L10_prise
-    pv.stats.event_items.insert("86".into(), 10);
-    pv.stats.event_items.insert("220".into(), 1);
+    pv.stats.add_test_quest_item(86, 10);
+    pv.stats.add_test_quest_item(220, 1);
     let out_check = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv)
         .expect("Sangzhu hand-in check should not fail");
     assert!(
@@ -767,8 +773,8 @@ fn wudu_lv20_la_tieu_that_quy_ondeath_and_handin() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
     let loaded_worlds = HashMap::new();
-    let boss_script = r"\script\江南区\罗霄山\罗霄山\npc\战斗_wul20_罗宵七鬼.lua";
-    let npc_script = r"\script\江南区\五毒教\银蟾寨\npc\路人_白莹莹.lua";
+    let boss_script = r"\script\giang_nam_khu\la_tieu_son\la_tieu_son\npc\chien_dau_wul20_la_tieu_that_quy.lua";
+    let npc_script = r"\script\giang_nam_khu\ngu_doc_giao\ngan_thiem_trai\npc\lo_nhan_bach_oanh_oanh.lua";
 
     let mut pv = ScriptPlayerView {
         name: "Thiếu hiệp".into(),
@@ -786,7 +792,7 @@ fn wudu_lv20_la_tieu_that_quy_ondeath_and_handin() {
         },
     };
 
-    // Authentic 战斗_wul20_罗宵七鬼.lua uses `random(0,99) < 80` (80% drop rate per kill).
+    // Authentic chien_dau_wul20_la_tieu_that_quy.lua uses `random(0,99) < 80` (80% drop rate per kill).
     let mut got_note = false;
     for _ in 0..40 {
         let out = run_script(&root, &tables, &loaded_worlds, boss_script, "OnDeath", &mut pv)
@@ -794,24 +800,25 @@ fn wudu_lv20_la_tieu_that_quy_ondeath_and_handin() {
         if out.notes_changed {
             got_note = true;
         }
-        if pv.stats.event_items.get("85").copied() == Some(7) {
+        if pv.stats.quest_item_count(85) == 7 {
             break;
         }
     }
-    assert_eq!(pv.stats.event_items.get("85").copied(), Some(7));
+    assert_eq!(pv.stats.quest_item_count(85), 7);
     assert!(got_note, "reaching 7th kill should call AddNote");
 
     // 8th kill must not exceed 7 heads
     let out_extra = run_script(&root, &tables, &loaded_worlds, boss_script, "OnDeath", &mut pv)
         .expect("8th OnDeath should succeed");
-    assert_eq!(pv.stats.event_items.get("85").copied(), Some(7));
+    assert_eq!(pv.stats.quest_item_count(85), 7);
     assert!(out_extra.messages.is_empty());
 
     // Returning to Bạch Doanh Doanh with 7/7 heads completes Lv.20 quest
     let out_handin = run_script(&root, &tables, &loaded_worlds, npc_script, "L20_prise", &mut pv)
         .expect("Bai Yingying L20_prise should succeed");
     assert_eq!(pv.stats.tasks.get(&10).copied(), Some(30 * 256));
-    assert_eq!(pv.stats.event_items.get("85").copied().unwrap_or(0), 0);
+    assert_eq!(pv.stats.quest_item_count(85), 0);
+    assert!(out_handin.bag_changed);
     assert!(out_handin.skills_changed);
 }
 
@@ -868,11 +875,11 @@ fn all_117_worlds_dialog_npcs_and_callbacks_work() {
                         // Original boatman scripts in these cities comment out Say().
                         let silent_original = matches!(
                             npc.script.as_str(),
-                            r"\script\中原北区\汴京\汴京\npc\汴京_码头船夫1对话.lua"
-                                | r"\script\中原北区\汴京\汴京\npc\汴京_码头船夫2对话.lua"
-                                | r"\script\中原北区\汴京\汴京\npc\汴京_码头船夫3对话.lua"
-                                | r"\script\西南南区\大理府\大理府\npc\职能_船夫.lua"
-                                | r"\script\江南区\临安\临安\npc\职能_船夫.lua"
+                            r"\script\trung_nguyen_bac_khu\bien_kinh\bien_kinh\npc\bien_kinh_ma_dau_thuyen_phu_1_doi_thoai.lua"
+                                | r"\script\trung_nguyen_bac_khu\bien_kinh\bien_kinh\npc\bien_kinh_ma_dau_thuyen_phu_2_doi_thoai.lua"
+                                | r"\script\trung_nguyen_bac_khu\bien_kinh\bien_kinh\npc\bien_kinh_ma_dau_thuyen_phu_3_doi_thoai.lua"
+                                | r"\script\tay_nam_nam_khu\dai_ly_phu\dai_ly_phu\npc\chuc_nang_thuyen_phu.lua"
+                                | r"\script\giang_nam_khu\lam_an\lam_an\npc\chuc_nang_thuyen_phu.lua"
                         );
                         if !silent_original {
                             empty_out.push(format!("[W{wid}] {:?} ({})", npc.name, npc.script));
@@ -978,7 +985,7 @@ fn all_117_worlds_dialog_npcs_and_callbacks_work() {
     };
 
     // 1. Xa Phu warps to Giang Tân Thôn (world 20)
-    let xaphu = r"\script\两湖区\巴陵县\npc\巴陵县_驿站车夫对话.lua";
+    let xaphu = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_dich_tram_xa_phu_doi_thoai.lua";
     let mut pv = mk_pv();
     let o1 = run_script(&root, &tables, &loaded_worlds, xaphu, "main", &mut pv).unwrap();
     let town_cb = match o1.dialog {
@@ -1005,7 +1012,7 @@ fn all_117_worlds_dialog_npcs_and_callbacks_work() {
     assert_eq!(pv.stats.cash, 9_980);
 
     // 2. Chủ Tiệm Tạp Hóa opens shop 38
-    let taphoa = r"\script\两湖区\巴陵县\npc\巴陵县_杂货店老板对话.lua";
+    let taphoa = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_tap_hoa_diem_lao_ban_doi_thoai.lua";
     let mut pv = mk_pv();
     let o1 = run_script(&root, &tables, &loaded_worlds, taphoa, "main", &mut pv).unwrap();
     let shop_cb = match o1.dialog {
@@ -1020,7 +1027,7 @@ fn all_117_worlds_dialog_npcs_and_callbacks_work() {
     assert_eq!(o2.open_shop, Some(38));
 
     // 3. Thuyền Phu sails to Giang Tân Thôn (world 20)
-    let thuyenphu = r"\script\两湖区\巴陵县\npc\巴陵县_长江码头船夫对话.lua";
+    let thuyenphu = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_truong_giang_ma_dau_thuyen_phu_doi_thoai.lua";
     let mut pv = mk_pv();
     let o1 = run_script(&root, &tables, &loaded_worlds, thuyenphu, "main", &mut pv).unwrap();
     let boat_cb = match o1.dialog {
@@ -1076,7 +1083,7 @@ fn describe_strips_tags_and_newtask_hoang_kim_apis_work() {
         &root,
         &tables,
         &loaded_worlds,
-        r"\script\task\newtask\education\路人_龙五.lua",
+        r"\script\task\newtask\education\lo_nhan_long_ngu.lua",
         "main",
         &mut pv,
     )
@@ -1173,8 +1180,8 @@ fn long_wu_collectmeat_wushi_to_long_wu_flow() {
     let Ok(root) = DataRoot::open("../../data/server") else {
         return;
     };
-    let long_wu = r"\script\task\newtask\education\路人_龙五.lua";
-    let master = r"\script\两湖区\巴陵县\npc\巴陵县武师.lua";
+    let long_wu = r"\script\task\newtask\education\lo_nhan_long_ngu.lua";
+    let master = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_vu_su.lua";
     let meat = r"\script\item\collectmeat.lua";
     if !root.exists(long_wu) || !root.exists(master) || !root.exists(meat) {
         return;
@@ -1432,8 +1439,8 @@ fn wushi_uworld1000_high9_grants_blue_sword_and_amulet() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
     let root = DataRoot::open("../../data/server").expect("cần data/server đã chuẩn bị");
-    let wudu_guide = r"\script\两湖区\巴陵县\npc\巴陵_职能_五毒散人.lua";
-    let long_wu = r"\script\task\newtask\education\路人_龙五.lua";
+    let wudu_guide = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_chuc_nang_ngu_doc_tan_nhan.lua";
+    let long_wu = r"\script\task\newtask\education\lo_nhan_long_ngu.lua";
     for script in [wudu_guide, long_wu] {
         assert!(root.exists(script), "thiếu script bắt buộc: {script}");
     }
@@ -1512,16 +1519,16 @@ fn uworld1000_city_chain_300_to_440_end_to_end() {
         (
             37,
             &[
-                r"\script\global\路人_武林盟传人.lua",
-                r"\script\中原北区\汴京\汴京\npc\汴京_铁匠1对话.lua",
+                r"\script\global\lo_nhan_vo_lam_minh_truyen_nhan.lua",
+                r"\script\trung_nguyen_bac_khu\bien_kinh\bien_kinh\npc\bien_kinh_thiet_tuong_1_doi_thoai.lua",
             ][..],
         ),
         (
             176,
             &[
-                r"\script\global\路人_武林盟传人.lua",
-                r"\script\江南区\临安\临安\npc\职能_钱庄老板.lua",
-                r"\script\江南区\临安\临安\npc\职能_铁匠.lua",
+                r"\script\global\lo_nhan_vo_lam_minh_truyen_nhan.lua",
+                r"\script\giang_nam_khu\lam_an\lam_an\npc\chuc_nang_tien_trang_lao_ban.lua",
+                r"\script\giang_nam_khu\lam_an\lam_an\npc\chuc_nang_thiet_tuong.lua",
             ][..],
         ),
     ] {
@@ -1550,10 +1557,10 @@ fn uworld1000_city_chain_300_to_440_end_to_end() {
     pv.stats.level = 20;
     pv.stats.tasks.insert(1000, 300);
 
-    let tuoba = r"\script\中原北区\汴京\汴京\npc\passerby_tuoba.lua";
-    let wlm = r"\script\global\路人_武林盟传人.lua";
-    let qianzhuang = r"\script\江南区\临安\临安\npc\职能_钱庄老板.lua";
-    let bj_smith = r"\script\中原北区\汴京\汴京\npc\汴京_铁匠1对话.lua";
+    let tuoba = r"\script\trung_nguyen_bac_khu\bien_kinh\bien_kinh\npc\passerby_tuoba.lua";
+    let wlm = r"\script\global\lo_nhan_vo_lam_minh_truyen_nhan.lua";
+    let qianzhuang = r"\script\giang_nam_khu\lam_an\lam_an\npc\chuc_nang_tien_trang_lao_ban.lua";
+    let bj_smith = r"\script\trung_nguyen_bac_khu\bien_kinh\bien_kinh\npc\bien_kinh_thiet_tuong_1_doi_thoai.lua";
 
     // 300 -> 310 -> 320 (Thác Bạt Hoài Xuyên)
     let o1 = run_script(&root, &tables, &loaded_worlds, tuoba, "main", &mut pv).expect("tuoba 300");
@@ -1718,7 +1725,7 @@ fn baling_grocery_opens_dailog_class_dialog() {
         y: 100864,
         stats: CharacterStats::new_wood(&tables),
     };
-    let script = r"\script\两湖区\巴陵县\npc\巴陵县_杂货店老板对话.lua";
+    let script = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_tap_hoa_diem_lao_ban_doi_thoai.lua";
     let out = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv)
         .expect("Ba Lang grocery dialog should load real DailogClass");
     let trade_cb = match out.dialog {
@@ -1752,7 +1759,7 @@ fn baling_blacksmith_opens_task_say_dialog() {
         y: 100864,
         stats: CharacterStats::new_wood(&tables),
     };
-    let script = r"\script\两湖区\巴陵县\npc\巴陵县_铁匠对话.lua";
+    let script = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_thiet_tuong_doi_thoai.lua";
     let out = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv)
         .expect("Ba Lang blacksmith dialog should run through task_string.lua");
     match out.dialog {
@@ -1775,7 +1782,7 @@ fn baling_blacksmith_opens_task_say_dialog() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn reputation_opens_the_quest_that_asks_for_it() {
     let Some(root) = server_data() else { return };
-    let script = r"\script\中原北区\汴京\汴京\npc\汴京_路人15刘员外对话.lua";
+    let script = r"\script\trung_nguyen_bac_khu\bien_kinh\bien_kinh\npc\bien_kinh_lo_nhan_15_luu_vien_ngoai_doi_thoai.lua";
     if !root.exists(script) {
         return;
     }
@@ -1797,7 +1804,7 @@ fn reputation_opens_the_quest_that_asks_for_it() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn clear_skill_island_full_flow() {
     let Some(root) = server_data() else { return };
-    if !root.exists(r"\script\global\特殊用地\梦境\npc\路人_叛僧.lua") {
+    if !root.exists(r"\script\global\dac_thu_dung_dia\mong_canh\npc\lo_nhan_ban_tang.lua") {
         return;
     }
     let tables = PlayerTables::load(&root);
@@ -1855,8 +1862,8 @@ fn clear_skill_island_full_flow() {
     assert_eq!(pv.stats.tasks.get(&205).copied(), Some(1));
     assert_eq!(o_enter.warped, Some((242, 1615 * 32, 3200 * 32)));
 
-    // 2. Talk to Thích Minh (路人_叛僧.lua) — must pass CSP_CheckValid()
-    let monk = r"\script\global\特殊用地\梦境\npc\路人_叛僧.lua";
+    // 2. Talk to Thích Minh (lo_nhan_ban_tang.lua) — must pass CSP_CheckValid()
+    let monk = r"\script\global\dac_thu_dung_dia\mong_canh\npc\lo_nhan_ban_tang.lua";
     let o_monk = run_script(&root, &tables, &loaded_worlds, monk, "main", &mut pv)
         .expect("monk main should run");
     match o_monk.dialog {
@@ -1913,13 +1920,13 @@ fn all_seven_city_stations_offer_clear_skill_island() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
     let cities: &[(i32, i32, &str)] = &[
-        (1, 242, r"\script\西北南区\凤翔\职能npc\西北南区-凤翔府-驿站车夫对话.lua"),
-        (11, 243, r"\script\西南北区\成都\成都\职能npc\西南北区-成都府--驿站车夫对话.lua"),
-        (162, 244, r"\script\西南南区\大理府\大理府\npc\职能_车夫.lua"),
-        (37, 245, r"\script\中原北区\汴京\汴京\npc\汴京_驿站车夫对话.lua"),
-        (78, 246, r"\script\中原南区\襄阳\襄阳\npc\襄阳_驿站车夫对话.lua"),
-        (80, 247, r"\script\中原南区\扬州\npc\扬州_驿站车夫对话.lua"),
-        (176, 248, r"\script\江南区\临安\临安\npc\职能_车夫.lua"),
+        (1, 242, r"\script\tay_bac_nam_khu\phuong_tuong\chuc_nang_npc\tay_bac_nam_khu-phuong_tuong_phu-dich_tram_xa_phu_doi_thoai.lua"),
+        (11, 243, r"\script\tay_nam_bac_khu\thanh_do\thanh_do\chuc_nang_npc\tay_nam_bac_khu-thanh_do_phu--dich_tram_xa_phu_doi_thoai.lua"),
+        (162, 244, r"\script\tay_nam_nam_khu\dai_ly_phu\dai_ly_phu\npc\chuc_nang_xa_phu.lua"),
+        (37, 245, r"\script\trung_nguyen_bac_khu\bien_kinh\bien_kinh\npc\bien_kinh_dich_tram_xa_phu_doi_thoai.lua"),
+        (78, 246, r"\script\trung_nguyen_nam_khu\tuong_duong\tuong_duong\npc\tuong_duong_dich_tram_xa_phu_doi_thoai.lua"),
+        (80, 247, r"\script\trung_nguyen_nam_khu\duong_chau\npc\duong_chau_dich_tram_xa_phu_doi_thoai.lua"),
+        (176, 248, r"\script\giang_nam_khu\lam_an\lam_an\npc\chuc_nang_xa_phu.lua"),
     ];
     let mut loaded_worlds = HashMap::new();
     for &(city_w, island_w, _) in cities {
@@ -2133,6 +2140,7 @@ fn player_timer_mission_and_missing_lua_apis_work() {
         world_mission_values: HashMap::new(),
         world_mission_strings: HashMap::new(),
         revive_positions: HashMap::new(),
+        ..LuaWorldSnapshot::default()
     };
     let _guard = push_world_snapshot(snap);
 
@@ -2262,6 +2270,9 @@ fn set_punish_forbid_change_pk_and_set_create_team_lua_api() {
             world_broadcasts: Vec::new(),
             world_mission_ops: Vec::new(),
             world_npc_ops: Vec::new(),
+            world_battle_ops: Vec::new(),
+            world_map_ops: Vec::new(),
+            next_pending_npc_id: 0x7000_0001,
             return_int: None,
             str_stack: Vec::new(),
             rand_seed: 1,
@@ -2689,8 +2700,8 @@ fn kill_player_cuiyan_scripts_and_non_fight_mode_360() {
     register_jx_api(&st);
 
     // 1. cy20_ontimer.lua final poison stage calls SetFightState(1) then KillPlayer().
-    let cy20 = "script/西南南区/翠烟门/守玉厅/npc/cy20_ontimer.lua";
-    let cy20_src = std::fs::read_to_string(dir.join(cy20)).expect("cy20_ontimer.lua");
+    let cy20 = "script/tay_nam_nam_khu/thuy_yen_mon/thu_ngoc_sanh/npc/cy20_ontimer.lua";
+    let cy20_src = root.read_text(cy20).expect("cy20_ontimer.lua");
     let cy20_src = cy20_src.trim_start_matches('\u{feff}');
     let mut pv = ScriptPlayerView {
         name: "Test".into(),
@@ -2709,9 +2720,9 @@ fn kill_player_cuiyan_scripts_and_non_fight_mode_360() {
     assert_eq!(pv.stats.life, 0);
     assert!(out.killed_player);
 
-    // 2. 路人_cyl60_无名老者.lua kills player without quest in fight mode.
-    let cyl60 = "script/西南南区/翠烟门/禁地迷宫/npc/路人_cyl60_无名老者.lua";
-    let cyl60_src = std::fs::read_to_string(dir.join(cyl60)).expect("cyl60");
+    // 2. lo_nhan_cyl60_vo_danh_lao_gia.lua kills player without quest in fight mode.
+    let cyl60 = "script/tay_nam_nam_khu/thuy_yen_mon/cam_dia_me_cung/npc/lo_nhan_cyl60_vo_danh_lao_gia.lua";
+    let cyl60_src = root.read_text(cyl60).expect("cyl60");
     let cyl60_src = cyl60_src.trim_start_matches('\u{feff}');
     pv.stats.life = 500;
     pv.stats.fight_state = 1;
@@ -3244,7 +3255,7 @@ fn yuelao_real_script_marry_divorce_and_ring_362() {
     let Some(root) = server_data() else { return };
     let tables = PlayerTables::load(&root);
     let loaded = HashMap::from([(20, (50_000, 100_000))]);
-    let script = r"\script\西南北区\江津村\职能npc\月老.lua";
+    let script = r"\script\tay_nam_bac_khu\giang_tan_thon\chuc_nang_npc\nguyet_lao.lua";
 
     let mk = |name: &str, sex: i32, level: i32, faction: &str, team: ScriptTeamView| {
         let mut stats = CharacterStats::new_wood(&tables);
@@ -3258,7 +3269,7 @@ fn yuelao_real_script_marry_divorce_and_ring_362() {
     let team_cap = ScriptTeamView { id: 1, is_leader: true, members: vec![10, 20] };
     let team_mem = ScriptTeamView { id: 1, is_leader: false, members: vec![10, 20] };
 
-    // Helper to execute a function on 月老.lua without resetting the VM mid-flow.
+    // Helper to execute a function on nguyet_lao.lua without resetting the VM mid-flow.
     let call_pair = |func: &str,
                      caller_pid: u32,
                      caller: &mut ScriptPlayerView,
@@ -3442,6 +3453,320 @@ fn yuelao_real_script_marry_divorce_and_ring_362() {
 }
 
 #[test]
+fn battle_and_map_lua_apis_529() {
+    let dir = std::env::temp_dir().join(format!("jx_battle_api_529_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let root = DataRoot::open(&dir).expect("temp root");
+    let tables = PlayerTables::load(&root);
+    let loaded_worlds = HashMap::from([(323, (48928, 102272)), (378, (40000, 90000))]);
+
+    let mut snap = LuaWorldSnapshot {
+        self_player_id: 10,
+        map_info_files: HashMap::from([(378, r"\settings\battles\maps\narrow\mapinfo.txt".into())]),
+        npc_positions: HashMap::from([(55, (41000, 91000, 378))]),
+        ..LuaWorldSnapshot::default()
+    };
+    snap.glb_values.insert(31, 0);
+    let _guard = push_world_snapshot(snap);
+
+    let mut p1 = ScriptPlayerView {
+        name: "SongHero".into(),
+        team: Default::default(),
+        world: 378,
+        x: 40000,
+        y: 90000,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    p1.stats.life = 800;
+    p1.stats.life_max = 1200;
+    p1.stats.apply_skill_state(314, 5, 600);
+    p1.stats.cur_camp = 1;
+
+    let mut p2 = ScriptPlayerView {
+        name: "JinHero".into(),
+        team: Default::default(),
+        world: 378,
+        x: 40200,
+        y: 90000,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    p2.stats.life = 1000;
+    p2.stats.life_max = 1000;
+    p2.stats.cur_camp = 2;
+
+    let code = r#"
+function helper_add(a, b)
+    return GetName(), a + b
+end
+
+function main()
+    -- GlbValue 0..=5000
+    assert(GetGlbValue(30) == 0)
+    SetGlbValue(30, 1)
+    assert(GetGlbValue(30) == 1)
+
+    -- TripMode is always 0 (SHXT local server)
+    assert(GetTripMode() == 0)
+
+    -- Type2Task + BT_GetData / BT_SetData + BT_ClearPlayerData preserving 40..=49
+    BT_SetType2Task(1, 751)
+    for i = 2, 50 do
+        BT_SetType2Task(i, 700 + i)
+    end
+    BT_SetData(1, 500)   -- PL_TOTALPOINT -> task 751
+    BT_SetData(2, 3)     -- PL_KILLPLAYER -> task 702
+    BT_SetData(41, 1)    -- PL_BATTLEID -> task 741 (preserved)
+    BT_SetData(47, 9999) -- PL_BATTLEPOINT -> task 747 (preserved)
+    BT_SetData(48, 2)    -- PL_ROUND -> task 748 (preserved)
+    assert(BT_GetData(1) == 500)
+    assert(GetTask(751) == 500)
+    assert(GetTask(702) == 3)
+    BT_ClearPlayerData()
+    assert(BT_GetData(1) == 0)
+    assert(BT_GetData(2) == 0)
+    assert(BT_GetData(41) == 1)
+    assert(BT_GetData(47) == 9999)
+    assert(BT_GetData(48) == 2)
+
+    -- GameData isolated per SubWorld (323 vs 378)
+    SubWorld = 323
+    BT_SetGameData(4, 378)
+    BT_SetGameData(9, 1)
+    SubWorld = 378
+    BT_SetGameData(4, 378)
+    BT_SetGameData(9, 1)
+    assert(BT_GetGameData(4) == 378)
+    assert(BT_GetGameData(9) == 1)
+
+    -- TypeBonus, BattleName, View, SortLadder, TopTenInfo
+    BT_SetTypeBonus(2, 1, 75)
+    BT_SetTypeBonus(2, 2, 80)
+    assert(BT_GetTypeBonus(2, 1) == 75)
+    assert(BT_GetTypeBonus(2, 2) == 80)
+    BT_SetBattleName("TongKimSo")
+    assert(BT_GetBattleName() == "TongKimSo")
+    BT_SetView(1)
+    BT_SetView(2)
+    BT_SetData(1, 1200)
+    BT_SetData(2, 4)
+    assert(BT_SortLadder() == 1)
+    local top_name, top_pt = BT_GetTopTenInfo(1, 1)
+    assert(top_name == "SongHero" and top_pt == 1200)
+    local top_name2, top_kills = BT_GetTopTenInfo(1, 2)
+    assert(top_name2 == "SongHero" and top_kills == 4)
+
+    -- SetPKFlag forces pk_mode even when ForbidChangePK(1) is set; ForbidEnmity sets flag
+    ForbidChangePK(1)
+    SetPKFlag(1)
+    ForbidEnmity(1)
+
+    -- GetLife(0/1/2), GetSkillState, RemoveSkillState
+    assert(GetLife(0) == 800)
+    assert(GetLife(1) == 1200)
+    assert(GetLife(2) == 1200)
+    assert(GetSkillState(314) == 5)
+    RemoveSkillState(314)
+    assert(GetSkillState(314) == -1)
+
+    -- CallPlayerFunction switches PlayerIndex and restores it
+    local n2, sum = CallPlayerFunction(20, "helper_add", 10, 32)
+    assert(n2 == "JinHero" and sum == 42)
+    assert(GetName() == "SongHero")
+
+    -- Map info, FileName2Id, AddMapTrap, ClearMap*, AddNpcEx, SetNpcDeathScript, GetNpcPos
+    assert(GetMapInfoFile(378) == "\\settings\\battles\\maps\\narrow\\mapinfo.txt")
+    assert(GetMapInfoFile(9999) == "")
+    assert(FileName2Id("\\script\\battles\\butcher\\hometrap1.lua") ~= 0)
+    assert(AddMapTrap(378, 40000, 90000, "\\script\\battles\\butcher\\hometrap1.lua") == 1)
+    assert(AddMapTrap(9999, 40000, 90000, "\\script\\battles\\butcher\\hometrap1.lua") == 0)
+    ClearMapNpc(378)
+    ClearMapTrap(378)
+    ClearMapObj(378)
+    local nidx = AddNpcEx(511, 95, 4, 378, 40100, 90100, 1, "BossTest", 1)
+    assert(nidx > 0)
+    SetNpcDeathScript(nidx, "\\script\\battles\\bossdeath.lua")
+    local nx, ny, nw = GetNpcPos(55)
+    assert(nx == 41000 and ny == 91000 and nw == 378)
+end
+"#;
+
+    let st = LuaState::new().expect("lua state");
+    register_jx_api(&st);
+    let res = run_loaded_script_multi(
+        &st,
+        &root,
+        &tables,
+        &loaded_worlds,
+        "battle_api_test.lua",
+        code,
+        "main",
+        0,
+        10,
+        &mut p1,
+        HashMap::from([(20, p2)]),
+        true,
+        Some(378),
+    )
+    .expect("battle_api_test must succeed");
+
+    assert_eq!(p1.stats.pk_mode, 1);
+    assert!(p1.stats.forbid_change_pk);
+    assert!(p1.stats.forbid_enmity);
+    assert!(p1.stats.skill_states.is_empty());
+    assert_eq!(p1.stats.tasks.get(&751).copied(), Some(1200));
+    assert_eq!(p1.stats.tasks.get(&747).copied(), Some(9999));
+    assert!(res.caller.map_ops.iter().any(|op| matches!(op, MapOp::AddTrap { world_id: 378, .. })));
+    assert!(res.caller.map_ops.iter().any(|op| matches!(op, MapOp::ClearTraps { world_id: 378 })));
+    assert!(res.caller.map_ops.iter().any(|op| matches!(op, MapOp::ClearNpcs { world_id: 378 })));
+    assert!(res.caller.map_ops.iter().any(|op| matches!(op, MapOp::ClearObjs { world_id: 378 })));
+    assert!(res.caller.npc_ops.iter().any(|op| matches!(op, NpcOp::Add { template_id: 511, series: 4, is_boss: 1, .. })));
+    assert!(res.caller.npc_ops.iter().any(|op| matches!(op, NpcOp::SetDeathScript { .. })));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn add_event_item_puts_questkey_in_bag_and_syncs_636() {
+    let dir = std::env::temp_dir().join(format!("jx_evt_bag_636_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("settings/item")).unwrap();
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    // Copy real questkey.txt from data/server so we exercise actual 1x1 & 1x2 templates.
+    let Some(real_root) = server_data() else { return };
+    let qk = real_root.read_text(r"\settings\item\questkey.txt").expect("questkey.txt");
+    std::fs::write(dir.join("settings/item/questkey.txt"), qk).unwrap();
+    std::fs::write(
+        dir.join("script/test_evt.lua"),
+        "function grant()\n\
+         \tSetTask(1, AddEventItem(5))\n\
+         \tSetTask(2, HaveItem(5))\n\
+         \tSetTask(3, GetItemCount(5))\n\
+         \tSetTask(4, AddEventItem(5))\n\
+         \tSetTask(5, HaveItem(5))\n\
+         \tSetTask(6, GetItemCount(5))\n\
+         \tSetTask(7, GetItemCountEx(5))\n\
+         \tSetTask(8, AddItem(85))\n\
+         \tSetTask(9, GetItemCount(85))\n\
+         end\n\
+         function remove_one()\n\
+         \tSetTask(10, DelItem(5))\n\
+         \tSetTask(11, GetItemCount(5))\n\
+         end\n\
+         function remove_ex()\n\
+         \tSetTask(12, DelItemEx(5))\n\
+         \tSetTask(13, HaveItem(5))\n\
+         end\n\
+         function by_name()\n\
+         \tSetTask(14, AddEventItem(\"Vũ Đồng Quan âm\"))\n\
+         \tSetTask(15, HaveItem(\"Vũ Đồng Quan âm\"))\n\
+         \tSetTask(16, DelItem(\"Vũ Đồng Quan âm\"))\n\
+         end\n",
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&real_root);
+    let loaded = HashMap::new();
+    let mut pv = ScriptPlayerView {
+        name: "Test".into(),
+        team: Default::default(),
+        world: 53,
+        x: 1000,
+        y: 1000,
+        stats: CharacterStats::new_wood(&tables),
+    };
+
+    // 1. AddEventItem(5) (1x2 Vũ Đồng Quan âm) & AddItem(85) (1x1 Đầu người) go straight into bag.
+    let out = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "grant", &mut pv)
+        .expect("grant");
+    assert!(out.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&1).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&2).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&3).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&4).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&5).copied(), Some(1), "HaveItem must return 1, never count");
+    assert_eq!(pv.stats.tasks.get(&6).copied(), Some(2));
+    assert_eq!(pv.stats.tasks.get(&7).copied(), Some(2));
+    assert_eq!(pv.stats.tasks.get(&8).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&9).copied(), Some(1));
+    assert!(pv.stats.event_items.is_empty(), "numeric quest items must not stay in event_items");
+
+    let q5 = pv.stats.bag.iter().find(|it| it.genre == 4 && it.detail == 5).expect("detail 5");
+    assert_eq!((q5.width, q5.height), (1, 2));
+    assert_eq!(q5.icon, r"\spr\item\questkey\taskobj006.spr");
+    assert_eq!(q5.durability, -1);
+    assert!(q5.uid >= SCRIPT_TEMP_UID_BASE);
+    let q85 = pv
+        .stats
+        .bag
+        .iter()
+        .find(|it| it.genre == 4 && it.detail == 85)
+        .expect("detail 85")
+        .clone();
+    assert_eq!((q85.width, q85.height), (1, 1));
+    assert_eq!(q85.icon, r"\spr\item\questkey\taskobj079.spr");
+
+    // inv_lines() includes both quest items.
+    let inv = pv.stats.inv_lines();
+    assert!(inv.contains("taskobj006.spr"), "inv={inv}");
+    assert!(inv.contains("taskobj079.spr"), "inv={inv}");
+
+    // 2. DelItem & DelItemEx remove from bag and mark bag_changed.
+    let out_del = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "remove_one", &mut pv)
+        .expect("remove_one");
+    assert!(out_del.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&10).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&11).copied(), Some(1));
+
+    let out_del_ex = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "remove_ex", &mut pv)
+        .expect("remove_ex");
+    assert!(out_del_ex.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&12).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&13).copied(), Some(0));
+    assert_eq!(pv.stats.quest_item_count(5), 0);
+    assert!(!pv.stats.inv_lines().contains("taskobj006.spr"));
+
+    // 3. Name arg resolves via questkey.txt `名称` -> DetailType 5.
+    let out_name = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "by_name", &mut pv)
+        .expect("by_name");
+    assert!(out_name.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&14).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&15).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&16).copied(), Some(1));
+    assert!(pv.stats.event_items.is_empty());
+
+    // 4. Full bag: AddEventItem returns 0, emits warning message, leaves bag & event_items untouched.
+    pv.stats.bag.clear();
+    let mut uid = 1u32;
+    for tab in 0..crate::item::BAG_TABS as u8 {
+        for y in 0..crate::item::BAG_GRID_H as u8 {
+            for x in 0..crate::item::BAG_GRID_W as u8 {
+                let mut filler = q85.clone();
+                filler.uid = uid;
+                filler.detail = 999; // unrelated filler
+                filler.grid_tab = tab;
+                filler.grid_x = x;
+                filler.grid_y = y;
+                pv.stats.bag.push(filler);
+                uid += 1;
+            }
+        }
+    }
+    let out_full = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "grant", &mut pv)
+        .expect("grant full");
+    assert!(!out_full.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&1).copied(), Some(0));
+    assert_eq!(pv.stats.tasks.get(&8).copied(), Some(0));
+    assert!(out_full.messages.iter().any(|m| m.contains("Hành trang đã đầy")));
+    assert_eq!(pv.stats.quest_item_count(5), 0);
+    assert_eq!(pv.stats.quest_item_count(85), 0);
+    assert!(pv.stats.event_items.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn set_chat_flag_toggles_forbidden_bit_and_noop_without_args_726() {
     let dir = std::env::temp_dir().join(format!(
         "jx_set_chat_flag_726_{}_{}",
@@ -3514,4 +3839,85 @@ end
     assert!(!alice.stats.chat_forbidden);
     assert!(multi.others[&20].0.stats.chat_forbidden, "PlayerIndex switch SetChatFlag(1) must mute target");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn swear_brother_validates_all_members_and_lua_make_enemy_is_a_stub_728() {
+    let dir = std::env::temp_dir().join(format!("jx_brother_728_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    std::fs::write(dir.join("script/brother.lua"), r#"
+function run(id)
+    local a = SwearBrother(id)
+    local b = MakeEnemy("x", "y")
+    Msg2Player(a.."|"..b)
+end
+"#).unwrap();
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let view = |name: &str| ScriptPlayerView {
+        name: name.into(), world: 1, x: 0, y: 0,
+        team: ScriptTeamView { id: 9, is_leader: name == "A", members: vec![101, 202, 303] },
+        stats: CharacterStats::new_wood(&tables),
+    };
+    let mut a = view("A");
+    let mut b = view("B");
+    b.stats.set_mate_name("C");
+    let run = |a: &mut ScriptPlayerView, b: ScriptPlayerView, c: ScriptPlayerView, id: i64| {
+        run_script_multi(&root, &tables, &HashMap::new(), r"\script\brother.lua", "run", id, 101, a,
+            HashMap::from([(202, b), (303, c)])).unwrap()
+    };
+    let mut c = view("C");
+    c.stats.set_mate_name("B");
+    let refused = run(&mut a, b.clone(), c, 9);
+    assert_eq!(refused.caller.messages, ["0|0"]);
+    assert!(a.stats.social.brothers.is_empty() && refused.others.is_empty());
+    let invalid = run(&mut a, view("B"), view("C"), 0);
+    assert_eq!(invalid.caller.messages, ["0|0"]);
+    let accepted = run(&mut a, view("B"), view("C"), 9);
+    assert_eq!(accepted.caller.messages, ["1|0"]);
+    assert_eq!(a.stats.social.brothers.len(), 2);
+    for id in [202, 303] {
+        assert_eq!(accepted.others[&id].0.stats.social.brothers.len(), 2);
+        assert_eq!(accepted.others[&id].1.brothers_added.len(), 2);
+    }
+    let saved = serde_json::to_string(&a.stats.social).unwrap();
+    let loaded: jx_role::SocialData = serde_json::from_str(&saved).unwrap();
+    assert_eq!(loaded, a.stats.social);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn swear_brother_real_monk_script_728() {
+    let root = DataRoot::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let view = |name: &str| ScriptPlayerView {
+        name: name.into(), world: 1, x: 0, y: 0,
+        team: ScriptTeamView { id: 9, is_leader: name == "A", members: vec![101, 202] },
+        stats: {
+            let mut s = CharacterStats::new_wood(&tables);
+            s.cash = 4000;
+            s
+        },
+    };
+    let mut a = view("A");
+    let b = view("B");
+    let script = r"\script\luong_ho_khu\nam_nhac_tran\npc\nam_nhac_tran_ket_bai_dich_hoa_thuong.lua";
+    for entry in ["main", "Wswear_select"] {
+        let out = run_script_multi(&root, &tables, &HashMap::new(), script, entry, 0, 101, &mut a,
+            HashMap::from([(202, b.clone())])).unwrap();
+        assert!(out.caller.dialog.is_some());
+    }
+    let out = run_script_multi(&root, &tables, &HashMap::new(), script, "Wswear_yes", 0, 101, &mut a,
+        HashMap::from([(202, b)])).unwrap();
+    assert_eq!(a.stats.cash, 1000);
+    assert_eq!(a.stats.social.brothers, ["B"]);
+    assert_eq!(out.others[&202].0.stats.social.brothers, ["A"]);
+    assert!(out.caller.messages.iter().any(|m| m.contains("kết nghĩa")));
+    assert!(out.others[&202].1.messages.iter().any(|m| m.contains("kết nghĩa")));
+    let mut saved = jx_role::starter_role_data("account", "A", 0, 0, 1);
+    saved.social = a.stats.social.clone();
+    let reloaded: jx_role::RoleData = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    assert_eq!(reloaded.social.brothers, ["B"]);
 }

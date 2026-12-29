@@ -357,7 +357,7 @@ def commit_files(writes: dict[Path, bytes], expected: dict[Path, bytes] | None =
             tmp.unlink(missing_ok=True)
 
 
-def main(manifest_path: Path | None = None) -> int:
+def main(manifest_path: Path | None = None, *, require_clean: bool = False) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("client", type=Path)
     parser.add_argument("server", type=Path)
@@ -382,6 +382,8 @@ def main(manifest_path: Path | None = None) -> int:
         print(f"{len(report['files'])} file đã kiểm tra; {len(writes)} file cần bổ sung")
         if report["missing_includes"]:
             raise SyncError("Chưa có Include ngoài manifest: " + ", ".join(report["missing_includes"]))
+        if args.check and require_clean and writes:
+            return 1
         if not args.check:
             commit_files(writes, {registry: old_registry})
         return 0

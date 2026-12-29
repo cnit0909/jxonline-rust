@@ -126,7 +126,7 @@ impl Walker {
     fn grid(&mut self, world: &World, map: i32) -> Arc<ObstacleMap> {
         let grid = self.grids.entry(map).or_insert_with(|| {
             let mut grid = ObstacleMap::default();
-            for ((id, rx, ry), cells) in &world.obstacles {
+            for ((id, rx, ry), cells) in &world.obstacles.ready {
                 if *id == map {
                     grid.regions.insert((*rx, *ry), cells.clone());
                 }

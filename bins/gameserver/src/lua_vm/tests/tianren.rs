@@ -5,21 +5,21 @@
 
 use super::*;
 
-const RECRUITER: &str = r"\script\global\各派接引弟子\天忍接引弟子.lua";
+const RECRUITER: &str = r"\script\global\cac_phai_tiep_dan_de_tu\thien_nhan_tiep_dan_de_tu.lua";
 const SKILLS_TABLE: &str = r"\script\global\skills_table.lua";
-const TRNPC02: &str = r"\script\中原北区\天忍教\天忍教室内3\npc\trnpc02\trnpc02.lua";
-const TRNPC03: &str = r"\script\中原北区\天忍教\天忍教室外\npc\trnpc03\trnpc03.lua";
-const TRNPC04: &str = r"\script\中原北区\天忍教\天忍教室外\npc\trnpc04\trnpc04.lua";
-const TROBJ05: &str = r"\script\中原北区\天忍教\天忍教室外\obj\trobj05\trobj05.lua";
-const TROBJ06: &str = r"\script\中原北区\天忍教\天忍教室外\obj\trobj06\trobj06.lua";
+const TRNPC02: &str = r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_that_noi_3\npc\trnpc02\trnpc02.lua";
+const TRNPC03: &str = r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_that_ngoai\npc\trnpc03\trnpc03.lua";
+const TRNPC04: &str = r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_that_ngoai\npc\trnpc04\trnpc04.lua";
+const TROBJ05: &str = r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_that_ngoai\obj\trobj05\trobj05.lua";
+const TROBJ06: &str = r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_that_ngoai\obj\trobj06\trobj06.lua";
 const TRENEMY02: [&str; 7] = [
-    r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_1\trenemy02_1.lua",
-    r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_2\trenemy02_2.lua",
-    r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_3\trenemy02_3.lua",
-    r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_4\trenemy02_4.lua",
-    r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_5\trenemy02_5.lua",
-    r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_6\trenemy02_6.lua",
-    r"\script\中原北区\天忍教\七杀洞迷宫\npc\trenemy02_7\trenemy02_7.lua",
+    r"\script\trung_nguyen_bac_khu\thien_nhan_giao\that_sat_dong_me_cung\npc\trenemy02_1\trenemy02_1.lua",
+    r"\script\trung_nguyen_bac_khu\thien_nhan_giao\that_sat_dong_me_cung\npc\trenemy02_2\trenemy02_2.lua",
+    r"\script\trung_nguyen_bac_khu\thien_nhan_giao\that_sat_dong_me_cung\npc\trenemy02_3\trenemy02_3.lua",
+    r"\script\trung_nguyen_bac_khu\thien_nhan_giao\that_sat_dong_me_cung\npc\trenemy02_4\trenemy02_4.lua",
+    r"\script\trung_nguyen_bac_khu\thien_nhan_giao\that_sat_dong_me_cung\npc\trenemy02_5\trenemy02_5.lua",
+    r"\script\trung_nguyen_bac_khu\thien_nhan_giao\that_sat_dong_me_cung\npc\trenemy02_6\trenemy02_6.lua",
+    r"\script\trung_nguyen_bac_khu\thien_nhan_giao\that_sat_dong_me_cung\npc\trenemy02_7\trenemy02_7.lua",
 ];
 
 fn fire_player(tables: &PlayerTables, level: i32, world: i32) -> ScriptPlayerView {
@@ -135,15 +135,15 @@ fn tianren_level10_and_level20_quests_full_lua_vm_flow() {
     p.world = 50;
     run_script(&root, &tables, &empty, TRENEMY02[0], "OnDeath", &mut p).unwrap();
     run_script(&root, &tables, &empty, TRENEMY02[1], "OnDeath", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("51").copied(), Some(1));
-    assert_eq!(p.stats.event_items.get("52").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(51), 1);
+    assert_eq!(p.stats.quest_item_count(52), 1);
 
     p.world = 49;
     let out = run_script(&root, &tables, &empty, TRNPC02, "main", &mut p).unwrap();
     assert!(matches!(out.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback.is_empty()));
     assert_eq!(p.stats.tasks.get(&4).copied(), Some(10 * 256 + 50));
-    assert_eq!(p.stats.event_items.get("51").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("52").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(51), 0);
+    assert_eq!(p.stats.quest_item_count(52), 0);
 
     // Đánh đủ 3 mảnh (53, 54, 55) rồi nộp.
     p.world = 50;
@@ -189,30 +189,30 @@ fn tianren_level10_and_level20_quests_full_lua_vm_flow() {
     // Nhặt 125 và 126 đổi lấy Nhật Nguyệt Song Luân (58).
     run_script(&root, &tables, &empty, TROBJ05, "main", &mut p).unwrap();
     run_script(&root, &tables, &empty, TROBJ06, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("125").copied(), Some(1));
-    assert_eq!(p.stats.event_items.get("126").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(125), 1);
+    assert_eq!(p.stats.quest_item_count(126), 1);
     run_script(&root, &tables, &empty, TRNPC04, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("125").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("126").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("58").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(125), 0);
+    assert_eq!(p.stats.quest_item_count(126), 0);
+    assert_eq!(p.stats.quest_item_count(58), 1);
     assert_eq!(p.stats.tasks.get(&4).copied(), Some(20 * 256 + 80));
 
     // Mất item 58 -> nói chuyện lại với Tiểu Nam Hài được cấp lại.
-    p.stats.event_items.remove("58");
+    p.stats.remove_test_quest_item(58);
     run_script(&root, &tables, &empty, TRNPC04, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("58").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(58), 1);
 
     // Trả Ô Hợp Tát.
     run_script(&root, &tables, &empty, TRNPC03, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("58").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(58), 0);
     assert_eq!(p.stats.tasks.get(&4).copied(), Some(30 * 256));
     assert_eq!(p.stats.rank, 57);
     assert!(p.stats.have_magic(137) >= 0);
 
     // Chặn trả lặp cấp 20.
-    p.stats.event_items.insert("58".into(), 1);
+    p.stats.add_test_quest_item(58, 1);
     run_script(&root, &tables, &empty, TRNPC03, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("58").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(58), 1);
 
     // Bảo toàn nhánh thế giới Uworld51 == 50 và 3 dịch chuyển có phí trên trnpc03.lua.
     p.stats.tasks.insert(51, 50);

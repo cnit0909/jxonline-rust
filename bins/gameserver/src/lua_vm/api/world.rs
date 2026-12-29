@@ -163,6 +163,7 @@ lua_cb!(cb_set_fight_state, |ctx, lib, l| {
     let val = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     if let Some(slot) = ctx.cur_slot_mut(l) {
         slot.view.stats.set_fight_state(val);
+        slot.outcome.fight_state_set = true;
     }
     0
 });
@@ -342,7 +343,7 @@ lua_cb!(cb_return_from_portal, |ctx, _lib, l| {
                 slot.view.world = p.world;
                 slot.view.x = p.x;
                 slot.view.y = p.y;
-                slot.view.stats.fight_state = 1;
+                slot.view.stats.set_fight_state(1);
                 slot.outcome.warped = Some((p.world, p.x, p.y));
             }
         }
@@ -360,7 +361,7 @@ lua_cb!(cb_use_town_portal, |ctx, _lib, l| {
                 y: slot.view.y,
                 remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
             });
-            slot.view.stats.fight_state = 0;
+            slot.view.stats.set_fight_state(0);
             let rev_world = slot.view.stats.rev_pos.0;
             let rw = if rev_world > 0 { rev_world } else { 53 };
             slot.outcome.warped = Some((rw, 0, 0));
@@ -370,24 +371,50 @@ lua_cb!(cb_use_town_portal, |ctx, _lib, l| {
 });
 
 lua_cb!(cb_add_npc, |ctx, lib, l| {
+    // Authentic JX1 signature:
+    // `AddNpc(template_id, level, subworld, mps_x, mps_y[, no_revive[, name[, is_boss]]])`
+    let top = (lib.gettop)(l);
     let template_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let level = (lib.tointegerx)(l, 2, ptr::null_mut()).max(1) as i32;
     let world_id = (lib.tointegerx)(l, 3, ptr::null_mut()) as i32;
     let mps_x = (lib.tointegerx)(l, 4, ptr::null_mut()) as i32;
     let mps_y = (lib.tointegerx)(l, 5, ptr::null_mut()) as i32;
-    let is_boss = (lib.tointegerx)(l, 7, ptr::null_mut()) as i32;
-    let name = arg_string(lib, l, 8);
-    let cur_w = ctx.cur_world(l);
+    let no_revive = if top >= 6 {
+        (lib.tointegerx)(l, 6, ptr::null_mut()) != 0
+    } else {
+        false
+    };
+    let name = if top >= 7 {
+        if (lib.lua_type)(l, 7) == LUA_TSTRING {
+            arg_string(lib, l, 7)
+        } else {
+            arg_string(lib, l, 8)
+        }
+    } else {
+        String::new()
+    };
+    let is_boss = if top >= 8 && (lib.lua_type)(l, 8) == LUA_TNUMBER {
+        (lib.tointegerx)(l, 8, ptr::null_mut()) as i32
+    } else if top >= 7 && (lib.lua_type)(l, 7) == LUA_TNUMBER {
+        (lib.tointegerx)(l, 7, ptr::null_mut()) as i32
+    } else {
+        0
+    };
+    let cur_w = ctx.cur_mission_world(l);
+    let pending_id = ctx.alloc_pending_npc_id();
     ctx.world_npc_ops.push(NpcOp::Add {
+        pending_id,
         template_id,
         level,
+        series: -1,
         world_id: if world_id > 0 { world_id } else { cur_w },
         mps_x,
         mps_y,
+        no_revive,
         is_boss,
         name,
     });
-    (lib.pushinteger)(l, 0);
+    (lib.pushinteger)(l, pending_id as i64);
     1
 });
 
@@ -581,7 +608,7 @@ pub(in crate::lua_vm) fn parse_tab_rows(text: &str) -> Vec<Vec<String>> {
 }
 
 pub(in crate::lua_vm) fn resolve_tab_path(root: &DataRoot, raw_path: &str) -> Option<String> {
-    let norm = raw_path.trim().replace('/', "\\");
+    let norm = crate::battle::normalize_jx_path(raw_path);
     let candidates = [
         norm.clone(),
         format!("\\settings\\{}", norm.trim_start_matches('\\')),

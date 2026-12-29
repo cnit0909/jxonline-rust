@@ -4,14 +4,14 @@
 
 use super::*;
 
-const TRNPC01: &str = r"\script\中原北区\天忍教\天忍教室外\npc\trnpc01\trnpc01.lua";
-const TRNPC03: &str = r"\script\中原北区\天忍教\天忍教室外\npc\trnpc03\trnpc03.lua";
-const TRENEMY01_1: &str = r"\script\西北南区\华山\npc\trenemy01_1\trenemy01_1.lua";
-const TRENEMY01_2: &str = r"\script\西北南区\华山\npc\trenemy01_2\trenemy01_2.lua";
+const TRNPC01: &str = r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_that_ngoai\npc\trnpc01\trnpc01.lua";
+const TRNPC03: &str = r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_that_ngoai\npc\trnpc03\trnpc03.lua";
+const TRENEMY01_1: &str = r"\script\tay_bac_nam_khu\hoa_son\npc\trenemy01_1\trenemy01_1.lua";
+const TRENEMY01_2: &str = r"\script\tay_bac_nam_khu\hoa_son\npc\trenemy01_2\trenemy01_2.lua";
 const SHOPS: [(&str, i32); 3] = [
-    (r"\script\中原北区\天忍教\天忍教室内3\npc\天忍教_卖兵器的对话.lua", 60),
-    (r"\script\中原北区\天忍教\天忍教室内3\npc\天忍教_卖药的对话.lua", 62),
-    (r"\script\中原北区\天忍教\天忍教室内3\npc\天忍教_卖装备的对话.lua", 61),
+    (r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_that_noi_3\npc\thien_nhan_giao_mai_binh_khi_dich_doi_thoai.lua", 60),
+    (r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_that_noi_3\npc\thien_nhan_giao_mai_duoc_dich_doi_thoai.lua", 62),
+    (r"\script\trung_nguyen_bac_khu\thien_nhan_giao\thien_nhan_giao_that_noi_3\npc\thien_nhan_giao_mai_trang_bi_dich_doi_thoai.lua", 61),
 ];
 
 fn outsider(tables: &PlayerTables, level: i32, gaibang_byte: u8) -> ScriptPlayerView {
@@ -89,32 +89,32 @@ fn tianren_disciple_full_flow_byte_isolation_and_shops() {
         for _ in 0..30 {
             run_script(&root, &tables, &worlds, TRENEMY01_1, "OnDeath", &mut p).unwrap();
         }
-        assert_eq!(p.stats.event_items.get("50").copied().unwrap_or(0), 0);
+        assert_eq!(p.stats.quest_item_count(50), 0);
 
         // 4. Đánh trenemy01_2 (50% rơi item 50) tới khi rơi.
         for _ in 0..40 {
             run_script(&root, &tables, &worlds, TRENEMY01_2, "OnDeath", &mut p).unwrap();
-            if p.stats.event_items.get("50").copied().unwrap_or(0) == 1 {
+            if p.stats.quest_item_count(50) == 1 {
                 break;
             }
         }
-        assert_eq!(p.stats.event_items.get("50").copied(), Some(1));
+        assert_eq!(p.stats.quest_item_count(50), 1);
 
         // 5. Trả trnpc01.lua (main() gọi thẳng world30_prise()): xóa 50, +500 lượng, ReturnRepute(15,19,6), byte 1 = 127.
         p.world = 45;
         let cash_before = p.stats.cash;
         let repute_before = p.stats.repute();
         run_script(&root, &tables, &empty, TRNPC01, "main", &mut p).unwrap();
-        assert_eq!(p.stats.event_items.get("50").copied().unwrap_or(0), 0);
+        assert_eq!(p.stats.quest_item_count(50), 0);
         assert_eq!(p.stats.cash - cash_before, 500);
         assert_eq!(p.stats.repute() - repute_before, 15);
         let t30 = p.stats.tasks.get(&30).copied().unwrap_or(0);
         assert_eq!((byte1(t30), byte2(t30)), (127, gb_byte));
 
         // 6. Chặn trả lặp.
-        p.stats.event_items.insert("50".into(), 1);
+        p.stats.add_test_quest_item(50, 1);
         run_script(&root, &tables, &empty, TRNPC01, "main", &mut p).unwrap();
-        assert_eq!(p.stats.event_items.get("50").copied(), Some(1));
+        assert_eq!(p.stats.quest_item_count(50), 1);
         assert_eq!(p.stats.cash - cash_before, 500);
         assert_eq!(p.stats.repute() - repute_before, 15);
 

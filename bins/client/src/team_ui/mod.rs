@@ -26,8 +26,8 @@ const PANEL_BG: Color = Color::srgba(0.08, 0.07, 0.05, 0.96);
 const HOVER_BG: Color = Color::srgba(0.70, 0.56, 0.28, 0.35);
 const INVITE_W: f32 = 300.0;
 
-// Exact SHXT 2006 `弹出说明文字.ini` `[Menu]` palette & ornamental top/bottom border (`12×9`).
-const MENU_BORDER_SPR: &str = r"\Spr\Ui\物品装备说明菜单\物品装备说明菜单边条3.spr";
+// Exact SHXT 2006 `dan_xuat_thuyet_minh_van_tu.ini` `[Menu]` palette & ornamental top/bottom border (`12×9`).
+const MENU_BORDER_SPR: &str = r"\Spr\Ui\vat_pham_trang_bi_thuyet_minh_thai_don\vat_pham_trang_bi_thuyet_minh_thai_don_bien_dieu_3.spr";
 const MENU_BG: Color = Color::srgba(0.0, 30.0 / 255.0, 19.0 / 255.0, 0.86);
 const MENU_SEL_BG: Color = Color::srgba(0.0, 50.0 / 255.0, 0.0, 0.96);
 const MENU_TEXT: Color = Color::srgb_u8(125, 255, 216);
@@ -90,6 +90,7 @@ pub enum PeopleAction {
     SendCommand(String),
     /// Focus the chat bar on the whisper channel for this player (`InputNameMsg` `0x417960`).
     Whisper(String),
+    Follow(u32),
 }
 
 /// Items of the player menu (`PopUpContextPeopleMenu` in `re/dump/game_y_unpacked.exe`,
@@ -102,8 +103,11 @@ pub enum PeopleItem {
     AddFriend,
     /// SHXT slot 2 (`giao dịch`).
     Trade,
+    /// Browse a nearby simbot stall.
+    Stall,
     /// SHXT slot 4 (`tổ đội`): shown when player can invite into party.
     Invite,
+    Follow,
     /// SHXT slot 8 (`sổ bìa đen`): shown when not a friend and not already blacklisted.
     Blacklist,
     /// SHXT slot 9 (`giết thù`).
@@ -111,11 +115,13 @@ pub enum PeopleItem {
 }
 
 impl PeopleItem {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Chat,
         Self::AddFriend,
         Self::Trade,
+        Self::Stall,
         Self::Invite,
+        Self::Follow,
         Self::Blacklist,
         Self::Revenge,
     ];
@@ -125,7 +131,9 @@ impl PeopleItem {
             PeopleItem::Chat => "Mật ngữ",
             PeopleItem::AddFriend => "Kết bạn",
             PeopleItem::Trade => "Giao dịch",
+            PeopleItem::Stall => "Xem sạp bot",
             PeopleItem::Invite => "Mời vào nhóm",
+            PeopleItem::Follow => "Đi theo",
             PeopleItem::Blacklist => "Danh sách đen",
             PeopleItem::Revenge => "Cừu sát",
         }
@@ -137,7 +145,7 @@ impl PeopleItem {
         match self {
             PeopleItem::Chat => has_name,
             PeopleItem::AddFriend => has_name && !friend.is_friend(&menu.target_name),
-            PeopleItem::Trade | PeopleItem::Revenge => true,
+            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Stall | PeopleItem::Follow => true,
             PeopleItem::Invite => menu.invite,
             PeopleItem::Blacklist => {
                 has_name && !friend.is_friend(&menu.target_name) && !friend.is_blacklisted(&menu.target_name)
@@ -152,7 +160,9 @@ impl PeopleItem {
             PeopleItem::Chat => (!name.is_empty()).then(|| PeopleAction::Whisper(name.to_string())),
             PeopleItem::AddFriend => friend_invite_command(name).map(PeopleAction::SendCommand),
             PeopleItem::Trade => Some(PeopleAction::SendCommand(format!("trade {target}"))),
+            PeopleItem::Stall => Some(PeopleAction::SendCommand(format!("simbot_stall {target}"))),
             PeopleItem::Invite => Some(PeopleAction::SendCommand(format!("team_invite {target}"))),
+            PeopleItem::Follow => Some(PeopleAction::Follow(target)),
             PeopleItem::Blacklist => blacklist_add_command(name).map(PeopleAction::SendCommand),
             PeopleItem::Revenge => Some(PeopleAction::SendCommand(format!("pk_revenge {target}"))),
         }
@@ -161,6 +171,7 @@ impl PeopleItem {
 
 #[derive(Resource, Default)]
 pub struct TeamState {
+    pub follow_request: Option<u32>,
     /// Party id, 0 = no party.
     pub id: u32,
     /// Member cap of the leader (leader not counted).
@@ -330,9 +341,9 @@ fn people_items(modules: &ModulesOn) -> impl Iterator<Item = PeopleItem> {
 pub fn spawn_team_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>, modules: &ModulesOn) {
     let border_tile = load_spr_frame(files, images, MENU_BORDER_SPR, 0);
 
-    // Authentic SHXT 2006 `KPopupMenu` (`弹出说明文字.ini` `[Menu]`):
+    // Authentic SHXT 2006 `KPopupMenu` (`dan_xuat_thuyet_minh_van_tu.ini` `[Menu]`):
     // emerald-green `rgb(0,30,19)`, mint-cyan text `rgb(125,255,216)`, Font=12,
-    // top/bottom tiled `物品装备说明菜单边条3.spr` (12x9).
+    // top/bottom tiled `vat_pham_trang_bi_thuyet_minh_thai_don_bien_dieu_3.spr` (12x9).
     commands
         .spawn((
             Node {
@@ -496,6 +507,9 @@ pub fn update_team_ui(
                     Some(PeopleAction::SendCommand(cmd)) => {
                         let _ = net.tx.send(cmd);
                     }
+                    Some(PeopleAction::Follow(id)) => {
+                        team.follow_request = Some(id);
+                    }
                     Some(PeopleAction::Whisper(name)) => {
                         chat.prefill_whisper(&name);
                     }
@@ -626,7 +640,9 @@ mod tests {
                 PeopleItem::Chat,
                 PeopleItem::AddFriend,
                 PeopleItem::Trade,
+                PeopleItem::Stall,
                 PeopleItem::Invite,
+                PeopleItem::Follow,
                 PeopleItem::Blacklist,
                 PeopleItem::Revenge,
             ]
@@ -647,6 +663,13 @@ mod tests {
             PeopleItem::Trade.action(7, "Tieu Phong"),
             Some(PeopleAction::SendCommand("trade 7".into()))
         );
+        assert_eq!(
+            PeopleItem::Stall.action(7, "Tieu Phong"),
+            Some(PeopleAction::SendCommand("simbot_stall 7".into()))
+        );
+        assert_eq!(PeopleItem::Stall.label(), "Xem sạp bot");
+        assert_eq!(PeopleItem::Follow.action(7, "Tieu Phong"), Some(PeopleAction::Follow(7)));
+        assert_eq!(PeopleItem::Follow.label(), "Đi theo");
         assert_eq!(
             PeopleItem::Invite.action(7, "Tieu Phong"),
             Some(PeopleAction::SendCommand("team_invite 7".into()))

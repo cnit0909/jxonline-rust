@@ -2,9 +2,10 @@
 //! & `m_ActiveAuraID -> GetChildSkillId() -> Cast()`, reading skill/script parameters
 //! from `Skills.txt` + Lua level scripts rather than hardcoding per-skill IDs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::combat::{in_skill_cells, NpcDeathEvent, NpcInstance, NpcState, SKILL_CELL_SIZE};
+use crate::late_maps::{Lookup, SafeCells};
 use crate::listen::Account;
 use crate::player::{PlayerTables, SkillDef, SkillElement};
 
@@ -88,8 +89,8 @@ fn resolve_aura_spec(
 
     let mut attrs: HashMap<String, (i32, i32, i32)> = HashMap::new();
     let boosted_skills = stats.skills_with_equip_bonus(tables);
-    // Normalize script path separators so both `\script\skill\wudu\无形蛊.lua`
-    // and `/script/skill/wudu/无形蛊.lua` resolve consistently across platforms.
+    // Normalize script path separators so both `\script\skill\wudu\vo_hinh_co.lua`
+    // and `/script/skill/wudu/vo_hinh_co.lua` resolve consistently across platforms.
     for def in std::iter::once(Some(aura_def)).chain(std::iter::once(child_def)).flatten() {
         let norm_script = def.lvl_set_script.replace('/', "\\");
         let mut eval = crate::player::SkillDef::evaluate_skill_damage_with_passives(
@@ -287,7 +288,7 @@ pub fn tick_auras(
     now: u64,
     root: &jx_data::DataRoot,
     tables: &PlayerTables,
-    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    safe_zones: &impl Lookup<i32, SafeCells>,
     accounts: &mut HashMap<String, Account>,
     npcs: &mut [NpcInstance],
     pk_kills: &mut Vec<(String, String)>,
@@ -568,7 +569,7 @@ pub fn tick_auras(
     deaths
 }
 
-fn is_aura_ally(caster_camp: i32, caster_pk: u8, caster_team: u32, target: &crate::listen::Role) -> bool {
+pub(crate) fn is_aura_ally(caster_camp: i32, caster_pk: u8, caster_team: u32, target: &crate::listen::Role) -> bool {
     let t_camp = target.stats.cur_camp;
     if caster_pk == 2 || target.stats.pk_mode == 2 {
         return false;
@@ -679,6 +680,7 @@ pub(crate) fn apply_aura_buff_now(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::collections::HashSet;
     use crate::combat::NpcGoldTemplateTable;
     use crate::listen::Role;
     use crate::player::CharacterStats;
@@ -868,6 +870,7 @@ pub(crate) mod tests {
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
+            last_quest_hash: 0,
             team_id: 0,
             is_simbot: false,
         }

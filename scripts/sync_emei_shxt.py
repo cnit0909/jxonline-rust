@@ -11,7 +11,9 @@ from pathlib import Path
 import re
 
 SCRIPT = "script/global/skills_table.lua"
+SKILLS_TXT = "settings/skills.txt"
 LATER_SKILLS = (712, 1061, 1062, 1114)
+REQ80_SKILLS = ("328", "329", "331", "332")
 LATER_ID = rb"\b(?:712|1061|1062|1114)\b"
 LINE_END = rb"[ \t]*(?:--[^\r\n]*)?(?:\r?\n|$)"
 
@@ -84,13 +86,60 @@ def patched(content: bytes) -> bytes:
     return bom + patch_support_list(patch_add_em(content))
 
 
-def sync(root: Path, check: bool = False) -> bool:
-    path = root / SCRIPT
-    original = path.read_bytes()
-    updated = patched(original)
-    changed = updated != original
-    if changed and not check:
-        path.write_bytes(updated)
+def patch_skills_txt(content: bytes) -> bytes:
+    """Đặt ReqLevel=80 cho 328/329/331/332 và sửa tên skill 93 thành 'Từ Hàng Phổ Độ'."""
+    bom = b"\xef\xbb\xbf" if content.startswith(b"\xef\xbb\xbf") else b""
+    body = content.removeprefix(bom)
+    lines = body.splitlines(keepends=True)
+    if not lines:
+        raise ValueError("settings/skills.txt rỗng; không ghi")
+    header_raw = lines[0]
+    header_nl = b"\r\n" if header_raw.endswith(b"\r\n") else (b"\n" if header_raw.endswith(b"\n") else b"")
+    header = header_raw.rstrip(b"\r\n").split(b"\t")
+    try:
+        id_idx = header.index(b"SkillId")
+        req_idx = header.index(b"ReqLevel")
+    except ValueError as err:
+        raise ValueError(f"settings/skills.txt thiếu cột SkillId/ReqLevel: {err}") from err
+    name_idx = 0
+    seen_93 = False
+    seen_req80 = set()
+    fixed_name = "Từ Hàng Phổ Độ".encode("utf-8")
+    bad_name = "Từ Hàng Phổ D".encode("utf-8")
+    out = [header_raw]
+    for raw in lines[1:]:
+        nl = b"\r\n" if raw.endswith(b"\r\n") else (b"\n" if raw.endswith(b"\n") else b"")
+        cols = raw.rstrip(b"\r\n").split(b"\t")
+        if len(cols) > max(id_idx, req_idx):
+            sid = cols[id_idx].decode("ascii", errors="ignore").strip()
+            if sid == "93":
+                seen_93 = True
+                if cols[name_idx] == bad_name:
+                    cols[name_idx] = fixed_name
+            elif sid in REQ80_SKILLS:
+                seen_req80.add(sid)
+                if cols[req_idx] != b"80":
+                    cols[req_idx] = b"80"
+        out.append(b"\t".join(cols) + nl)
+    if not seen_93 or seen_req80 != set(REQ80_SKILLS):
+        raise ValueError(
+            f"settings/skills.txt thiếu kỹ năng Nga My (93={seen_93}, req80={sorted(seen_req80)}); không ghi"
+        )
+    return bom + b"".join(out)
+
+
+def sync(root: Path, check: bool = False) -> list[str]:
+    changed: list[str] = []
+    for rel, transform in ((SCRIPT, patched), (SKILLS_TXT, patch_skills_txt)):
+        path = root / rel
+        if rel == SKILLS_TXT and not path.exists():
+            continue
+        original = path.read_bytes()
+        updated = transform(original)
+        if updated != original:
+            changed.append(rel)
+            if not check:
+                path.write_bytes(updated)
     return changed
 
 
@@ -103,8 +152,9 @@ def main() -> int:
         changed = sync(args.root, args.check)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
-    print(f"{int(changed)} file {'cần sửa' if args.check else 'đã sửa'}: {SCRIPT}")
-    return int(args.check and changed)
+    label = ", ".join(changed) if changed else "(không đổi)"
+    print(f"{len(changed)} file {'cần sửa' if args.check else 'đã sửa'}: {label}")
+    return int(args.check and bool(changed))
 
 
 if __name__ == "__main__":

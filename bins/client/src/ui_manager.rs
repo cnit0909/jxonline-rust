@@ -56,6 +56,7 @@ impl UiLayer {
 pub enum UiSurfaceKind {
     TopHud,
     Minimap,
+    QuestTracker,
     Chat,
     BottomHud,
     AutoBar,
@@ -84,9 +85,10 @@ pub enum UiSurfaceKind {
     TeamMenu,
     TeamInvite,
     TeamPanel,
+    TongPanel,
+    TongModal,
     FriendPanel,
     FriendPopup,
-    WhisperWindow,
     SysMsgIcon,
     SysMsgConfirm,
     NearbyPanel,
@@ -185,7 +187,7 @@ impl UiPointerState {
     }
 }
 
-/// Standard panel widths used by responsive layout math (`小地图_小.ini` Width=130).
+/// Standard panel widths used by responsive layout math (`tieu_dia_do_tieu.ini` Width=130).
 pub const MINIMAP_STRIP_W: f32 = 138.0; // 4px margin + 130px card + 4px pad
 pub const MINIMAP_GAP: f32 = 8.0;
 pub const MINIMAP_TOP: f32 = 4.0;
@@ -366,6 +368,7 @@ pub struct PointerResolveParams<'w, 's> {
     wm: Res<'w, WorldMapState>,
     minimap: Res<'w, MinimapState>,
     p0: Res<'w, P0State>,
+    tong: Res<'w, crate::tong_ui::TongState>,
     ui_state: ResMut<'w, InGameUiState>,
     pointer: ResMut<'w, UiPointerState>,
     layout: ResMut<'w, UiLayoutMetrics>,
@@ -435,6 +438,8 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         Some(UiSurfaceKind::MoneyModal)
     } else if p.shop.open && p.shop.confirm.is_some() {
         Some(UiSurfaceKind::ShopConfirm)
+    } else if p.tong.open && p.tong.prompt.is_some() {
+        Some(UiSurfaceKind::TongModal)
     } else if p.wm.open {
         Some(UiSurfaceKind::WorldMapModal)
     } else {
@@ -618,6 +623,7 @@ pub struct EscapeParams<'w> {
     quest: Option<ResMut<'w, QuestJournalState>>,
     friend: ResMut<'w, crate::friend_ui::FriendState>,
     team: ResMut<'w, crate::team_ui::TeamState>,
+    tong: ResMut<'w, crate::tong_ui::TongState>,
     rank: Option<ResMut<'w, crate::rank_ui::RankState>>,
 }
 
@@ -639,6 +645,7 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
         || p.quest.as_ref().is_some_and(|quest| quest.open)
         || p.friend.open
         || p.team.panel_open
+        || p.tong.open
         || p.team.nearby_open
         || p.rank.as_ref().is_some_and(|rank| rank.open);
     if !any_open {
@@ -677,6 +684,8 @@ fn close_windows_in_game(p: &mut EscapeParams) -> bool {
     p.friend.open = false;
     p.friend.context_menu = None;
     p.team.panel_open = false;
+    p.tong.open = false;
+    p.tong.prompt = None;
     p.team.nearby_open = false;
     if let Some(rank) = &mut p.rank {
         rank.open = false;
@@ -695,6 +704,7 @@ pub fn handle_escape_key(
     if !p.f.in_game || !p.keys.just_pressed(KeyCode::Escape) {
         return;
     }
+    if p.tong.prompt.take().is_some() { return; }
     if p.esc.open {
         p.esc.open = false;
         p.audio.play_ui(UiSound::WndOpenClose);
@@ -728,6 +738,13 @@ pub fn handle_escape_key(
     if p.chat.close_popups() {
         p.audio.play_ui(UiSound::WndOpenClose);
         return;
+    }
+    if let Some(quest) = &mut p.quest {
+        if quest.tp_popup.take().is_some() {
+            quest.tracker_aux_dirty = true;
+            p.audio.play_ui(UiSound::WndOpenClose);
+            return;
+        }
     }
     if p.friend.close_overlays() {
         p.audio.play_ui(UiSound::WndOpenClose);
@@ -974,6 +991,7 @@ mod tests {
         world.init_resource::<P0State>();
         world.init_resource::<QuestJournalState>();
         world.init_resource::<crate::team_ui::TeamState>();
+        world.init_resource::<crate::tong_ui::TongState>();
         world.init_resource::<crate::friend_ui::FriendState>();
         world.init_resource::<crate::sysmsg_ui::SysMsgState>();
         world.init_resource::<crate::rank_ui::RankState>();
@@ -1374,6 +1392,7 @@ mod tests {
             world.init_resource::<P0State>();
             world.init_resource::<InGameUiState>();
             world.init_resource::<UiPointerState>();
+            world.init_resource::<crate::tong_ui::TongState>();
             world.init_resource::<UiLayoutMetrics>();
 
             let mut schedule = Schedule::default();
@@ -1394,5 +1413,35 @@ mod tests {
             assert!(tip.x >= 8.0 && tip.x + 268.0 <= layout.win_w - 8.0);
             assert!(tip.y >= 36.0 && tip.y + 200.0 <= layout.win_h - BOTTOM_HUD_H);
         }
+    }
+
+    #[test]
+    fn escape_closes_quest_tp_popup_before_esc_menu() {
+        let (mut world, mut schedule, _sent) = esc_world();
+        {
+            let mut q = world.resource_mut::<QuestJournalState>();
+            q.tracker_aux_dirty = false;
+            q.tp_popup = Some(crate::quest_ui::TeleportChoicePopup {
+                quest_title: "Nhập môn phái (Cấp 10)".into(),
+                use_teleport: true,
+                choices: vec![],
+            });
+        }
+        world.resource_mut::<InGameUiState>().inventory_open = true;
+
+        press_esc(&mut world, &mut schedule);
+        let q = world.resource::<QuestJournalState>();
+        assert!(q.tp_popup.is_none(), "Esc must close QuestTpPopup first");
+        assert!(q.tracker_aux_dirty, "closing QuestTpPopup must mark aux dirty");
+        assert!(
+            world.resource::<InGameUiState>().inventory_open,
+            "Esc must not close inventory behind QuestTpPopup"
+        );
+        assert!(!menu_open(&world), "Esc must not open Esc menu");
+
+        // Verify POPUP z-order sits above docks and minimap.
+        assert!(UiLayer::POPUP > UiLayer::HUD_MINIMAP);
+        assert!(UiLayer::POPUP > UiLayer::DOCK_LEFT);
+        assert!(UiLayer::POPUP > UiLayer::DOCK_RIGHT);
     }
 }

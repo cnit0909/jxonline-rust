@@ -204,7 +204,7 @@ pub fn client_faction_id(faction: &str) -> Option<u8> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClientItem {
     pub uid: u32,
     pub genre: u8,
@@ -636,6 +636,7 @@ pub struct InventoryState {
     pub hovered_bag_cell: Option<(u8, u8)>,
     pub held: Option<HeldItem>,
     pub click_consumed: bool,
+    pub pending_chat_link: Option<ClientItem>,
     pub pending_equip: Option<(u32, Option<usize>)>,
     pub pending_box_equip: Option<(u32, Option<usize>)>,
     /// Equipment slot, and the page and cell of the bag; without them the server finds a place.
@@ -654,6 +655,22 @@ pub struct InventoryState {
 }
 
 impl InventoryState {
+    /// Queue a chat link only when the pointer is not carrying an item.
+    fn queue_chat_link(&mut self) -> bool {
+        if self.held.is_some() { return false; }
+        let item = match self.hovered {
+            Some(InvSlotRef::Bag(i)) => self.bag.get(i),
+            Some(InvSlotRef::Equip(i)) => self.equipped_in_slot(i),
+            None => None,
+        }.cloned();
+        if let Some(item) = item {
+            self.pending_chat_link = Some(item);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn find_held_item<'a>(&'a self, p0: &'a P0State) -> Option<&'a ClientItem> {
         let held = self.held?;
         match held.origin {
@@ -1096,6 +1113,12 @@ pub fn update_inventory_ui(
     let left_click = mouse.just_released(MouseButton::Left) && !ui_pointer.left_consumed && allow_ptr && !holding_quick;
     let right_click = mouse.just_released(MouseButton::Right) && !ui_pointer.right_consumed && allow_ptr;
 
+    if left_click && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) && inv.queue_chat_link() {
+        inv.click_consumed = true;
+        ui_pointer.consume_left();
+        return;
+    }
+
     if left_click {
         if let Some(t_idx) = hovered_tab {
             inv.active_tab = t_idx.min(BAG_TABS - 1);
@@ -1535,21 +1558,21 @@ mod tests {
         }
         let files = crate::files::Files::scan(&root);
         let want: [(&str, u16, u16, usize); 15] = [
-            (r"\spr\ui3\道具\daojumianban.spr", 214, 474, 1),
-            (r"\Spr\Ui3\道具\name.spr", 202, 30, 1),
-            (r"\spr\ui3\道具\yingliangtubiao.spr", 18, 18, 1),
+            (r"\spr\ui3\dao_cu\daojumianban.spr", 214, 474, 1),
+            (r"\Spr\Ui3\dao_cu\name.spr", 202, 30, 1),
+            (r"\spr\ui3\dao_cu\yingliangtubiao.spr", 18, 18, 1),
             (r"\spr\item\tongqian.spr", 24, 24, 1),
             (r"\Spr\Ui3\vltk_vi\bag_getmoney.spr", 64, 28, 3),
             (r"\Spr\Ui3\vltk_vi\bag_equip.spr", 72, 28, 3),
             (r"\Spr\Ui3\vltk_vi\bag_close.spr", 65, 28, 3),
-            (r"\spr\Ui3\道具\道具－摆摊广告.spr", 64, 20, 3),
-            (r"\spr\Ui3\道具\道具－摆摊标价.spr", 64, 20, 3),
-            (r"\spr\Ui3\道具\道具－摆摊开关.spr", 64, 20, 2),
+            (r"\spr\Ui3\dao_cu\dao_cu-bai_than_quang_cao.spr", 64, 20, 3),
+            (r"\spr\Ui3\dao_cu\dao_cu-bai_than_tieu_gia.spr", 64, 20, 3),
+            (r"\spr\Ui3\dao_cu\dao_cu-bai_than_khai_quan.spr", 64, 20, 2),
             (r"\Spr\thuoctinh\f3nam.spr", 428, 430, 1),
             (r"\Spr\thuoctinh\f3nu.spr", 428, 430, 1),
             (r"\Spr\Ui3\vltk_vi\status_item.spr", 207, 29, 3),
-            (r"\spr\Ui3\状态与装备\装备和属性－关闭.spr", 207, 29, 3),
-            (r"\Spr\Ui3\状态与装备\状态加点按钮改.spr", 14, 14, 3),
+            (r"\spr\Ui3\trang_thai_du_trang_bi\trang_bi_hoa_thuoc_tinh-quan_be.spr", 207, 29, 3),
+            (r"\Spr\Ui3\trang_thai_du_trang_bi\trang_thai_gia_diem_nut_cai.spr", 14, 14, 3),
         ];
         for (path, w, h, frames) in want {
             let spr = files.spr(path).unwrap_or_else(|| panic!("{path} is missing"));
@@ -1793,5 +1816,25 @@ mod tests {
         let (bw, bh) = equip_icon_size(2, Vec2::new(100.0, 100.0));
         assert!((bw - (50.0 * SCALE - 2.0)).abs() < 1e-3);
         assert!((bw - bh).abs() < 1e-3);
+    }
+}
+
+
+#[cfg(test)]
+mod chat_link_queue_tests {
+    use super::*;
+
+    #[test]
+    fn held_items_do_not_consume_control_clicks() {
+        let mut inv = InventoryState::default();
+        inv.bag.push(ClientItem { uid: 42, ..default() });
+        inv.hovered = Some(InvSlotRef::Bag(0));
+        inv.held = Some(HeldItem { origin: HeldOrigin::Bag, uid: 99 });
+        assert!(!inv.queue_chat_link());
+        assert!(inv.pending_chat_link.is_none());
+        assert!(inv.held.is_some());
+        inv.held = None;
+        assert!(inv.queue_chat_link());
+        assert_eq!(inv.pending_chat_link.take().unwrap().uid, 42);
     }
 }

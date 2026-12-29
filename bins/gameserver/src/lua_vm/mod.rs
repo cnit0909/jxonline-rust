@@ -61,10 +61,25 @@ end
 getn = function(t) return t and #t or 0 end
 tinsert = table.insert
 tremove = table.remove
+sort = table.sort
 unpack = table.unpack
 call = function(f, t)
     t = t or {}
     return f(table.unpack(t, 1, t.n or #t))
+end
+-- `LuaCallPlayerFunction` (`0x0813c420`): switches `PlayerIndex`, invokes `fn` (function or global name),
+-- restores `PlayerIndex`, and returns all values.
+CallPlayerFunction = function(pidx, fn, ...)
+    local old = PlayerIndex
+    PlayerIndex = pidx
+    local f = type(fn) == "string" and _G[fn] or fn
+    if type(f) ~= "function" then
+        PlayerIndex = old
+        return nil
+    end
+    local res = table.pack(f(...))
+    PlayerIndex = old
+    return table.unpack(res, 1, res.n)
 end
 nt_getTask = function(id) return GetTask(id) end
 nt_setTask = function(id, v) return SetTask(id, v) end
@@ -72,26 +87,40 @@ nt_getCamp = function() return GetCamp() end
 GetTong = function() return "", 0 end
 HaveBeginWar = function() return 0 end
 WhichWarBegin = function() return 0 end
-GetGlbValue = function() return 0 end
-SetGlbValue = function() end
 PARTNER_Count = function() return 0 end
 tongwar_checkinphase = function() return 0 end
 CheckGlobalTradeFlag = function() return 1 end
 FALSE = function(v) return v == 0 or v == nil end
 TRUE = function(v) return v ~= 0 and v ~= nil end
 LG_GetLeagueObj = function() return 0 end
+LG_GetFirstLeague = function() return 0 end
+LG_GetNextLeague = function() return 0 end
+LG_GetLeagueInfo = function() return "" end
 LG_GetLeagueTask = function() return 0 end
 LG_CreateLeagueObj = function() return 0 end
 LGM_CreateMemberObj = function() return 0 end
 LG_SetLeagueInfo = function() end
 LGM_SetMemberInfo = function() end
 LG_AddMemberToObj = function() end
-LG_ApplyAddLeague = function() end
+LG_ApplyAddLeague = function() return 0 end
 LG_FreeLeagueObj = function() end
 LG_ApplySetLeagueTask = function() end
+LG_ApplyAppendLeagueTask = function() end
 LG_ApplyDoScript = function() end
 LG_GetMemberTask = function() return 0 end
 LG_ApplyAppendMemberTask = function() end
+OB_Create = function() return 0 end
+OB_Release = function() end
+RemoteExecute = function() end
+AddStatData = function() end
+FormatTime2Number = function(ts) return tonumber(os.date("%Y%m%d%H%M", ts or os.time())) or 0 end
+FormatTime2Date = function(ts) return tonumber(os.date("%Y%m%d", ts or os.time())) or 0 end
+SetSpecItemParam = function() end
+SyncItem = function() end
+SetItemBindState = function() end
+ITEM_SetExpiredTime = function() end
+GetItemName = function() return "" end
+SetNpcTimer = function() end
 CheckIsCanGet150SkillTask = function() return 0 end
 GetTimerId = function() return 0 end
 GetReputeLevel = function() return 0 end
@@ -151,12 +180,18 @@ GetExtPoint = function() return 0 end
 GetServerName = function() return "jxonline" end
 -- `LuaGetProductRegion` (`0x08117c70`): name and number of `ProductRegion=4`.
 GetProductRegion = function() return "vn", 4 end
--- `LuaDynamicExecuteByPlayer` (`0x0813df60`) runs a function of another script for a player. Only the
--- later-era activity points (`huoyuedu`) use it in SHXT scripts, so those calls do nothing.
-DynamicExecuteByPlayer = function(_, path)
-    if not strfind(strlower(path or ""), "huoyuedu", 1, true) then
-        error("DynamicExecuteByPlayer: " .. tostring(path))
+-- `LuaDynamicExecuteByPlayer` (`0x0813df60`) runs a function of another script for a player.
+-- Post-SHXT hooks (`huoyuedu`, 2012 `activitysys\config\41\extend.lua` double-exp) are ignored
+-- in SHXT scope (returning the passthrough argument unchanged when called by `doubleexp.lua`).
+DynamicExecuteByPlayer = function(_, path, _func, ...)
+    local lower = strlower(path or "")
+    if strfind(lower, "huoyuedu", 1, true) then
+        return nil
     end
+    if strfind(lower, "activitysys\\config\\41\\extend.lua", 1, true) then
+        return ...
+    end
+    error("DynamicExecuteByPlayer: " .. tostring(path))
 end
 GetAccount = function() return "" end
 GetTongName = function() return "", 0 end
@@ -915,6 +950,10 @@ pub struct LuaAddItem {
     pub magic_levels: Option<[i32; 6]>,
 }
 
+/// Temporary UID range assigned to `AddEventItem` instances created inside Lua VM;
+/// `emit_script_outcome_inner` replaces them with real `world.next_uid` values before syncing.
+pub const SCRIPT_TEMP_UID_BASE: u32 = 0xE000_0000;
+
 #[derive(Clone, Debug, Default)]
 pub struct ScriptOutcome {
     /// `LeaveTeam()` was called; the caller removes the player from the party.
@@ -923,12 +962,17 @@ pub struct ScriptOutcome {
     pub dismissed_offline_mates: Vec<(String, String)>,
     /// `(captain_name, member_name)` pairs emitted by `DoMarry(team_id)` to clear stale pending dismissals.
     pub married_pairs: Vec<(String, String)>,
+    /// Newly sworn brothers to add to this player’s client list.
+    pub brothers_added: Vec<String>,
     pub dialog: Option<LuaDialog>,
     pub messages: Vec<String>,
     pub ladder_boards: Vec<usize>,
     pub skills_changed: bool,
+    pub bag_changed: bool,
     pub notes_changed: bool,
     pub warped: Option<(i32, i32, i32)>,
+    /// True if `SetFightState(...)` was explicitly called during this script run.
+    pub fight_state_set: bool,
     pub open_shop: Option<i32>,
     pub open_box: bool,
     /// `FoundryItem()`: the client opens the khảm nạm window.
@@ -964,6 +1008,10 @@ pub struct ScriptOutcome {
     pub mission_ops: Vec<MissionOp>,
     /// Deferred NPC operations queued by Lua (`AddNpc`, `DelNpc`, `RevivalAllNpc`, ...).
     pub npc_ops: Vec<NpcOp>,
+    /// Deferred `KBattle` / `GlbValue` operations queued by Lua (`BT_*`, `SetGlbValue`).
+    pub battle_ops: Vec<BattleOp>,
+    /// Deferred map-level operations queued by Lua (`AddMapTrap`, `ClearMapTrap`, `ClearMapNpc`, `ClearMapObj`).
+    pub map_ops: Vec<MapOp>,
 }
 
 impl ScriptOutcome {
@@ -1019,13 +1067,47 @@ pub enum MissionOp {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NpcOp {
-    Add {
-        template_id: i32,
-        level: i32,
+pub enum BattleOp {
+    SetType2Task { world_id: i32, data_type: i32, task_id: i32 },
+    SetGameData { world_id: i32, data_type: i32, val: i32 },
+    SetTypeBonus { world_id: i32, data_type: i32, camp: i32, bonus: i32 },
+    SetBattleName { world_id: i32, name: String },
+    SetMissionName { world_id: i32, name: String },
+    SetMissionDesc { world_id: i32, desc: String },
+    SetRestTime { world_id: i32, sec: i32 },
+    SetView { world_id: i32, data_type: i32 },
+    SortLadder { world_id: i32, entry: crate::battle::BattleLadderEntry },
+    LeaveBattle { world_id: i32, name: String },
+    UpdateMemberCount { world_id: i32, camp1: i32, camp2: i32 },
+    ReportResult { world_id: i32, win_camp: i32 },
+    SetGlbValue { id: i32, val: i32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MapOp {
+    AddTrap {
         world_id: i32,
         mps_x: i32,
         mps_y: i32,
+        script_id: u32,
+        script_path: Option<String>,
+    },
+    ClearTraps { world_id: i32 },
+    ClearObjs { world_id: i32 },
+    ClearNpcs { world_id: i32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NpcOp {
+    Add {
+        pending_id: u32,
+        template_id: i32,
+        level: i32,
+        series: i32,
+        world_id: i32,
+        mps_x: i32,
+        mps_y: i32,
+        no_revive: bool,
         is_boss: i32,
         name: String,
     },
@@ -1033,6 +1115,7 @@ pub enum NpcOp {
     RevivalAll { world_id: i32 },
     SetCurCamp { npc_id: u32, camp: i32 },
     SetScript { npc_id: u32, script: String },
+    SetDeathScript { npc_id: u32, script: String },
     Hide { world_id: i32, name: String, frames: u64 },
     SetParam { npc_id: i32, idx: i32, val: i32 },
     DropRateItem {
@@ -1082,6 +1165,14 @@ pub struct LuaWorldSnapshot {
     pub world_mission_strings: HashMap<i32, HashMap<i32, String>>,
     /// `(world_id, revive_id) -> (mps_x, mps_y)` from `RevivePos.ini` (`GetRevivalPosFromId`).
     pub revive_positions: HashMap<(i32, i32), (i32, i32)>,
+    /// Per-SubWorld `KBattle` state (`BT_*` APIs).
+    pub battle_worlds: HashMap<i32, crate::battle::BattleWorldState>,
+    /// Global integer slots `0..=5000` (`GetGlbValue` / `SetGlbValue`).
+    pub glb_values: HashMap<i32, i32>,
+    /// `world_id -> <id>_MapInfo` from `\settings\MapList.ini` (`GetMapInfoFile`).
+    pub map_info_files: HashMap<i32, String>,
+    /// `npc_id -> (mps_x, mps_y, world_id)` for `GetNpcPos` (`0x0813ec60`).
+    pub npc_positions: HashMap<u32, (i32, i32, i32)>,
 }
 
 impl Default for LuaWorldSnapshot {
@@ -1094,6 +1185,10 @@ impl Default for LuaWorldSnapshot {
             world_mission_values: HashMap::new(),
             world_mission_strings: HashMap::new(),
             revive_positions: HashMap::new(),
+            battle_worlds: HashMap::new(),
+            glb_values: HashMap::new(),
+            map_info_files: HashMap::new(),
+            npc_positions: HashMap::new(),
         }
     }
 }
@@ -1203,6 +1298,9 @@ struct ScriptCtx<'a> {
     world_broadcasts: Vec<BroadcastOp>,
     world_mission_ops: Vec<MissionOp>,
     world_npc_ops: Vec<NpcOp>,
+    world_battle_ops: Vec<BattleOp>,
+    world_map_ops: Vec<MapOp>,
+    next_pending_npc_id: u32,
     return_int: Option<i64>,
     /// Engine string stack used by `PushString` / `AppendString` / `ReplaceString` / `PopString`.
     str_stack: Vec<String>,
@@ -1250,6 +1348,12 @@ impl<'a> ScriptCtx<'a> {
 
     pub(super) fn caller_view(&self) -> &ScriptPlayerView {
         &self.players.get(&self.caller_pid).expect("caller slot").view
+    }
+
+    pub(super) fn alloc_pending_npc_id(&mut self) -> u32 {
+        let id = self.next_pending_npc_id;
+        self.next_pending_npc_id = self.next_pending_npc_id.saturating_add(1);
+        id
     }
 
     pub(super) fn caller_slot_mut(&mut self) -> &mut PlayerSlot {
@@ -1348,6 +1452,8 @@ fn register_jx_api(st: &LuaState) {
         ("GetMateName", cb_get_mate_name),
         ("SearchPlayer", cb_search_player),
         ("DoMarry", cb_do_marry),
+        ("SwearBrother", cb_swear_brother),
+        ("MakeEnemy", cb_lua_make_enemy),
         ("UnMarry", cb_un_marry),
         ("GetCurServerTime", cb_get_cur_server_time),
         ("GetCash", cb_get_cash),
@@ -1379,9 +1485,41 @@ fn register_jx_api(st: &LuaState) {
         ("DisabledStall", cb_noop_zero),
         ("SetPunish", cb_set_punish),
         ("SetLogoutRV", cb_set_logout_rv),
-        ("SetPKFlag", cb_noop_zero),
+        ("SetPKFlag", cb_set_pk_flag),
         ("ForbidChangePK", cb_forbid_change_pk),
+        ("ForbidEnmity", cb_forbid_enmity),
         ("SetCreateTeam", cb_set_create_team),
+        ("GetLife", cb_get_life),
+        ("GetSkillState", cb_get_skill_state),
+        ("RemoveSkillState", cb_remove_skill_state),
+        ("RestoreOwnFeature", cb_noop_zero),
+        ("GetGlbValue", cb_get_glb_value),
+        ("SetGlbValue", cb_set_glb_value),
+        ("GetMapInfoFile", cb_get_map_info_file),
+        ("FileName2Id", cb_filename2id),
+        ("AddMapTrap", cb_add_map_trap),
+        ("ClearMapTrap", cb_clear_map_trap),
+        ("ClearMapObj", cb_clear_map_obj),
+        ("ClearMapNpc", cb_clear_map_npc),
+        ("AddNpcEx", cb_add_npc_ex),
+        ("SetNpcDeathScript", cb_set_npc_death_script),
+        ("GetNpcPos", cb_get_npc_pos),
+        ("GetTripMode", cb_get_trip_mode),
+        ("GetCityOwner", cb_get_city_owner),
+        ("GetIP", cb_get_ip),
+        ("GetStringTask", cb_get_string_task),
+        ("TabFile_UnLoad", cb_tabfile_unload),
+        ("CreateChannel", cb_noop_zero),
+        ("DeleteChannel", cb_noop_zero),
+        ("EnterChannel", cb_noop_zero),
+        ("LeaveChannel", cb_noop_zero),
+        ("Title_AddTitle", cb_noop_zero),
+        ("Title_ActiveTitle", cb_noop_zero),
+        ("Title_RemoveTitle", cb_noop_zero),
+        ("Ladder_ClearLadder", cb_noop_zero),
+        ("RightFillString", cb_right_fill_string),
+        ("LeftFillString", cb_left_fill_string),
+        ("AroundFillString", cb_around_fill_string),
         ("SetChatFlag", cb_set_chat_flag),
         ("AskClientForNumber", cb_ask_client_for_number),
         ("GetPlayerRev", cb_get_player_rev),
@@ -1391,6 +1529,7 @@ fn register_jx_api(st: &LuaState) {
         ("CalcItemCount", cb_calc_item_count),
         ("ConsumeItem", cb_consume_item),
         ("Msg2Faction", cb_msg2faction),
+        ("Msg2Team", cb_msg2team),
         ("Msg2SubWorld", cb_msg2subworld),
         ("AddGlobalNews", cb_add_global_news),
         ("AddGlobalCountNews", cb_add_global_count_news),
@@ -1485,9 +1624,36 @@ fn register_jx_api(st: &LuaState) {
         ("Ladder_NewLadder", cb_noop_zero),
         ("GetMasterTaskState", cb_noop_zero),
         ("IsArenaBegin", cb_noop_zero),
-        ("BT_LeaveBattle", cb_noop_zero),
-        ("BT_SetType2Task", cb_noop_zero),
-        ("BT_GetGameData", cb_noop_zero),
+        ("BT_LeaveBattle", cb_bt_leave_battle),
+        ("BT_SetType2Task", cb_bt_set_type2task),
+        ("BT_GetData", cb_bt_get_data),
+        ("BT_SetData", cb_bt_set_data),
+        ("BT_ClearPlayerData", cb_bt_clear_player_data),
+        ("BT_GetGameData", cb_bt_get_game_data),
+        ("BT_SetGameData", cb_bt_set_game_data),
+        ("BT_SetTypeBonus", cb_bt_set_type_bonus),
+        ("BT_GetTypeBonus", cb_bt_get_type_bonus),
+        ("BT_GetBattleName", cb_bt_get_battle_name),
+        ("BT_SetBattleName", cb_bt_set_battle_name),
+        ("BT_SetMissionName", cb_bt_set_mission_name),
+        ("BT_SetMissionDesc", cb_bt_set_mission_desc),
+        ("BT_SetRestTime", cb_bt_set_rest_time),
+        ("BT_SetView", cb_bt_set_view),
+        ("BT_GetBattleParam", cb_bt_get_battle_param),
+        ("BT_SortLadder", cb_bt_sort_ladder),
+        ("BT_GetTopTenInfo", cb_bt_get_top_ten_info),
+        ("BT_UpdateMemberCount", cb_bt_update_member_count),
+        ("BT_ReportResult", cb_bt_report_result),
+        ("BT_SortWorldLadder", cb_noop_zero),
+        ("BT_BroadSelf", cb_noop_zero),
+        ("BT_BroadView", cb_noop_zero),
+        ("BT_BroadGameData", cb_noop_zero),
+        ("BT_BroadBattleDesc", cb_noop_zero),
+        ("BT_BroadAllLadder", cb_noop_zero),
+        ("BT_ViewBattleStart", cb_noop_zero),
+        ("BT_SendMemberCount", cb_noop_zero),
+        ("BT_SendLadderNo", cb_noop_zero),
+        ("BT_ChangeMiniMap", cb_noop_zero),
         ("AddNote", cb_add_note),
         ("GetLastFactionNumber", cb_get_last_faction_number),
         ("SetLastFactionNumber", cb_set_last_faction_number),
@@ -1524,7 +1690,6 @@ fn register_jx_api(st: &LuaState) {
         ("SetCurDurability", cb_set_cur_durability),
         ("AddSkillState", cb_add_skill_state),
         ("AddPlayerEvent", cb_add_player_event),
-        ("BT_GetData", cb_bt_get_data),
         ("GiveItemUI", cb_give_item_ui),
         ("GetGiveItemUnit", cb_get_give_item_unit),
         ("GetItemProp", cb_get_item_prop),
@@ -1583,7 +1748,7 @@ thread_local! {
 }
 
 fn script_cache_key(script_vpath: &str) -> String {
-    script_vpath.trim().replace('/', "\\").to_ascii_lowercase()
+    jx_data::ten_file::to_new(script_vpath.trim()).replace('/', "\\").to_ascii_lowercase()
 }
 
 /// Checks whether `script_vpath` or any transitively `Include(...)`d script references
@@ -1604,6 +1769,8 @@ pub fn script_may_switch_player_index(root: &DataRoot, script_vpath: &str) -> bo
         if code.contains("PlayerIndex")
             || code.contains("SearchPlayer")
             || code.contains("DoMarry")
+            || code.contains("SwearBrother")
+            || code.contains("Msg2Team")
             || code.contains("UnMarry")
         {
             return true;
@@ -1768,6 +1935,34 @@ pub fn run_script_in_subworld(
     player_id: u32,
     player: &mut ScriptPlayerView,
 ) -> Result<ScriptOutcome, String> {
+    run_script_in_subworld_multi(
+        root,
+        tables,
+        loaded_worlds,
+        script_vpath,
+        func_name,
+        mission_world,
+        args,
+        player_id,
+        player,
+        HashMap::new(),
+    )
+    .map(|m| m.caller)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_script_in_subworld_multi(
+    root: &DataRoot,
+    tables: &PlayerTables,
+    loaded_worlds: &HashMap<i32, (i32, i32)>,
+    script_vpath: &str,
+    func_name: &str,
+    mission_world: i32,
+    args: &[i64],
+    player_id: u32,
+    player: &mut ScriptPlayerView,
+    other_players: HashMap<u32, ScriptPlayerView>,
+) -> Result<MultiScriptOutcome, String> {
     let call_expr = if args.is_empty() {
         func_name.to_string()
     } else {
@@ -1803,11 +1998,10 @@ pub fn run_script_in_subworld(
             0,
             player_id,
             player,
-            HashMap::new(),
+            other_players,
             reload_script,
             Some(mission_world),
         )
-        .map(|m| m.caller)
     })
 }
 
@@ -1857,13 +2051,16 @@ fn run_loaded_script_multi(
         world_broadcasts: Vec::new(),
         world_mission_ops: Vec::new(),
         world_npc_ops: Vec::new(),
+        world_battle_ops: Vec::new(),
+        world_map_ops: Vec::new(),
+        next_pending_npc_id: 0x7000_0001,
         return_int: None,
         str_stack: Vec::new(),
         rand_seed: 1,
         bench: None,
     };
     ctx.included
-        .insert(script_vpath.trim().replace('/', "\\").to_ascii_lowercase());
+        .insert(script_cache_key(script_vpath));
 
     unsafe {
         (st.lib.pushlightuserdata)(st.ptr, (&mut ctx as *mut ScriptCtx<'_>).cast());
@@ -1941,6 +2138,8 @@ fn run_loaded_script_multi(
     caller_slot.outcome.broadcasts = ctx.world_broadcasts;
     caller_slot.outcome.mission_ops = ctx.world_mission_ops;
     caller_slot.outcome.npc_ops = ctx.world_npc_ops;
+    caller_slot.outcome.battle_ops = ctx.world_battle_ops;
+    caller_slot.outcome.map_ops = ctx.world_map_ops;
 
     let mut others = HashMap::new();
     for (pid, slot) in ctx.players {

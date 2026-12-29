@@ -122,6 +122,8 @@ end
                 sync.TWNPC06: b'function main() end\n',
                 sync.TWNPC09: NPC09.encode(),
                 sync.TWNPC10: b'unknown',
+                sync.HE_MUXUE: b'function main() end\n',
+                sync.QIU_YING: b'function main() end\n',
             }
             for rel, source in files.items():
                 path = root / rel
@@ -129,7 +131,7 @@ end
                 path.write_bytes(source)
             with self.assertRaisesRegex(sync.SyncError, re.escape(sync.TWNPC10)):
                 sync.apply_local_patches(root)
-            self.assertEqual(files, {str(p.relative_to(root)): p.read_bytes() for p in root.rglob('*') if p.is_file()})
+            self.assertEqual(files, {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*') if p.is_file()})
 
 
 if __name__ == '__main__':

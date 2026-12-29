@@ -71,7 +71,7 @@ fn tong_kim_maps_load_server_and_client_regions() {
         assert!(!map.real_regions.is_empty(), "map {id}: thiếu vùng server thực");
 
         let rel = slot.folder.replace('\\', "/");
-        let cli_dir = client_root.root().join("maps").join(&rel);
+        let cli_dir = client_root.dir(&format!("maps/{rel}")).unwrap_or_default();
         let (cli_cnt, cli_ok) = count_region_files(&cli_dir, "_region_c.dat");
         assert!(cli_cnt > 0, "map {id} ({rel}): thiếu _Region_C.dat ở client");
         assert_eq!(cli_cnt, cli_ok, "map {id} ({rel}): có _Region_C.dat lỗi header/obstacle");
@@ -84,14 +84,14 @@ fn tong_kim_maps_load_server_and_client_regions() {
         assert_eq!(map.real_regions.len(), 21, "map {id}: kỳ vọng 21 vùng server");
         let rel = slot.folder.replace('\\', "/");
         let (cli_cnt, cli_ok) =
-            count_region_files(&client_root.root().join("maps").join(&rel), "_region_c.dat");
+            count_region_files(&client_root.dir(&format!("maps/{rel}")).unwrap_or_default(), "_region_c.dat");
         assert_eq!(cli_cnt, 25, "map {id}: kỳ vọng 25 vùng client");
         assert_eq!(cli_ok, 25, "map {id}: 25 vùng client phải đọc được obstacle");
     }
 
     // 381-383: blocker thiếu _Region_S.dat nên chưa đăng ký WorldSet (chỉ kiểm tra có 420 vùng client).
     let (milin_c, milin_ok) = count_region_files(
-        &client_root.root().join("maps/特殊用地/密林战场"),
+        &client_root.dir("maps/dac_thu_dung_dia/mat_lam_chien_truong").unwrap_or_default(),
         "_region_c.dat",
     );
     assert_eq!(milin_c, 420, "381-383: kỳ vọng 420 vùng client");

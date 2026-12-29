@@ -1,63 +1,329 @@
 use super::*;
+use crate::item::{ItemInstance, BAG_GRID_H, BAG_GRID_W, ITEM_GENRE_QUEST};
+use std::sync::atomic::{AtomicU32, Ordering};
 
-lua_cb!(cb_get_item_count_ex, |ctx, lib, l| {
-    // `GetItemCountEx(questkey_id)` counts `questkey.txt` (`genre == 4`, `detail == id`) in bag
-    // (e.g. Thủy Tinh 238/239/240, Tinh Hồng Bảo Thạch 353), with `event_items` fallback.
-    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
-    let Some(p) = ctx.cur_player(l) else {
+const QUESTKEY_CACHE_KEY: &str = r"\settings\item\questkey.txt";
+const SCRIPT_TEMP_UID_MAX: u32 = 0xFFFE_FFFF;
+
+static SCRIPT_TEMP_UID: AtomicU32 = AtomicU32::new(SCRIPT_TEMP_UID_BASE);
+
+fn next_script_temp_uid() -> u32 {
+    let span = SCRIPT_TEMP_UID_MAX - SCRIPT_TEMP_UID_BASE + 1;
+    let raw = SCRIPT_TEMP_UID.fetch_add(1, Ordering::Relaxed);
+    SCRIPT_TEMP_UID_BASE + (raw.wrapping_sub(SCRIPT_TEMP_UID_BASE) % span)
+}
+
+#[derive(Clone, Debug)]
+struct QuestKeyEntry {
+    name: String,
+    genre: u8,
+    detail: u16,
+    particular: u16,
+    icon: String,
+    obj_idx: i32,
+    width: u8,
+    height: u8,
+    price: i32,
+}
+
+enum QuestArg {
+    Detail(u16),
+    LegacyName(String),
+}
+
+fn ensure_questkey_tab<'a>(ctx: &'a mut ScriptCtx<'_>) -> Option<&'a TabFileData> {
+    if !ctx.tab_files.contains_key(QUESTKEY_CACHE_KEY) {
+        let text = ctx.root.read_text(QUESTKEY_CACHE_KEY).ok()?;
+        let data = Rc::new(TabFileData {
+            rows: parse_tab_rows(&text),
+        });
+        ctx.tab_files.insert(QUESTKEY_CACHE_KEY.to_string(), data);
+    }
+    ctx.tab_files.get(QUESTKEY_CACHE_KEY).map(Rc::as_ref)
+}
+
+fn tab_col_idx(headers: &[String], name: &str) -> Option<usize> {
+    headers
+        .iter()
+        .position(|h| h.trim_start_matches('\u{feff}').trim() == name)
+}
+
+fn row_to_questkey(headers: &[String], row: &[String]) -> Option<QuestKeyEntry> {
+    let name_col = tab_col_idx(headers, "名称")?;
+    let name = row.get(name_col)?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let get_int = |col_name: &str, default: i32| -> i32 {
+        tab_col_idx(headers, col_name)
+            .and_then(|i| row.get(i))
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(default)
+    };
+    let get_str = |col_name: &str| -> String {
+        tab_col_idx(headers, col_name)
+            .and_then(|i| row.get(i))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
+    let genre = get_int("道具种类", ITEM_GENRE_QUEST as i32).clamp(0, 255) as u8;
+    let detail_raw = get_int("具体类别", -1);
+    if detail_raw < 0 || detail_raw > u16::MAX as i32 {
+        return None;
+    }
+    Some(QuestKeyEntry {
+        name: name.to_string(),
+        genre,
+        detail: detail_raw as u16,
+        particular: get_int("详细类别", 0).clamp(0, u16::MAX as i32) as u16,
+        icon: get_str("动画文件名"),
+        obj_idx: get_int("对应物件索引", 41).max(1),
+        width: get_int("宽度", 1).clamp(1, BAG_GRID_W as i32) as u8,
+        height: get_int("高度", 1).clamp(1, BAG_GRID_H as i32) as u8,
+        price: get_int("价格", 0).max(0),
+    })
+}
+
+fn find_questkey_by_detail(ctx: &mut ScriptCtx<'_>, detail: u16) -> Option<QuestKeyEntry> {
+    let tab = ensure_questkey_tab(ctx)?;
+    let headers = tab.rows.first()?;
+    let detail_col = tab_col_idx(headers, "具体类别")?;
+    for row in tab.rows.iter().skip(1) {
+        let d = row
+            .get(detail_col)
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(-1);
+        if d == detail as i32 {
+            if let Some(entry) = row_to_questkey(headers, row) {
+                return Some(entry);
+            }
+        }
+    }
+    None
+}
+
+fn find_questkey_detail_by_name(ctx: &mut ScriptCtx<'_>, name: &str) -> Option<u16> {
+    let target = name.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let tab = ensure_questkey_tab(ctx)?;
+    let headers = tab.rows.first()?;
+    let name_col = tab_col_idx(headers, "名称")?;
+    let detail_col = tab_col_idx(headers, "具体类别")?;
+    for row in tab.rows.iter().skip(1) {
+        let row_name = row.get(name_col).map(|s| s.trim()).unwrap_or("");
+        if row_name.eq_ignore_ascii_case(target) {
+            let d = row
+                .get(detail_col)
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(-1);
+            if d >= 0 && d <= u16::MAX as i32 {
+                return Some(d as u16);
+            }
+        }
+    }
+    None
+}
+
+fn build_quest_item(entry: &QuestKeyEntry, uid: u32) -> ItemInstance {
+    ItemInstance {
+        uid,
+        name: entry.name.clone(),
+        genre: entry.genre,
+        count: 1,
+        detail: entry.detail,
+        particular: entry.particular,
+        series: 0,
+        level: 1,
+        req_level: 1,
+        req_sex: None,
+        req_str: 0,
+        req_dex: 0,
+        req_vit: 0,
+        req_eng: 0,
+        req_series: None,
+        req_faction: None,
+        quality: 0,
+        price: entry.price,
+        base_price: 0,
+        icon: entry.icon.clone(),
+        obj_idx: entry.obj_idx,
+        min_dmg: 0,
+        max_dmg: 0,
+        defense: 0,
+        attack_rating_pct: 0,
+        durability: -1,
+        max_durability: 0,
+        width: entry.width,
+        height: entry.height,
+        grid_x: u8::MAX,
+        grid_y: u8::MAX,
+        grid_tab: 0,
+        gold_id: 0,
+        ma_levels: [0; 6],
+        gold_set_id: 0,
+        gold_set_total: 0,
+        magic_level_sum: 0,
+        magic: Vec::new(),
+        magic_times: Vec::new(),
+    }
+}
+
+/// Mirrors `jx_linux_y`'s shared arg parsing in `LuaAddEventItem` (`0x0812d420`),
+/// `LuaDelItem` (`0x0812cb20`), `LuaDelItemEx` (`0x0812c900`), `LuaHaveItem` (`0x0812c7b0`),
+/// `LuaGetTaskItemCount` (`0x0812cc30`), `LuaGetTaskItemCountEx` (`0x0812cd80`):
+/// strings are resolved against `questkey.txt` `名称` -> `DetailType`; numbers (and numeric
+/// strings) map directly to `DetailType`. Only unknown non-numeric strings fall back to the
+/// legacy `event_items` map for synthetic tests.
+unsafe fn resolve_quest_arg(ctx: &mut ScriptCtx<'_>, lib: &LuaLib, l: *mut c_void, idx: c_int) -> Option<QuestArg> {
+    let ty = (lib.lua_type)(l, idx);
+    if ty == LUA_TSTRING {
+        let s = read_str(lib, l, idx)?;
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Ok(n) = trimmed.parse::<i32>() {
+            return (n >= 0 && n <= u16::MAX as i32).then_some(QuestArg::Detail(n as u16));
+        }
+        if let Some(detail) = find_questkey_detail_by_name(ctx, trimmed) {
+            return Some(QuestArg::Detail(detail));
+        }
+        return Some(QuestArg::LegacyName(s));
+    }
+    if ty == LUA_TNUMBER {
+        let mut ok: c_int = 0;
+        let n = (lib.tonumberx)(l, idx, &mut ok);
+        if ok == 0 || !n.is_finite() {
+            return None;
+        }
+        let i = n.trunc() as i64;
+        return (i >= 0 && i <= u16::MAX as i64).then_some(QuestArg::Detail(i as u16));
+    }
+    None
+}
+
+fn quest_count_for_arg(stats: &crate::player::CharacterStats, arg: &QuestArg) -> i32 {
+    match arg {
+        QuestArg::Detail(id) => {
+            let bag_cnt = stats.quest_item_count(*id);
+            let legacy_cnt = stats
+                .event_items
+                .get(&id.to_string())
+                .copied()
+                .unwrap_or(0)
+                .max(0);
+            bag_cnt + legacy_cnt
+        }
+        QuestArg::LegacyName(name) => stats.event_items.get(name).copied().unwrap_or(0).max(0),
+    }
+}
+
+fn remove_quest_for_arg(stats: &mut crate::player::CharacterStats, arg: &QuestArg) -> (bool, bool) {
+    match arg {
+        QuestArg::Detail(id) => {
+            if stats.remove_quest_item(*id) {
+                return (true, true);
+            }
+            let key = id.to_string();
+            if let Some(v) = stats.event_items.get_mut(&key) {
+                if *v > 0 {
+                    *v -= 1;
+                    if *v == 0 {
+                        stats.event_items.remove(&key);
+                    }
+                    return (true, false);
+                }
+            }
+            (false, false)
+        }
+        QuestArg::LegacyName(name) => {
+            if let Some(v) = stats.event_items.get_mut(name) {
+                if *v > 0 {
+                    *v -= 1;
+                    if *v == 0 {
+                        stats.event_items.remove(name);
+                    }
+                    return (true, false);
+                }
+            }
+            (false, false)
+        }
+    }
+}
+
+unsafe fn add_event_item_impl(ctx: &mut ScriptCtx<'_>, lib: &LuaLib, l: *mut c_void) -> c_int {
+    let Some(arg) = resolve_quest_arg(ctx, lib, l, 1) else {
         (lib.pushinteger)(l, 0);
         return 1;
     };
-    let bag_cnt: i32 = p
-        .stats
-        .bag
-        .iter()
-        .filter(|it| it.genre == 4 && it.detail as i32 == id)
-        .map(|it| (it.count as i32).max(1))
-        .sum();
-    let total = if bag_cnt > 0 {
-        bag_cnt
-    } else {
-        p.stats
-            .event_items
-            .get(&id.to_string())
-            .copied()
-            .unwrap_or(0)
+    match arg {
+        QuestArg::Detail(detail) => {
+            let Some(entry) = find_questkey_by_detail(ctx, detail) else {
+                (lib.pushinteger)(l, 0);
+                return 1;
+            };
+            let Some(slot) = ctx.cur_slot_mut(l) else {
+                (lib.pushinteger)(l, 0);
+                return 1;
+            };
+            let item = build_quest_item(&entry, next_script_temp_uid());
+            match slot.view.stats.add_to_bag(item) {
+                Ok(_) => {
+                    slot.outcome.bag_changed = true;
+                    (lib.pushinteger)(l, 1);
+                }
+                Err(item) => {
+                    slot.outcome.messages.push(format!(
+                        "Hành trang đã đầy, không thể nhận [{}]!",
+                        item.name
+                    ));
+                    (lib.pushinteger)(l, 0);
+                }
+            }
+        }
+        QuestArg::LegacyName(name) => {
+            let Some(slot) = ctx.cur_slot_mut(l) else {
+                (lib.pushinteger)(l, 0);
+                return 1;
+            };
+            *slot.view.stats.event_items.entry(name).or_insert(0) += 1;
+            (lib.pushinteger)(l, 1);
+        }
+    }
+    1
+}
+
+// `LuaGetTaskItemCountEx` (`0x0812cd80`) -> `KItemList::GetTaskItemNumEx` (`0x08077fd0`).
+lua_cb!(cb_get_item_count_ex, |ctx, lib, l| {
+    let Some(arg) = resolve_quest_arg(ctx, lib, l, 1) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
     };
-    (lib.pushinteger)(l, total as i64);
+    let cnt = ctx
+        .cur_player(l)
+        .map(|p| quest_count_for_arg(&p.stats, &arg))
+        .unwrap_or(0);
+    (lib.pushinteger)(l, i64::from(cnt));
     1
 });
 
+// `LuaDelItemEx` (`0x0812c900`) -> `KItemList::RemoveTaskItemEx` (`0x0807be00`).
 lua_cb!(cb_del_item_ex, |ctx, lib, l| {
-    let id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let Some(arg) = resolve_quest_arg(ctx, lib, l, 1) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
     let Some(slot) = ctx.cur_slot_mut(l) else {
         (lib.pushinteger)(l, 0);
         return 1;
     };
-    if let Some(pos) = slot
-        .view
-        .stats
-        .bag
-        .iter()
-        .position(|it| it.genre == 4 && it.detail as i32 == id)
-    {
-        if slot.view.stats.bag[pos].count > 1 {
-            slot.view.stats.bag[pos].count -= 1;
-        } else {
-            slot.view.stats.bag.remove(pos);
-        }
-        (lib.pushinteger)(l, 1);
-        return 1;
+    let (removed, bag_changed) = remove_quest_for_arg(&mut slot.view.stats, &arg);
+    if bag_changed {
+        slot.outcome.bag_changed = true;
     }
-    let key = id.to_string();
-    if let Some(v) = slot.view.stats.event_items.get_mut(&key) {
-        if *v > 0 {
-            *v -= 1;
-            (lib.pushinteger)(l, 1);
-            return 1;
-        }
-    }
-    (lib.pushinteger)(l, 0);
+    (lib.pushinteger)(l, i64::from(removed));
     1
 });
 
@@ -136,6 +402,7 @@ lua_cb!(cb_consume_item, |ctx, lib, l| {
         }
         i += 1;
     }
+    slot.outcome.bag_changed = true;
     (lib.pushinteger)(l, 1);
     1
 });
@@ -173,36 +440,18 @@ lua_cb!(cb_add_gold_item, |ctx, lib, l| {
 
 lua_cb!(cb_set_tire_time, |_ctx, _lib, _l| { 0 });
 
+// `LuaAddEventItem` (`0x0812d420`): creates `genre = 4` item from `questkey.txt` via
+// `KItemSet::Add` (`0x08083e80`) -> `KPlayer::AddItemOnBody` (`0x080c68b0`).
+// On full bag calls `KItemSet::Remove` (`0x080825b0`) and returns 0.
 lua_cb!(cb_add_event_item, |ctx, lib, l| {
-    let Some(name) = read_str(lib, l, 1) else {
-        (lib.pushinteger)(l, 0);
-        return 1;
-    };
-    let Some(slot) = ctx.cur_slot_mut(l) else {
-        (lib.pushinteger)(l, 0);
-        return 1;
-    };
-    let entry = slot.view.stats.event_items.entry(name).or_insert(0);
-    *entry += 1;
-    (lib.pushinteger)(l, 1);
-    1
+    add_event_item_impl(ctx, lib, l)
 });
 
+// `LuaAddItem` (`0x0812e1c0`) -> `_AddItem(L, 0, 0, 0)` (`0x0812e000`).
 lua_cb!(cb_add_item, |ctx, lib, l| {
     let top = (lib.gettop)(l);
     if top < 2 {
-        let Some(name) = read_str(lib, l, 1) else {
-            (lib.pushinteger)(l, 0);
-            return 1;
-        };
-        let Some(slot) = ctx.cur_slot_mut(l) else {
-            (lib.pushinteger)(l, 0);
-            return 1;
-        };
-        let entry = slot.view.stats.event_items.entry(name).or_insert(0);
-        *entry += 1;
-        (lib.pushinteger)(l, 1);
-        return 1;
+        return add_event_item_impl(ctx, lib, l);
     }
     let genre = (lib.tointegerx)(l, 1, ptr::null_mut()).clamp(0, 255) as u8;
     let detail = (lib.tointegerx)(l, 2, ptr::null_mut()).clamp(0, u16::MAX as i64) as u16;
@@ -258,37 +507,48 @@ lua_cb!(cb_add_item, |ctx, lib, l| {
     1
 });
 
+// `LuaDelItem` (`0x0812cb20`) -> `KItemList::RemoveTaskItem` (`0x0807bfd0`).
 lua_cb!(cb_del_item, |ctx, lib, l| {
-    if let Some(name) = read_str(lib, l, 1) {
-        if let Some(slot) = ctx.cur_slot_mut(l) {
-            if let Some(v) = slot.view.stats.event_items.get_mut(&name) {
-                if *v > 0 {
-                    *v -= 1;
-                    (lib.pushinteger)(l, 1);
-                    return 1;
-                }
-            }
-        }
+    let Some(arg) = resolve_quest_arg(ctx, lib, l, 1) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    let (removed, bag_changed) = remove_quest_for_arg(&mut slot.view.stats, &arg);
+    if bag_changed {
+        slot.outcome.bag_changed = true;
     }
-    (lib.pushinteger)(l, 0);
+    (lib.pushinteger)(l, i64::from(removed));
     1
 });
 
-// `LuaGetTaskItemCount` (`0x0812cc30`)
+// `LuaGetTaskItemCount` (`0x0812cc30`) -> `KItemList::GetTaskItemNum` (`0x080780e0`).
 lua_cb!(cb_get_item_count, |ctx, lib, l| {
-    let cnt = read_str(lib, l, 1)
-        .and_then(|name| ctx.cur_player(l)?.stats.event_items.get(&name).copied())
+    let Some(arg) = resolve_quest_arg(ctx, lib, l, 1) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    let cnt = ctx
+        .cur_player(l)
+        .map(|p| quest_count_for_arg(&p.stats, &arg))
         .unwrap_or(0);
     (lib.pushinteger)(l, i64::from(cnt));
     1
 });
 
-// `LuaHaveItem` (`0x0812c7b0`) returns 1 or 0, never the count. Scripts test
-// `HaveItem(x) == 1`, so a count of 2 would stop the quest.
+// `LuaHaveItem` (`0x0812c7b0`) -> `KItemList::IsTaskItemExist` (`0x08078160`).
+// Returns 1 or 0, never the count. Scripts test `HaveItem(x) == 1`.
 lua_cb!(cb_have_item, |ctx, lib, l| {
-    let has = read_str(lib, l, 1)
-        .and_then(|name| ctx.cur_player(l)?.stats.event_items.get(&name).copied())
-        .is_some_and(|cnt| cnt > 0);
+    let Some(arg) = resolve_quest_arg(ctx, lib, l, 1) else {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    };
+    let has = ctx
+        .cur_player(l)
+        .is_some_and(|p| quest_count_for_arg(&p.stats, &arg) > 0);
     (lib.pushinteger)(l, i64::from(has));
     1
 });
@@ -406,6 +666,7 @@ lua_cb!(cb_remove_item_by_index, |ctx, lib, l| {
     if let Some(slot) = ctx.cur_slot_mut(l) {
         if let Some(pos) = slot.view.stats.bag.iter().position(|it| it.uid == uid) {
             slot.view.stats.bag.remove(pos);
+            slot.outcome.bag_changed = true;
             removed = true;
         }
     }

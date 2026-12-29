@@ -3,7 +3,7 @@
 pub(crate) mod admin_card;
 mod enchase;
 pub(crate) mod ladder;
-mod quest_guide;
+pub(crate) mod quest_guide;
 #[cfg(feature = "simbot")]
 pub(crate) mod simbot;
 pub(crate) mod trade;
@@ -75,6 +75,11 @@ pub(crate) trait ServerModule: Any + Send + Sync {
         &[]
     }
 
+    /// True when the module cannot work with maps that open late.
+    fn needs_all_maps(&self) -> bool {
+        false
+    }
+
     /// Called once when the server starts. Without Goddess the characters live only in memory.
     fn start(&self, _goddess: Option<&Arc<GoddessClient>>) {}
 
@@ -108,8 +113,8 @@ pub(crate) trait ServerModule: Any + Send + Sync {
     /// Called when the engine finished a tick, with its teams, timers and missions.
     fn after_tick(&self, _world: &World, _now: u64) {}
 
-    /// The player said something to the people near. The caller holds no lock.
-    fn on_near_chat(&self, _world: &World, _account: &str, _text: &str) {}
+    /// The player said something on `near` or `world`. The caller holds no lock.
+    fn on_chat(&self, _world: &World, _account: &str, _channel: &str, _text: &str) {}
 
     /// A bound item cannot be sold or thrown away.
     fn is_bound(&self, _item: &ItemInstance) -> bool {
@@ -212,6 +217,10 @@ impl Modules {
         }
     }
 
+    pub fn need_all_maps(&self) -> bool {
+        self.0.iter().any(|module| module.needs_all_maps())
+    }
+
     pub fn load(&self, data: &WorldData) {
         for module in &self.0 {
             module.load(data);
@@ -266,9 +275,9 @@ impl Modules {
         }
     }
 
-    pub fn on_near_chat(&self, world: &World, account: &str, text: &str) {
+    pub fn on_chat(&self, world: &World, account: &str, channel: &str, text: &str) {
         for module in &self.0 {
-            module.on_near_chat(world, account, text);
+            module.on_chat(world, account, channel, text);
         }
     }
 
@@ -332,14 +341,23 @@ impl Modules {
     /// The modules of the pack `jx`.
     #[cfg(test)]
     pub fn of_jx(root: &DataRoot) -> Self {
+        Self::of_jx_with(root, &[], &[])
+    }
+
+    #[cfg(test)]
+    pub fn of_jx_with(
+        root: &DataRoot,
+        maps: &[LoadedMap],
+        npcs: &[NpcInstance],
+    ) -> Self {
         let pack = jx_data::Pack::open(jx_data::original_pack_dir()).expect("packs/jx");
         let modules = Self::of_pack(&pack.modules).expect("modules of packs/jx");
         modules.load(&WorldData {
             root,
-            maps: &[],
-            npcs: &[],
+            maps,
+            npcs,
             trap_scripts: &HashMap::new(),
-            map_names: &MapNames::of_jx(root, &[]),
+            map_names: &MapNames::of_jx(root, maps),
         });
         modules
     }

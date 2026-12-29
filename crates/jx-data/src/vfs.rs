@@ -5,6 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::pack::Layer;
+use crate::table_add::add_rows;
+use crate::ten_file;
 use crate::text::decode_text_utf8_first;
 
 #[derive(Debug)]
@@ -31,10 +33,11 @@ impl From<io::Error> for DataError {
 }
 
 /// Loose GameServer tree. A file is opened when something asks for it.
-/// The tree can have several layers: the first layer that has a file wins.
+/// The tree can have several layers: the first layer that has a file wins. A table in `add` of a
+/// layer does not win: its rows come after the rows of the layers below.
 /// Startup does not walk `\maps`, so the region grid is not scanned up front.
 /// Lookup matches Windows: `\` and `/` are the same, and ASCII case does not matter.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DataRoot {
     /// The highest layer first. There is always at least one.
     layers: Vec<Layer>,
@@ -43,7 +46,7 @@ pub struct DataRoot {
 
 impl DataRoot {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, DataError> {
-        Self::open_layers(vec![Layer { dir: root.into(), hide: HashSet::new() }])
+        Self::open_layers(vec![Layer { dir: root.into(), ..Default::default() }])
     }
 
     /// The highest layer comes first. The last one is the complete tree of the game.
@@ -86,18 +89,51 @@ impl DataRoot {
         self.resolve(virtual_path)
     }
 
+    /// Filesystem path for a virtual folder, with the same lookup as [`Self::path`].
+    pub fn dir(&self, virtual_path: &str) -> Option<PathBuf> {
+        let key = normalize(virtual_path);
+        self.layers.iter().find_map(|layer| find_under(&layer.dir, &key).filter(|path| path.is_dir()))
+    }
+
     pub fn read(&self, virtual_path: &str) -> Result<Vec<u8>, DataError> {
-        let path = self
-            .resolve(virtual_path)
-            .ok_or_else(|| DataError::Missing(virtual_path.to_string()))?;
-        Ok(fs::read(path)?)
+        let missing = || DataError::Missing(virtual_path.to_string());
+        let key = normalize(virtual_path);
+        if !self.layers.iter().any(|layer| layer.add.contains(&key)) {
+            return Ok(fs::read(self.resolve(virtual_path).ok_or_else(missing)?)?);
+        }
+        let mut added: Vec<Vec<u8>> = Vec::new();
+        let mut table = None;
+        for layer in &self.layers {
+            if let Some(path) = find_under(&layer.dir, &key).filter(|path| path.is_file()) {
+                let bytes = fs::read(path)?;
+                if !layer.add.contains(&key) {
+                    table = Some(bytes);
+                    break;
+                }
+                added.push(bytes);
+            }
+            if layer.hide.contains(&key) {
+                break;
+            }
+        }
+        let mut table = match table {
+            Some(table) => table,
+            None => added.pop().ok_or_else(missing)?,
+        };
+        for rows in added.iter().rev() {
+            table = add_rows(&key, &table, rows).map_err(|err| {
+                eprintln!("{err}");
+                DataError::Io(io::Error::new(io::ErrorKind::InvalidData, err))
+            })?;
+        }
+        Ok(table)
     }
 
     pub fn read_text(&self, virtual_path: &str) -> Result<String, DataError> {
         Ok(decode_text_utf8_first(&self.read(virtual_path)?))
     }
 
-    /// Relative paths under `prefix`, using `/`, lowercase. Walks only that folder.
+    /// Relative paths under `prefix`, using `/`, lowercase, with the names of `ten_file`. Walks only that folder.
     pub fn list_under(&self, prefix: &str) -> Vec<String> {
         let mut found: Vec<String> = self.files_under(prefix).into_iter().map(|(key, _)| key).collect();
         found.sort_unstable();
@@ -114,6 +150,9 @@ impl DataRoot {
             let mut files = Vec::new();
             if let Some(dir) = find_under(&layer.dir, &prefix).filter(|path| path.is_dir()) {
                 let _ = walk_files(&dir, &prefix, &mut files);
+            }
+            for (key, _) in &mut files {
+                *key = normalize(key);
             }
             files.retain(|(key, _)| !taken.contains(key));
             taken.extend(files.iter().map(|(key, _)| key.clone()));
@@ -146,9 +185,14 @@ fn find_under(root: &Path, key: &str) -> Option<PathBuf> {
         if part == "." || part == ".." {
             return None;
         }
-        current = find_child(&current, part)?;
+        current = find_named(&current, part)?;
     }
     Some(current)
+}
+
+/// Tìm theo đúng tên, rồi theo tên còn lại trong bảng `ten_file` (tên gốc hoặc tên mới).
+fn find_named(dir: &Path, name: &str) -> Option<PathBuf> {
+    find_child(dir, name).or_else(|| find_child(dir, ten_file::other_name(name)?))
 }
 
 fn find_child(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -191,9 +235,9 @@ fn walk_files(dir: &Path, prefix: &str, found: &mut Vec<(String, PathBuf)>) -> i
     Ok(())
 }
 
+/// Khóa chung của một file: chữ thường, dấu `/`, tên mới theo `ten_file`.
 pub fn normalize(virtual_path: &str) -> String {
-    virtual_path
-        .trim()
+    ten_file::to_new(virtual_path.trim())
         .trim_matches(['\\', '/'])
         .replace('\\', "/")
         .to_ascii_lowercase()
@@ -233,8 +277,8 @@ mod tests {
         }
         let hide = HashSet::from(["settings/goods.txt".to_string()]);
         let root = DataRoot::open_layers(vec![
-            Layer { dir: dir.join("top"), hide },
-            Layer { dir: dir.join("low"), hide: HashSet::new() },
+            Layer { dir: dir.join("top"), hide, ..Default::default() },
+            Layer { dir: dir.join("low"), ..Default::default() },
         ])
         .unwrap();
         (dir, root)
@@ -269,10 +313,49 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_adds_rows_to_a_table_below_it() {
+        let dir = std::env::temp_dir().join(format!("jx-data-layers-add-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let add = || HashSet::from(["settings/a.txt".to_string(), "settings/own.txt".to_string()]);
+        for (path, text) in [
+            ("top/settings/a.txt", "Name\nC\n"),
+            ("top/settings/own.txt", "Name\nD\n"),
+            ("middle/settings/a.txt", "Level\tName\n2\tB\n"),
+            ("low/settings/A.txt", "Name\tLevel\r\nA\t1\r\n"),
+        ] {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let layers = ["top", "middle"].map(|name| Layer { dir: dir.join(name), add: add(), ..Default::default() });
+        let low = Layer { dir: dir.join("low"), ..Default::default() };
+        let root = DataRoot::open_layers(layers.into_iter().chain([low]).collect()).unwrap();
+        assert_eq!(root.read_text(r"\settings\a.txt").unwrap(), "Name\tLevel\r\nA\t1\r\nB\t2\r\nC\t\r\n");
+        assert_eq!(root.read_text(r"\settings\own.txt").unwrap(), "Name\nD\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_missing_layer_is_an_error() {
-        let gone = Layer { dir: std::env::temp_dir().join("jx-data-no-such-layer"), hide: HashSet::new() };
+        let gone = Layer { dir: std::env::temp_dir().join("jx-data-no-such-layer"), ..Default::default() };
         assert!(DataRoot::open_layers(vec![gone]).is_err());
         assert!(DataRoot::open_layers(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn original_and_new_names_open_the_same_file() {
+        for (on_disk, asked) in [("巴陵县", "ba_lang_huyen"), ("ba_lang_huyen", "巴陵县")] {
+            let dir = std::env::temp_dir().join(format!("jx-data-vfs-ten-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("maps").join(on_disk)).unwrap();
+            fs::write(dir.join("maps").join(on_disk).join("a.txt"), b"ok").unwrap();
+            let root = DataRoot::open(&dir).unwrap();
+            for name in [on_disk, asked] {
+                assert_eq!(root.read_text(&format!(r"\maps\{name}\a.txt")).unwrap(), "ok");
+                assert_eq!(root.list_under(&format!("maps/{name}")).len(), 1);
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

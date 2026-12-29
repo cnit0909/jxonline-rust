@@ -11,6 +11,7 @@ pub use jx_nav::{
     scene_to_cell, ObstacleMap, LONG_PATH_BUDGET, LONG_PATH_DIST, LONG_PATH_H_WEIGHT_X10, SHORT_PATH_BUDGET,
 };
 
+use crate::files::Files;
 use crate::world::MapView;
 use crate::Form;
 
@@ -62,7 +63,7 @@ impl PathGrid {
 }
 
 /// Async-load all `Region_C.dat` obstacle headers for the current map directory without blocking frames.
-pub fn sync_path_grid(f: Res<Form>, view: Res<MapView>, mut grid: ResMut<PathGrid>) {
+pub fn sync_path_grid(f: Res<Form>, view: Res<MapView>, files: Res<Files>, mut grid: ResMut<PathGrid>) {
     if !f.in_game {
         return;
     }
@@ -74,8 +75,9 @@ pub fn sync_path_grid(f: Res<Form>, view: Res<MapView>, mut grid: ResMut<PathGri
         if let Some(ref dir) = view.dir {
             let dir_bg = dir.clone();
             let dir_key = dir.clone();
+            let files = files.clone();
             let task = AsyncComputeTaskPool::get().spawn(async move {
-                let map = ObstacleMap::load_dir(&dir_bg);
+                let map = files.map_obstacles(&dir_bg);
                 info!("pathfind loaded {} region obstacle grids from {}", map.regions.len(), dir_bg.display());
                 map
             });
@@ -115,10 +117,10 @@ mod tests {
     #[test]
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn loads_baling_obstacle_grid_and_finds_real_town_and_wilds_paths() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/两湖区/巴陵县");
-        if !dir.is_dir() {
+        let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let Some(dir) = jx_data::DataRoot::open(client).ok().and_then(|r| r.dir("maps/luong_ho_khu/ba_lang_huyen")) else {
             return;
-        }
+        };
         let map = ObstacleMap::load_dir(&dir);
         assert!(map.regions.len() >= 500, "regions {}", map.regions.len());
 
@@ -195,10 +197,10 @@ mod tests {
     #[test]
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn baling_main_map_obstacles_and_521_977_simulate_cleanly() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/两湖区/巴陵县");
-        if !dir.is_dir() {
+        let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let Some(dir) = jx_data::DataRoot::open(client).ok().and_then(|r| r.dir("maps/luong_ho_khu/ba_lang_huyen")) else {
             return;
-        }
+        };
         let map = ObstacleMap::load_dir(&dir);
 
         // (52100, 97700) is HUD (521, 977) inside region (101, 95) (zero-length sec0 = open grass).
@@ -225,10 +227,10 @@ mod tests {
     #[test]
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn long_tuyen_thon_client_regions_parse_and_walk_cleanly() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/江南区/龙泉村");
-        if !dir.is_dir() {
+        let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let Some(dir) = jx_data::DataRoot::open(client).ok().and_then(|r| r.dir("maps/giang_nam_khu/long_tuyen_thon")) else {
             return;
-        }
+        };
         let map = ObstacleMap::load_dir(&dir);
         assert!(
             map.regions.len() >= 600,
@@ -255,10 +257,10 @@ mod tests {
     #[test]
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn vu_di_son_grass_regions_fill_rect_and_walk_cleanly() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/江南区/武夷山/武夷山");
-        if !dir.is_dir() {
+        let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let Some(dir) = jx_data::DataRoot::open(client).ok().and_then(|r| r.dir("maps/giang_nam_khu/vu_di_son/vu_di_son")) else {
             return;
-        }
+        };
         let map = ObstacleMap::load_dir(&dir);
         assert_eq!(
             map.regions.len(),
@@ -285,10 +287,10 @@ mod tests {
     #[test]
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn wudu_148_174_bridges_path_and_walk_cleanly() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client/maps/江南区/五毒教/五毒");
-        if !dir.is_dir() {
+        let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let Some(dir) = jx_data::DataRoot::open(client).ok().and_then(|r| r.dir("maps/giang_nam_khu/ngu_doc_giao/ngu_doc")) else {
             return;
-        }
+        };
         let map = ObstacleMap::load_dir(&dir);
 
         // Standing on the upper wooden bridge at HUD (148, 174) -> cell (1187, 2784) (OBSTACLE_TYPE_RB = 0x51)

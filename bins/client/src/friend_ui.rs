@@ -1,16 +1,17 @@
-//! Authentic SHXT 2006 Friend window (`F6` / HUD `"Friend"`, `聊天主窗口.ini` / `KUiChatCentre`)
-//! and 1-on-1 private chat dialog (`你一句我一句聊天.ini`, `MaxLen = 245`).
+//! Authentic SHXT 2006 Friend window (`F6` / HUD `"Friend"`, `lieu_thien_chu_song_khau.ini` / `KUiChatCentre`).
 //!
 //! RE reference: `re/dump/game_y_unpacked.exe` (`RE.md` Phần 29.2):
 //! - 4 unit tabs: `Hảo hữu`, `Thân nhân` (brothers + mate), `Cừu nhân`, `Khác` (blacklist).
-//! - Member colors from `聊天主窗口.ini` `[MemberList]`: online `(255, 255, 0)`, offline `(0, 135, 133)`.
+//! - Member colors from `lieu_thien_chu_song_khau.ini` `[MemberList]`: online `(255, 255, 0)`, offline `(0, 135, 133)`.
+//! - Clicking a member or choosing `Gửi tin tức` calls `KUiPlayerBar::InputNameMsg` (`0x417960`),
+//!   focusing the main chat input box with `/<name> ` (no separate 1-on-1 popup window).
 //! - Two 3-item right-click menus (`0x5391e8..0x5391ff`):
 //!   - Group: `Nhóm mới lập`, `Nhóm trùng tên`, `Lược bỏ nhóm`.
 //!   - Member: `Gửi tin tức`, `Lược bỏ`, `Di động đến nhóm khác`.
 //! - Incoming friend invite prompt (`0x53a1c0`): `"%s hy vọng cùng với Bạn trở thành hảo hữu"`
 //!   with `Đồng ý` / `Cự tuyệt` / `Xem nhẹ`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
@@ -28,9 +29,8 @@ use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiS
 use crate::{Form, Net};
 
 pub const DEFAULT_FRIEND_GROUP: &str = "Hảo hữu";
-pub const WHISPER_MAX_LEN: usize = 245;
 
-// Exact SHXT 2006 `聊天主窗口.ini` colors.
+// Exact SHXT 2006 `lieu_thien_chu_song_khau.ini` colors.
 pub const COLOR_ONLINE: Color = Color::srgb_u8(255, 255, 0);
 pub const COLOR_OFFLINE: Color = Color::srgb_u8(0, 135, 133);
 const COLOR_SELECTED: Color = Color::srgb_u8(0, 255, 0);
@@ -42,18 +42,16 @@ const COLOR_UNIT_TEXT: Color = Color::srgb_u8(218, 255, 165);
 const COLOR_UNIT_SEL: Color = Color::srgb_u8(255, 253, 122);
 const COLOR_UNIT_OVER: Color = Color::srgb_u8(0, 255, 0);
 const COLOR_WHISPER_NAME: Color = Color::srgb_u8(125, 255, 216);
-const COLOR_WHISPER_PEER: Color = Color::srgb_u8(255, 202, 255);
-const COLOR_WHISPER_SELF: Color = Color::srgb_u8(255, 249, 148);
 const PANEL_BG: Color = Color::srgba(0.07, 0.07, 0.06, 0.96);
 const BORDER_GOLD: Color = Color::srgba(0.86, 0.70, 0.36, 0.90);
 const HOVER_BG: Color = Color::srgba(0.70, 0.56, 0.28, 0.35);
 
-// Exact geometry from `聊天主窗口.ini` & real `.spr` frame headers:
-// - `好友qq－上部分.spr`: 124x80 (y=0..24 "LIÊN LẠC", y=27..40 & 46..59 4 unit slots, y=67..77 ScrollUp)
-// - `好友qq－中部分.spr`: 120x14 (clean interior rows y=1..12 tiled into a seamless 124x140 body)
-// - `好友qq－下部分.spr`: 124x76, cropped from y=13..76 (63px starting on the black bar above ScrollDown:
+// Exact geometry from `lieu_thien_chu_song_khau.ini` & real `.spr` frame headers:
+// - `hao_huu_qq-thuong_bo_phan.spr`: 124x80 (y=0..24 "LIÊN LẠC", y=27..40 & 46..59 4 unit slots, y=67..77 ScrollUp)
+// - `hao_huu_qq-trung_bo_phan.spr`: 120x14 (clean interior rows y=1..12 tiled into a seamless 124x140 body)
+// - `hao_huu_qq-ha_bo_phan.spr`: 124x76, cropped from y=13..76 (63px starting on the black bar above ScrollDown:
 //   y=3..13 ScrollDown, y=17..35 Invisible, y=41..59 Find/Close)
-// - `通用拖动条.spr`: 13x27 scrollbar thumb on the right edge of the list (x=108..118).
+// - `thong_dung_tha_dong_dieu.spr`: 13x27 scrollbar thumb on the right edge of the list (x=108..118).
 const SCALE: f32 = 1.24;
 const MAIN_W: f32 = 124.0;
 const TOP_H: f32 = 80.0;
@@ -71,20 +69,18 @@ const SCROLL_THUMB_H: f32 = 22.0;
 const PANEL_TOP_BELOW_MINIMAP: f32 = 188.0;
 const PANEL_LAYER: i32 = UiLayer::POPUP - 1;
 
-const SPR_TOP: &str = r"\Spr\Ui3\好友qq\好友QQ－上部分.spr";
-const SPR_MID: &str = r"\Spr\Ui3\好友qq\好友QQ－中部分.spr";
-const SPR_TAIL: &str = r"\Spr\Ui3\好友qq\好友QQ－下部分.spr";
-const SPR_GROUP: &str = r"\Spr\Ui3\好友qq\好友QQ－组按钮.spr";
-const SPR_FIND: &str = r"\Spr\Ui3\好友qq\好友－查找.spr";
-const SPR_CLOSE: &str = r"\Spr\Ui3\好友qq\好友－关闭.spr";
-const SPR_SCROLL_UP: &str = r"\Spr\Ui3\好友qq\QQ主界面向上按钮.spr";
-const SPR_SCROLL_DOWN: &str = r"\Spr\Ui3\好友qq\QQ主界面向下按钮.spr";
-const SPR_INVISIBLE: &str = r"\Spr\Ui3\好友qq\好友－隐身.spr";
-const SPR_SCROLL_THUMB: &str = r"\Spr\Ui3\好友qq\通用拖动条.spr";
+const SPR_TOP: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu_qq-thuong_bo_phan.spr";
+const SPR_MID: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu_qq-trung_bo_phan.spr";
+const SPR_TAIL: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu_qq-ha_bo_phan.spr";
+const SPR_GROUP: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu_qq-to_nut.spr";
+const SPR_FIND: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu-tra_trao.spr";
+const SPR_CLOSE: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu-quan_be.spr";
+const SPR_SCROLL_UP: &str = r"\Spr\Ui3\hao_huu_qq\qq_chu_gioi_dien_huong_thuong_nut.spr";
+const SPR_SCROLL_DOWN: &str = r"\Spr\Ui3\hao_huu_qq\qq_chu_gioi_dien_huong_ha_nut.spr";
+const SPR_INVISIBLE: &str = r"\Spr\Ui3\hao_huu_qq\hao_huu-an_than.spr";
+const SPR_SCROLL_THUMB: &str = r"\Spr\Ui3\hao_huu_qq\thong_dung_tha_dong_dieu.spr";
 
-const WHISPER_ROWS: usize = 8;
-
-/// The 4 SHXT 2006 relationship units in `聊天主窗口.ini`.
+/// The 4 SHXT 2006 relationship units in `lieu_thien_chu_song_khau.ini`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FriendUnit {
     #[default]
@@ -107,7 +103,7 @@ impl FriendUnit {
     }
 
     fn rect(self) -> (f32, f32, f32, f32) {
-        // Exact `[UnitBtn*]` coordinates inside `好友qq－上部分.spr` (124x80) from `聊天主窗口.ini`.
+        // Exact `[UnitBtn*]` coordinates inside `hao_huu_qq-thuong_bo_phan.spr` (124x80) from `lieu_thien_chu_song_khau.ini`.
         match self {
             Self::Friend => (5.0, 27.0, 55.0, 13.0),
             Self::Brother => (64.0, 27.0, 55.0, 13.0),
@@ -226,12 +222,6 @@ pub fn blacklist_add_command(name: &str) -> Option<String> {
     (!tok.is_empty()).then(|| format!("blacklist_add {tok}"))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WhisperDialog {
-    pub peer: String,
-    pub draft: String,
-}
-
 #[derive(Resource, Default)]
 pub struct FriendState {
     pub open: bool,
@@ -249,11 +239,8 @@ pub struct FriendState {
     pub pending_invites: VecDeque<String>,
     pub context_menu: Option<FriendContextMenu>,
     pub text_prompt: Option<FriendTextPrompt>,
-    pub whisper_box: Option<WhisperDialog>,
-    pub whisper_logs: HashMap<String, Vec<(bool, String)>>,
     building_sync: bool,
     scroll_dragging: bool,
-    last_click: Option<(String, f64)>,
 }
 
 pub fn wire_token(s: &str) -> String {
@@ -264,7 +251,7 @@ pub fn decode_wire_token(s: &str) -> String {
     s.trim().replace('_', " ")
 }
 
-/// Returns the authentic SHXT 2006 color for a member row (`聊天主窗口.ini` `[MemberList]`).
+/// Returns the authentic SHXT 2006 color for a member row (`lieu_thien_chu_song_khau.ini` `[MemberList]`).
 pub fn member_color(online: bool, selected: bool, hovered: bool) -> Color {
     if selected {
         COLOR_SELECTED
@@ -279,7 +266,7 @@ pub fn member_color(online: bool, selected: bool, hovered: bool) -> Color {
 
 impl FriendState {
     pub fn blocks_keyboard(&self) -> bool {
-        self.text_prompt.is_some() || self.whisper_box.is_some()
+        self.text_prompt.is_some()
     }
 
     pub fn is_friend(&self, name: &str) -> bool {
@@ -299,40 +286,7 @@ impl FriendState {
         if self.text_prompt.take().is_some() {
             return true;
         }
-        if self.whisper_box.take().is_some() {
-            return true;
-        }
         false
-    }
-
-    /// Opens the 1-on-1 whisper dialog (`你一句我一句聊天.ini`) for `peer` and prefills `/<peer> ` in main chat.
-    pub fn open_whisper_for(&mut self, peer: &str, chat: &mut ChatState) {
-        let clean = decode_wire_token(peer);
-        if clean.is_empty() {
-            return;
-        }
-        chat.prefill_whisper(&clean);
-        self.whisper_box = Some(WhisperDialog {
-            peer: clean,
-            draft: String::new(),
-        });
-    }
-
-    /// Records an incoming or outgoing whisper line (`chat whisper <sender> <body>`) into 1-on-1 history.
-    pub fn record_whisper(&mut self, sender: &str, body: &str) {
-        let (is_self, peer) = if let Some(target) = sender.strip_prefix("->") {
-            (true, decode_wire_token(target))
-        } else {
-            (false, decode_wire_token(sender))
-        };
-        if peer.is_empty() {
-            return;
-        }
-        let log = self.whisper_logs.entry(peer).or_default();
-        log.push((is_self, body.to_string()));
-        if log.len() > 100 {
-            log.drain(0..log.len() - 100);
-        }
     }
 
     /// Builds the flattened visual rows for the currently active relationship unit tab.
@@ -518,6 +472,7 @@ impl FriendState {
                         .unwrap_or_else(|| DEFAULT_FRIEND_GROUP.to_string());
                     let online = parts.get(3).copied() == Some("1");
                     self.pending_invites.retain(|n| n != &name);
+                    self.enemies.retain(|e| e.name != name);
                     if let Some(existing) = self.friends.iter_mut().find(|f| f.name == name) {
                         existing.group = group;
                         existing.online = online;
@@ -744,31 +699,13 @@ pub(crate) enum FriendPromptBtn {
     Cancel,
 }
 
-#[derive(Component)]
-pub(crate) struct WhisperBoxRoot;
-
-#[derive(Component)]
-pub(crate) struct WhisperBoxTitle;
-
-#[derive(Component, Clone, Copy)]
-pub(crate) struct WhisperBoxLine(usize);
-
-#[derive(Component)]
-pub(crate) struct WhisperBoxInput;
-
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WhisperBoxBtn {
-    Send,
-    Close,
-}
-
 fn s(v: f32) -> f32 {
     (v * SCALE).round()
 }
 
-/// Builds a seamless `124 x h_px` middle body image from `好友QQ－中部分.spr` (120x14):
+/// Builds a seamless `124 x h_px` middle body image from `hao_huu_qq-trung_bo_phan.spr` (120x14):
 /// pads 2 transparent pixels on left & right so the outer black border aligns pixel-for-pixel
-/// with `好友QQ－上部分.spr` and `好友QQ－下部分.spr` (124px wide), and repeats only the clean
+/// with `hao_huu_qq-thuong_bo_phan.spr` and `hao_huu_qq-ha_bo_phan.spr` (124px wide), and repeats only the clean
 /// interior rows (`y = 1..13`) so no dark horizontal splice seams appear between rows.
 fn build_seamless_mid_image(files: &Files, images: &mut Assets<Image>, h_px: u32) -> Handle<Image> {
     let Some(spr) = files.spr(SPR_MID) else {
@@ -837,7 +774,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
     let tail_h_px = s(TAIL_CROP_H);
     let panel_h_px = tail_y_px + tail_h_px;
 
-    // 1. Main Friend Panel (`聊天主窗口.ini`), positioned cleanly below the minimap.
+    // 1. Main Friend Panel (`lieu_thien_chu_song_khau.ini`), positioned cleanly below the minimap.
     commands
         .spawn((
             Node {
@@ -855,7 +792,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             FriendPanelRoot,
         ))
         .with_children(|root| {
-            // Top frame art (`好友QQ－上部分.spr`, 124 x 80: header "LIÊN LẠC" + 4 unit slots + ScrollUp strip).
+            // Top frame art (`hao_huu_qq-thuong_bo_phan.spr`, 124 x 80: header "LIÊN LẠC" + 4 unit slots + ScrollUp strip).
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -879,7 +816,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 },
                 ImageNode { image: mid_img, ..default() },
             ));
-            // Bottom frame art (`好友QQ－下部分.spr` cropped from y=13..76: black bar + ScrollDown + Invisible + Find/Close).
+            // Bottom frame art (`hao_huu_qq-ha_bo_phan.spr` cropped from y=13..76: black bar + ScrollDown + Invisible + Find/Close).
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -892,7 +829,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 ImageNode { image: tail_img, ..default() },
             ));
 
-            // Buttons placed at exact `聊天主窗口.ini` pixel coordinates inside Top (80px) & Tail (y=13..76).
+            // Buttons placed at exact `lieu_thien_chu_song_khau.ini` pixel coordinates inside Top (80px) & Tail (y=13..76).
             let mut spawn_spr_btn = |btn: FriendPanelBtn, left: f32, top_exact: f32, w: f32, h: f32, frames: Vec<Handle<Image>>| {
                 let first = frames.first().cloned().unwrap_or_default();
                 root.spawn((
@@ -958,7 +895,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 });
             }
 
-            // Right-edge vertical scrollbar track + draggable `通用拖动条.spr` thumb.
+            // Right-edge vertical scrollbar track + draggable `thong_dung_tha_dong_dieu.spr` thumb.
             let track_h_px = mid_h_px - 4.0;
             root.spawn((
                 Node {
@@ -989,7 +926,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 ));
             });
 
-            // 4 Unit tabs sitting transparently inside the 4 recessed dark slots of `好友QQ－上部分.spr`.
+            // 4 Unit tabs sitting transparently inside the 4 recessed dark slots of `hao_huu_qq-thuong_bo_phan.spr`.
             for unit in FriendUnit::ALL {
                 let (x, y, w, h) = unit.rect();
                 root.spawn((
@@ -1082,7 +1019,7 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             });
         });
 
-    // 3. Right-click Context Menu (SHXT `弹出说明文字.ini` `[Menu]` emerald-green style).
+    // 3. Right-click Context Menu (SHXT `dan_xuat_thuyet_minh_van_tu.ini` `[Menu]` emerald-green style).
     commands
         .spawn((
             Node {
@@ -1203,138 +1140,6 @@ pub fn spawn_friend_ui(commands: &mut Commands, files: &Files, images: &mut Asse
                 }
             });
         });
-
-    // 5. 1-on-1 Whisper Dialog (`你一句我一句聊天.ini`, 327 x 246, MaxLen=245).
-    commands
-        .spawn((
-            Node {
-                display: Display::None,
-                position_type: PositionType::Absolute,
-                left: Val::Percent(50.0),
-                top: Val::Px(190.0),
-                margin: UiRect::left(Val::Px(-164.0)),
-                width: Val::Px(340.0),
-                padding: UiRect::all(Val::Px(8.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
-                border: UiRect::all(Val::Px(1.5)),
-                ..default()
-            },
-            BackgroundColor(PANEL_BG),
-            BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(UiLayer::POPUP),
-            UiBlocker,
-            UiSurface::new(UiSurfaceKind::WhisperWindow, UiLayer::POPUP),
-            WhisperBoxRoot,
-        ))
-        .with_children(|w| {
-            w.spawn(Node {
-                flex_direction: FlexDirection::Row,
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
-                ..default()
-            })
-            .with_children(|hdr| {
-                hdr.spawn((
-                    BitmapText {
-                        text: String::new(),
-                        size: UiFont::SM,
-                        color: COLOR_WHISPER_NAME,
-                        ..default()
-                    },
-                    WhisperBoxTitle,
-                ));
-                hdr.spawn((
-                    Node {
-                        padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.22, 0.10, 0.10, 0.95)),
-                    BorderColor::all(BORDER_GOLD),
-                    BitmapText {
-                        text: "X".into(),
-                        size: UiFont::XS,
-                        color: COLOR_UNIT_SEL,
-                        ..default()
-                    },
-                    WhisperBoxBtn::Close,
-                ));
-            });
-
-            w.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Px(148.0),
-                    padding: UiRect::all(Val::Px(5.0)),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(2.0),
-                    border: UiRect::all(Val::Px(1.0)),
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.03, 0.03, 0.03, 0.95)),
-                BorderColor::all(Color::srgba(0.50, 0.42, 0.25, 0.8)),
-            ))
-            .with_children(|log| {
-                for i in 0..WHISPER_ROWS {
-                    log.spawn((
-                        BitmapText {
-                            text: String::new(),
-                            size: UiFont::SM,
-                            color: COLOR_WHISPER_PEER,
-                            ..default()
-                        },
-                        WhisperBoxLine(i),
-                    ));
-                }
-            });
-
-            w.spawn(Node {
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(6.0),
-                align_items: AlignItems::Center,
-                ..default()
-            })
-            .with_children(|foot| {
-                foot.spawn((
-                    Node {
-                        flex_grow: 1.0,
-                        height: Val::Px(24.0),
-                        padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        align_items: AlignItems::Center,
-                        overflow: Overflow::clip(),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.02, 0.02, 0.02, 0.95)),
-                    BorderColor::all(BORDER_GOLD),
-                    BitmapText {
-                        text: String::new(),
-                        size: UiFont::SM,
-                        color: COLOR_SELECTED,
-                        ..default()
-                    },
-                    WhisperBoxInput,
-                ));
-                foot.spawn((
-                    Node {
-                        padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.16, 0.14, 0.10, 0.95)),
-                    BorderColor::all(BORDER_GOLD),
-                    BitmapText {
-                        text: "Phát đi".into(),
-                        size: UiFont::SM,
-                        color: COLOR_UNIT_TEXT,
-                        ..default()
-                    },
-                    WhisperBoxBtn::Send,
-                ));
-            });
-        });
 }
 
 // ---------------------------------------------------------------------------
@@ -1409,13 +1214,11 @@ pub struct FriendInputQueries<'w, 's> {
     inv_btn_q: Query<'w, 's, (&'static FriendInviteBtn, &'static ComputedNode, &'static UiGlobalTransform)>,
     ctx_row_q: Query<'w, 's, (&'static FriendContextMenuRow, &'static ComputedNode, &'static UiGlobalTransform)>,
     prompt_btn_q: Query<'w, 's, (&'static FriendPromptBtn, &'static ComputedNode, &'static UiGlobalTransform)>,
-    whisper_btn_q: Query<'w, 's, (&'static WhisperBoxBtn, &'static ComputedNode, &'static UiGlobalTransform)>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_friend_ui(
     f: Res<Form>,
-    time: Res<Time>,
     hotkeys: crate::hotkeys::Hotkeys,
     mouse: Res<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<MouseWheel>,
@@ -1450,7 +1253,7 @@ pub fn update_friend_ui(
         }
     }
 
-    // Keyboard input for inline text prompt or 1-on-1 whisper dialog.
+    // Keyboard input for inline text prompt.
     if state.text_prompt.is_some() {
         for ev in kb.read().filter(|e| e.state.is_pressed()) {
             match &ev.logical_key {
@@ -1470,35 +1273,6 @@ pub fn update_friend_ui(
                         for ch in ev.text.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control()) {
                             if p.draft.chars().count() < 31 {
                                 p.draft.push(ch);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    } else if state.whisper_box.is_some() {
-        for ev in kb.read().filter(|e| e.state.is_pressed()) {
-            match &ev.logical_key {
-                Key::Enter => {
-                    if let Some(box_) = state.whisper_box.as_mut() {
-                        let body = box_.draft.trim().to_string();
-                        if !body.is_empty() {
-                            let peer_tok = wire_token(&box_.peer);
-                            let _ = net.tx.send(format!("say whisper {peer_tok} {body}"));
-                            box_.draft.clear();
-                        }
-                    }
-                }
-                Key::Backspace => {
-                    if let Some(box_) = state.whisper_box.as_mut() {
-                        box_.draft.pop();
-                    }
-                }
-                _ => {
-                    if let Some(box_) = state.whisper_box.as_mut() {
-                        for ch in ev.text.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control()) {
-                            if box_.draft.chars().count() < WHISPER_MAX_LEN {
-                                box_.draft.push(ch);
                             }
                         }
                     }
@@ -1565,7 +1339,7 @@ pub fn update_friend_ui(
                             match act.clone() {
                                 ContextAction::Whisper(name) => {
                                     state.context_menu = None;
-                                    state.open_whisper_for(&name, &mut chat);
+                                    chat.prefill_whisper(&name);
                                 }
                                 ContextAction::SendCmd(cmd) => {
                                     state.context_menu = None;
@@ -1586,34 +1360,6 @@ pub fn update_friend_ui(
                             return;
                         }
                     }
-                }
-            }
-        }
-    }
-
-    // 2. Handle 1-on-1 Whisper dialog buttons at `UiSurfaceKind::WhisperWindow`.
-    if left_rel && state.whisper_box.is_some() && pointer.allows_left(UiSurfaceKind::WhisperWindow) {
-        if let Some(pt) = phys_cursor {
-            for (btn, cn, tf) in &q.whisper_btn_q {
-                if cn.size.x > 0.0 && cn.contains_point(*tf, pt) {
-                    pointer.consume_left();
-                    match btn {
-                        WhisperBoxBtn::Close => {
-                            state.whisper_box = None;
-                        }
-                        WhisperBoxBtn::Send => {
-                            if let Some(box_) = state.whisper_box.as_mut() {
-                                let body = box_.draft.trim().to_string();
-                                if !body.is_empty() {
-                                    let peer_tok = wire_token(&box_.peer);
-                                    let _ = net.tx.send(format!("say whisper {peer_tok} {body}"));
-                                    box_.draft.clear();
-                                }
-                            }
-                        }
-                    }
-                    audio.play_ui(UiSound::OverOutgameBtn);
-                    return;
                 }
             }
         }
@@ -1742,18 +1488,10 @@ pub fn update_friend_ui(
                             audio.play_ui(UiSound::OverOutgameBtn);
                         }
                         ListRow::Member { name, .. } => {
-                            let now_s = time.elapsed_secs_f64();
-                            let is_double = state
-                                .last_click
-                                .as_ref()
-                                .is_some_and(|(prev, t)| prev == name && now_s - *t <= 0.40);
+                            // Authentic SHXT 2006 (`KUiPlayerBar::InputNameMsg` `0x417960`):
+                            // clicking a friend focuses main chat with `/<name> ` (no separate popup).
                             state.selected = Some(name.clone());
-                            state.last_click = Some((name.clone(), now_s));
-                            if is_double {
-                                state.open_whisper_for(name, &mut chat);
-                            } else {
-                                chat.prefill_whisper(name);
-                            }
+                            chat.prefill_whisper(name);
                             audio.play_ui(UiSound::OverOutgameBtn);
                         }
                     }
@@ -1949,7 +1687,6 @@ pub(crate) fn sync_friend_overlays(
             Without<FriendContextMenuRoot>,
             Without<FriendContextMenuRow>,
             Without<FriendPromptRoot>,
-            Without<WhisperBoxRoot>,
         ),
     >,
     mut invite_txt_q: Query<
@@ -1959,9 +1696,6 @@ pub(crate) fn sync_friend_overlays(
             Without<FriendContextMenuRow>,
             Without<FriendPromptTitle>,
             Without<FriendPromptInput>,
-            Without<WhisperBoxTitle>,
-            Without<WhisperBoxLine>,
-            Without<WhisperBoxInput>,
         ),
     >,
     mut ctx_root_q: Query<
@@ -1971,7 +1705,6 @@ pub(crate) fn sync_friend_overlays(
             Without<FriendInviteRoot>,
             Without<FriendContextMenuRow>,
             Without<FriendPromptRoot>,
-            Without<WhisperBoxRoot>,
         ),
     >,
     mut ctx_row_q: Query<
@@ -1980,13 +1713,9 @@ pub(crate) fn sync_friend_overlays(
             Without<FriendInviteRoot>,
             Without<FriendContextMenuRoot>,
             Without<FriendPromptRoot>,
-            Without<WhisperBoxRoot>,
             Without<FriendInviteText>,
             Without<FriendPromptTitle>,
             Without<FriendPromptInput>,
-            Without<WhisperBoxTitle>,
-            Without<WhisperBoxLine>,
-            Without<WhisperBoxInput>,
         ),
     >,
     mut prompt_root_q: Query<
@@ -1996,7 +1725,6 @@ pub(crate) fn sync_friend_overlays(
             Without<FriendInviteRoot>,
             Without<FriendContextMenuRoot>,
             Without<FriendContextMenuRow>,
-            Without<WhisperBoxRoot>,
         ),
     >,
     mut prompt_title_q: Query<
@@ -2006,9 +1734,6 @@ pub(crate) fn sync_friend_overlays(
             Without<FriendInviteText>,
             Without<FriendContextMenuRow>,
             Without<FriendPromptInput>,
-            Without<WhisperBoxTitle>,
-            Without<WhisperBoxLine>,
-            Without<WhisperBoxInput>,
         ),
     >,
     mut prompt_input_q: Query<
@@ -2018,54 +1743,6 @@ pub(crate) fn sync_friend_overlays(
             Without<FriendInviteText>,
             Without<FriendContextMenuRow>,
             Without<FriendPromptTitle>,
-            Without<WhisperBoxTitle>,
-            Without<WhisperBoxLine>,
-            Without<WhisperBoxInput>,
-        ),
-    >,
-    mut whisper_root_q: Query<
-        &mut Node,
-        (
-            With<WhisperBoxRoot>,
-            Without<FriendInviteRoot>,
-            Without<FriendContextMenuRoot>,
-            Without<FriendContextMenuRow>,
-            Without<FriendPromptRoot>,
-        ),
-    >,
-    mut whisper_title_q: Query<
-        &mut BitmapText,
-        (
-            With<WhisperBoxTitle>,
-            Without<FriendInviteText>,
-            Without<FriendContextMenuRow>,
-            Without<FriendPromptTitle>,
-            Without<FriendPromptInput>,
-            Without<WhisperBoxLine>,
-            Without<WhisperBoxInput>,
-        ),
-    >,
-    mut whisper_line_q: Query<
-        (&WhisperBoxLine, &mut BitmapText),
-        (
-            Without<FriendInviteText>,
-            Without<FriendContextMenuRow>,
-            Without<FriendPromptTitle>,
-            Without<FriendPromptInput>,
-            Without<WhisperBoxTitle>,
-            Without<WhisperBoxInput>,
-        ),
-    >,
-    mut whisper_input_q: Query<
-        &mut BitmapText,
-        (
-            With<WhisperBoxInput>,
-            Without<FriendInviteText>,
-            Without<FriendContextMenuRow>,
-            Without<FriendPromptTitle>,
-            Without<FriendPromptInput>,
-            Without<WhisperBoxTitle>,
-            Without<WhisperBoxLine>,
         ),
     >,
 ) {
@@ -2123,48 +1800,12 @@ pub(crate) fn sync_friend_overlays(
             i.text = format!("{}_", prompt.draft);
         }
     }
-
-    // 1-on-1 Whisper Dialog (`你一句我一句聊天.ini`).
-    let show_whisper = f.in_game && state.whisper_box.is_some();
-    for mut node in &mut whisper_root_q {
-        node.display = if show_whisper { Display::Flex } else { Display::None };
-    }
-    if let Some(box_) = &state.whisper_box {
-        for mut t in &mut whisper_title_q {
-            t.text = format!("Mật ngữ: {}", box_.peer);
-        }
-        for mut inp in &mut whisper_input_q {
-            inp.text = format!("{}_", box_.draft);
-        }
-        let history = state
-            .whisper_logs
-            .get(&box_.peer)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let start = history.len().saturating_sub(WHISPER_ROWS);
-        for (slot, mut line) in &mut whisper_line_q {
-            if let Some((is_self, text)) = history.get(start + slot.0) {
-                line.text = if *is_self {
-                    format!("Bạn: {text}")
-                } else {
-                    format!("{}: {text}", box_.peer)
-                };
-                line.color = if *is_self {
-                    COLOR_WHISPER_SELF
-                } else {
-                    COLOR_WHISPER_PEER
-                };
-            } else {
-                line.text.clear();
-            }
-        }
-    }
 }
 
-/// Loads `聊天主窗口.ini` to verify SHXT 2006 geometry & color definitions (used in tests).
+/// Loads `lieu_thien_chu_song_khau.ini` to verify SHXT 2006 geometry & color definitions (used in tests).
 #[cfg(test)]
 fn load_friend_ini(files: &Files) -> Ini {
-    Ini::load(files, "聊天主窗口")
+    Ini::load(files, "lieu_thien_chu_song_khau")
 }
 
 #[cfg(test)]
@@ -2189,7 +1830,7 @@ mod tests {
         assert!(st.is_friend("Bob"));
         assert!(st.is_blacklisted("Spammer"));
 
-        // Online/offline colors match `聊天主窗口.ini`: `(255,255,0)` vs `(0,135,133)`.
+        // Online/offline colors match `lieu_thien_chu_song_khau.ini`: `(255,255,0)` vs `(0,135,133)`.
         assert_eq!(member_color(true, false, false), Color::srgb_u8(255, 255, 0));
         assert_eq!(member_color(false, false, false), Color::srgb_u8(0, 135, 133));
 
@@ -2268,17 +1909,11 @@ mod tests {
         };
         assert_eq!(p_ren.build_command(), Some("friend_group_rename Chi_Cot Huynh_De".into()));
 
-        // Opening 1-on-1 whisper dialog prefills `/<peer> ` and stores incoming/outgoing history.
-        st.open_whisper_for("Bob", &mut chat);
+        // Clicking a friend in F6 only prefills `/<peer> ` in main chat without blocking overlays (#754).
+        chat.prefill_whisper("Bob");
         assert_eq!(chat.draft, "/Bob ");
         assert!(chat.typing);
-        assert_eq!(st.whisper_box.as_ref().map(|w| w.peer.as_str()), Some("Bob"));
-        st.record_whisper("->Bob", "Xin chao");
-        st.record_whisper("Bob", "Chao lai");
-        assert_eq!(
-            st.whisper_logs["Bob"],
-            vec![(true, "Xin chao".into()), (false, "Chao lai".into())]
-        );
+        assert!(!st.blocks_keyboard());
     }
 
     #[test]

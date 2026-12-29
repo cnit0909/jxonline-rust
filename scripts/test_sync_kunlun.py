@@ -155,6 +155,7 @@ class KunlunManifestTests(unittest.TestCase):
             self._put(srv, sync_kunlun.XUANJIZI, b"function main()\n\t-- SHXT #564: di thang vao common_talk().\n\tcommon_talk()\nend\nfunction common_talk()\nend\nfunction check_skill()\nend\n")
             self._put(srv, sync_kunlun.L60_CHEST, 'Talk(1,"","Không có 5 chiếc chìa khóa kia, bạn không thể mở được rương để lấy đá ")'.encode())
             self._put(srv, sync_kunlun.SNOW_LEOPARD, b"if (GetItemCount(111) < 3) then end\n")
+            self._put(srv, sync_kunlun.TANXI_LAOREN, b"function Uworld130_finish()\n\tAddMagic(372,1)\nend\n")
             self.assertEqual(len(sync_kunlun.apply_local_patches(srv)), 3)
             rec_text = rec.read_bytes().decode("utf-8-sig")
             self.assertIn("add_kl(10)", rec_text)
@@ -178,6 +179,7 @@ class KunlunManifestTests(unittest.TestCase):
             self._put(srv, sync_kunlun.RECRUITER, b"function go()\n\tadd_kl(10)\nend;\nfunction kl_check_yes()\n\t-- SHXT #563: da vo hieu hoa ma sao chep sai tu Nga My.\nend;\n")
             self._put(srv, sync_kunlun.SKILLS_TABLE, b"function add_kl(lvl)\n\tAddMagic(630)\n\tAddMagic(372,20)\n\tAddMagic(375,20)\n\tAddMagic(394)\nend\n")
             self._put(srv, sync_kunlun.SNOW_LEOPARD, b"if (GetItemCount(111) < 3) then end\n")
+            self._put(srv, sync_kunlun.TANXI_LAOREN, b"function Uworld130_finish()\n\tAddMagic(372,1)\nend\n")
             tx = self._put(
                 srv,
                 sync_kunlun.TONG_XIYAN,
@@ -221,6 +223,7 @@ class KunlunManifestTests(unittest.TestCase):
             self._put(srv, sync_kunlun.TONG_XIYAN, b"function main()\n\t-- SHXT #564: di thang vao old_main().\n\told_main()\nend\nfunction old_main()\nend\n")
             self._put(srv, sync_kunlun.XUANJIZI, b"function main()\n\t-- SHXT #564: di thang vao common_talk().\n\tcommon_talk()\nend\nfunction common_talk()\nend\nfunction check_skill()\nend\n")
             self._put(srv, sync_kunlun.L60_CHEST, 'Talk(1,"","Không có 5 chiếc chìa khóa kia, bạn không thể mở được rương để lấy đá ")'.encode())
+            self._put(srv, sync_kunlun.TANXI_LAOREN, b"function Uworld130_finish()\n\tAddMagic(372,1)\nend\n")
             sl = self._put(
                 srv,
                 sync_kunlun.SNOW_LEOPARD,
@@ -231,6 +234,20 @@ class KunlunManifestTests(unittest.TestCase):
             self.assertTrue(sl.read_bytes().startswith(b"\xef\xbb\xbf"))
             self.assertIn(b"GetItemCount(111) < 3", sl.read_bytes())
             self.assertEqual(sync_kunlun.apply_local_patches(srv), [])
+
+    def test_patch_tanxi_laoren_strips_150_hook(self) -> None:
+        content = (
+            b'Include("\\\\script\\\\global\\\\skills_table.lua")\n'
+            b'Include("\\\\script\\\\item\\\\skillbook.lua")\n'
+            b"function Uworld130_finish()\n\tAddMagic(372,1)\n\tCheckIsCanGet150SkillTask()\n\tSetTask(130,255)\nend\n"
+        )
+        patched = sync_kunlun.patch_tanxi_laoren_bytes(sync_kunlun.BOM + content)
+        self.assertTrue(patched.startswith(sync_kunlun.BOM))
+        self.assertIn(b"AddMagic(372,1)", patched)
+        self.assertIn(b"SetTask(130,255)", patched)
+        self.assertNotIn(b"skillbook.lua", patched)
+        self.assertNotIn(b"CheckIsCanGet150SkillTask", patched)
+        self.assertEqual(patched, sync_kunlun.patch_tanxi_laoren_bytes(patched))
 
 
 if __name__ == "__main__":

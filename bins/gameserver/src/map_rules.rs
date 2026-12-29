@@ -18,7 +18,7 @@ struct MapRule {
     safe_circle: Option<(i32, i32, i32)>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct MapRules(HashMap<i32, MapRule>);
 
 impl MapRules {

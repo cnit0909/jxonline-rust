@@ -5,16 +5,16 @@
 
 use super::*;
 
-const TWNPC01: &str = r"\script\两湖区\天王帮\天王帮\npc\twnpc01\twnpc01.lua";
-const WINE_BOSS: &str = r"\script\两湖区\巴陵县\npc\巴陵县_酒店老板对话.lua";
-const TW_ONTIME: &str = r"\script\两湖区\巴陵县\npc\tw_ontime.lua";
-const TWOBJ02: &str = r"\script\两湖区\武陵山\武陵山\obj\twobj02.lua";
-const TWOBJ03: &str = r"\script\两湖区\武陵山\武陵山\obj\twobj03.lua";
-const TWOBJ04: &str = r"\script\两湖区\武陵山\武陵山\obj\twobj04.lua";
+const TWNPC01: &str = r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\twnpc01\twnpc01.lua";
+const WINE_BOSS: &str = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_tuu_diem_lao_ban_doi_thoai.lua";
+const TW_ONTIME: &str = r"\script\luong_ho_khu\ba_lang_huyen\npc\tw_ontime.lua";
+const TWOBJ02: &str = r"\script\luong_ho_khu\vu_lang_son\vu_lang_son\obj\twobj02.lua";
+const TWOBJ03: &str = r"\script\luong_ho_khu\vu_lang_son\vu_lang_son\obj\twobj03.lua";
+const TWOBJ04: &str = r"\script\luong_ho_khu\vu_lang_son\vu_lang_son\obj\twobj04.lua";
 const SHOPS: [(&str, i32); 3] = [
-    (r"\script\两湖区\天王帮\天王帮\npc\天王帮_卖兵器的对话.lua", 57),
-    (r"\script\两湖区\天王帮\天王帮\npc\天王帮_卖药的对话.lua", 59),
-    (r"\script\两湖区\天王帮\天王帮\npc\天王帮_卖装备的对话.lua", 58),
+    (r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\thien_vuong_bang_mai_binh_khi_dich_doi_thoai.lua", 57),
+    (r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\thien_vuong_bang_mai_duoc_dich_doi_thoai.lua", 59),
+    (r"\script\luong_ho_khu\thien_vuong_bang\thien_vuong_bang\npc\thien_vuong_bang_mai_trang_bi_dich_doi_thoai.lua", 58),
 ];
 const ONE_HOUR_FRAMES: u64 = 1 * 600 * 18; // 1 * CTime * FramePerSec = 10800
 
@@ -108,9 +108,9 @@ fn tianwang_disciple_full_flow_timer_and_byte_isolation() {
     run_script(&root, &tables, &empty, TWOBJ02, "main", &mut p).unwrap();
     run_script(&root, &tables, &empty, TWOBJ03, "main", &mut p).unwrap();
     run_script(&root, &tables, &empty, TWOBJ04, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("116").copied(), Some(1));
-    assert_eq!(p.stats.event_items.get("135").copied(), Some(1));
-    assert_eq!(p.stats.event_items.get("144").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(116), 1);
+    assert_eq!(p.stats.quest_item_count(135), 1);
+    assert_eq!(p.stats.quest_item_count(144), 1);
 
     // 4. Chặn chồng timer khi GetTimerId() > 0.
     p.world = 53;
@@ -120,9 +120,9 @@ fn tianwang_disciple_full_flow_timer_and_byte_isolation() {
     assert_talk_contains(&out, "nhiệm vụ cấp bách");
     assert_eq!(p.stats.timer_task_id, 9);
     assert_eq!(p.stats.timer_rest_frames, 500);
-    assert_eq!(p.stats.event_items.get("116").copied(), Some(1));
-    assert_eq!(p.stats.event_items.get("135").copied(), Some(1));
-    assert_eq!(p.stats.event_items.get("144").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(116), 1);
+    assert_eq!(p.stats.quest_item_count(135), 1);
+    assert_eq!(p.stats.quest_item_count(144), 1);
     assert_eq!(byte1(p.stats.tasks.get(&38).copied().unwrap_or(0)), 40);
 
     // 5. Không còn timer khác -> giao 3 vị thuốc, byte 1 = 60, SetTimer(10800, 1).
@@ -130,9 +130,9 @@ fn tianwang_disciple_full_flow_timer_and_byte_isolation() {
     p.stats.timer_rest_frames = 0;
     let out = run_script(&root, &tables, &empty, WINE_BOSS, "main", &mut p).unwrap();
     assert!(out.timer_changed);
-    assert_eq!(p.stats.event_items.get("116").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("135").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("144").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(116), 0);
+    assert_eq!(p.stats.quest_item_count(135), 0);
+    assert_eq!(p.stats.quest_item_count(144), 0);
     assert_eq!(p.stats.timer_task_id, 1);
     assert_eq!(p.stats.timer_rest_frames, ONE_HOUR_FRAMES);
     let t38 = p.stats.tasks.get(&38).copied().unwrap_or(0);
@@ -155,7 +155,7 @@ fn tianwang_disciple_full_flow_timer_and_byte_isolation() {
     // 8. Khi byte 1 == 80 và chưa có item 90 -> cấp item 90 (cũng dùng khi mất rượu).
     let out = run_script(&root, &tables, &empty, WINE_BOSS, "main", &mut p).unwrap();
     assert!(out.dialog.is_none());
-    assert_eq!(p.stats.event_items.get("90").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(90), 1);
 
     // Vẫn chặn 3 cửa hàng khi byte 1 == 80 (< 127).
     for (shop, _) in SHOPS {
@@ -165,23 +165,23 @@ fn tianwang_disciple_full_flow_timer_and_byte_isolation() {
     }
 
     // Giả lập mất item 90 -> nói chuyện lại với Chủ quán rượu được cấp lại.
-    p.stats.event_items.remove("90");
+    p.stats.remove_test_quest_item(90);
     run_script(&root, &tables, &empty, WINE_BOSS, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("90").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(90), 1);
 
     // 9. Nộp item 90 cho Tôn Đạo Lĩnh: main() gọi thẳng Uworld38_prise(), xóa 90, ReturnRepute(15, 19, 2), byte 1 = 127.
     p.world = 59;
     let repute_before = p.stats.repute();
     let out = run_script(&root, &tables, &empty, TWNPC01, "main", &mut p).unwrap();
     assert_talk_contains(&out, "Bồng Lai Xuân");
-    assert_eq!(p.stats.event_items.get("90").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(90), 0);
     // Cấp 15 <= 19 -> không bị suy giảm, nhận đủ 15 danh vọng.
     assert_eq!(p.stats.repute() - repute_before, 15);
     let t38 = p.stats.tasks.get(&38).copied().unwrap_or(0);
     assert_eq!((byte1(t38), byte2(t38)), (127, 0x55));
 
     // Chặn trả lặp (đã 127, dù nhét lại item 90 cũng không tăng danh vọng nữa).
-    p.stats.event_items.insert("90".into(), 1);
+    p.stats.add_test_quest_item(90, 1);
     let out = run_script(&root, &tables, &empty, TWNPC01, "main", &mut p).unwrap();
     assert!(matches!(out.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback.is_empty()));
     assert_eq!(p.stats.repute() - repute_before, 15);
@@ -223,7 +223,7 @@ fn tianwang_disciple_manual_timeout_fallback_and_repute_scaling() {
     assert_eq!(p.stats.timer_rest_frames, 0);
     let t38 = p.stats.tasks.get(&38).copied().unwrap_or(0);
     assert_eq!((byte1(t38), byte2(t38)), (80, 0x7f));
-    assert_eq!(p.stats.event_items.get("90").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(90), 1);
 
     // Nộp ở cấp 25 (> 19) -> ReturnRepute(15, 19, 2) phải bị suy giảm nhưng > 0.
     p.world = 59;

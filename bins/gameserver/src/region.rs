@@ -26,6 +26,8 @@ pub struct NpcSpawn {
     pub cur_frame: i16,
     pub kind: i16,
     pub script: String,
+    /// What `GetNpcParam(npc, 1)` gives to the script. Only `placed_npcs.txt` sets it.
+    pub param: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +53,6 @@ pub struct LoadedMap {
     /// obstacle kinds per region, keyed by (region x, region y)
     pub obstacles: std::collections::HashMap<(i32, i32), jx_data::Obstacles>,
     /// region coordinates that actually loaded a real `Region_S.dat` or `Region_C.dat` file
-    #[allow(dead_code)]
     pub real_regions: std::collections::HashSet<(i32, i32)>,
     /// server traps keyed by global cell `(gx, gy) = (x.div_euclid(32), y.div_euclid(32))` -> `uTrapId`
     pub traps: std::collections::HashMap<(i32, i32), u32>,
@@ -81,11 +82,29 @@ fn collect_region_c_in_dir(map_dir: &std::path::Path, out: &mut Vec<(std::path::
     }
 }
 
+/// Reads small files with several threads, and gives them in the same order. A virus scanner checks
+/// each file when it opens, so one thread would wait most of the time.
+fn read_files<T: Sync>(files: &[T], path: impl Fn(&T) -> &std::path::PathBuf + Sync) -> Vec<Option<Vec<u8>>> {
+    const THREADS: usize = 8;
+    let mut found: Vec<Option<Vec<u8>>> = vec![None; files.len()];
+    let part = files.len().div_ceil(THREADS).max(1);
+    std::thread::scope(|scope| {
+        for (files, found) in files.chunks(part).zip(found.chunks_mut(part)) {
+            let path = &path;
+            scope.spawn(move || {
+                for (file, found) in files.iter().zip(found) {
+                    *found = fs::read(path(file)).ok();
+                }
+            });
+        }
+    });
+    found
+}
+
 /// Read every `Region_S.dat` that exists under the map folder.
 /// Cells inside the `.wor` rect with no file are left empty.
 pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
     let WorldState::Loaded {
-        indoor,
         left,
         top,
         right,
@@ -102,6 +121,7 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
     let mut real_regions = std::collections::HashSet::new();
     let mut traps = std::collections::HashMap::new();
     let mut region_c_files: Vec<(std::path::PathBuf, i32, i32)> = Vec::new();
+    let mut region_s_files = Vec::new();
     if let Some(wor) = root.path(&format!(r"\maps\{}.wor", slot.folder)) {
         let map_dir = jx_data::normalize(&format!(r"\maps\{}", slot.folder));
         for (key, path) in root.files_under(&map_dir) {
@@ -113,22 +133,25 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
                 continue;
             };
             if key.ends_with("_region_s.dat") {
-                cells += 1;
-                if let Ok(bytes) = fs::read(&path) {
-                    npcs.extend(npcs_in_region(&bytes));
-                    objs.extend(objs_in_region(&bytes));
-                    if let (Some(rx), Some(ry)) = parse_region_coords(&path, name) {
-                        real_regions.insert((rx, ry));
-                        if let Some(grid) = jx_data::obstacles_of(&bytes) {
-                            obstacles.insert((rx, ry), grid);
-                        }
-                        collect_traps_in_region(&bytes, rx, ry, &mut traps);
-                    }
-                }
+                let coords = parse_region_coords(&path, name);
+                region_s_files.push((path, coords));
             } else if key.ends_with("_region_c.dat") {
                 if let (Some(rx), Some(ry)) = parse_region_coords(&path, name) {
                     region_c_files.push((path, rx, ry));
                 }
+            }
+        }
+        cells = region_s_files.len();
+        for (bytes, (_, coords)) in read_files(&region_s_files, |(path, _)| path).into_iter().zip(&region_s_files) {
+            let Some(bytes) = bytes else { continue };
+            npcs.extend(npcs_in_region(&bytes));
+            objs.extend(objs_in_region(&bytes));
+            if let (Some(rx), Some(ry)) = *coords {
+                real_regions.insert((rx, ry));
+                if let Some(grid) = jx_data::obstacles_of(&bytes) {
+                    obstacles.insert((rx, ry), grid);
+                }
+                collect_traps_in_region(&bytes, rx, ry, &mut traps);
             }
         }
         if cells == 0 && region_c_files.is_empty() {
@@ -143,10 +166,10 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
         }
     }
     if cells == 0 && !region_c_files.is_empty() {
-        for (path, rx, ry) in region_c_files {
+        for (bytes, &(_, rx, ry)) in read_files(&region_c_files, |(path, ..)| path).into_iter().zip(&region_c_files) {
             cells += 1;
             real_regions.insert((rx, ry));
-            if let Ok(bytes) = fs::read(&path) {
+            if let Some(bytes) = bytes {
                 if let Some(grid) = jx_data::obstacles_of(&bytes) {
                     obstacles.insert((rx, ry), grid);
                 }
@@ -194,20 +217,21 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
             }
         }
     }
-    let spawn_x = (left + right) / 2 * 512 + 256;
-    let spawn_y = (top + bottom) / 2 * 1024 + 512;
+    Some(LoadedMap { cells, npcs, objs, obstacles, real_regions, traps, ..closed_map(slot)? })
+}
+
+/// The map without its regions: only the name, the size and the middle.
+pub fn closed_map(slot: &WorldSlot) -> Option<LoadedMap> {
+    let WorldState::Loaded { indoor, left, top, right, bottom, .. } = slot.state else {
+        return None;
+    };
     Some(LoadedMap {
         id: slot.id,
         folder: slot.folder.clone(),
         indoor,
-        cells,
-        npcs,
-        objs,
-        spawn_x,
-        spawn_y,
-        obstacles,
-        real_regions,
-        traps,
+        spawn_x: (left + right) / 2 * 512 + 256,
+        spawn_y: (top + bottom) / 2 * 1024 + 512,
+        ..LoadedMap::default()
     })
 }
 
@@ -250,7 +274,7 @@ pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
         if script_len > 128 || pos + script_len > blob.len() {
             break;
         }
-        let script = text_field(&blob[pos..pos + script_len]);
+        let script = jx_data::ten_file::to_new(&text_field(&blob[pos..pos + script_len])).into_owned();
         pos += script_len;
         npcs.push(NpcSpawn {
             template,
@@ -262,6 +286,7 @@ pub fn npcs_in_region(bytes: &[u8]) -> Vec<NpcSpawn> {
             cur_frame,
             kind,
             script,
+            param: 0,
         });
     }
     npcs
@@ -292,7 +317,7 @@ pub fn objs_in_region(bytes: &[u8]) -> Vec<MapObjSpawn> {
         if script_len > 256 || pos + script_len > blob.len() {
             break;
         }
-        let script = text_field(&blob[pos..pos + script_len]);
+        let script = jx_data::ten_file::to_new(&text_field(&blob[pos..pos + script_len])).into_owned();
         pos += script_len;
         out.push(MapObjSpawn {
             data_id,
@@ -410,6 +435,20 @@ pub fn load_all(root: &DataRoot, slots: &[WorldSlot]) -> Vec<LoadedMap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_come_in_their_order_and_a_missing_one_is_empty() {
+        let dir = std::env::temp_dir().join(format!("jx-region-read-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let files: Vec<_> = (0..21).map(|n| dir.join(n.to_string())).collect();
+        for (n, file) in files.iter().enumerate().filter(|(n, _)| *n != 9) {
+            fs::write(file, [n as u8]).unwrap();
+        }
+        let read = read_files(&files, |file| file);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(read, (0..21).map(|n| (n != 9).then(|| vec![n])).collect::<Vec<_>>());
+        assert!(read_files(&[], |file: &std::path::PathBuf| file).is_empty());
+    }
 
     /// Regions 1 and 2 are in the lower layer. The upper layer replaces region 2 and adds region 3.
     #[test]

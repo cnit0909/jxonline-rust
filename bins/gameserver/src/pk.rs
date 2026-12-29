@@ -227,7 +227,8 @@ pub fn close_revenge(accounts: &mut HashMap<String, Account>, acct: &str) {
     for p in people {
         if let Some(r) = role_mut(accounts, p) {
             r.pending_events.push("pk_revenge 0 0 -".to_string());
-            r.pending_msgs.push("Cừu sát đã kết thúc!".to_string());
+            // SHXT 2006 client `0x14021c`: "Nhiệm vụ cừu sát của bạn kết thúc!"
+            r.pending_msgs.push("Nhiệm vụ cừu sát của bạn kết thúc!".to_string());
         }
     }
 }
@@ -254,6 +255,9 @@ pub fn open_revenge(
     if other.stats.fight_state == 0 {
         return Err("Đối phương đang ở trạng thái phi chiến đấu!");
     }
+    if me.stats.forbid_enmity || other.stats.forbid_enmity {
+        return Err("Khu vực này cấm cừu sát!");
+    }
     // `m_Camp`: the own camp, not the camp of the party.
     let own_camp = |s: &CharacterStats| if s.camp != 0 { s.camp } else { faction_camp(&s.faction) };
     if own_camp(&me.stats) == CAMP_BEGIN {
@@ -275,8 +279,9 @@ pub fn open_revenge(
             r.revenge = Some(Revenge { aim: with.to_string(), launcher: i == 0, start_tick: now + REVENGE_COUNTDOWN, active: false });
             // `SetFightMode` before the declaration does not close it.
             r.stats.fight_mode_set = false;
-            r.pending_msgs.push(format!("Bạn và [{}] đã kết cừu sát!", names[i]));
-            r.pending_msgs.push("Sau 10 giây cừu sát bắt đầu!".to_string());
+            // SHXT 2006 client `0x140240` & `0x14025c`.
+            r.pending_msgs.push(format!("{} cùng với bạn cừu sát!", names[i]));
+            r.pending_msgs.push("Sau 10 giây bắt đầu tiến hành cừu sát!".to_string());
         }
         let line = revenge_line(accounts, who);
         if let Some(r) = role_mut(accounts, who) {
@@ -303,10 +308,15 @@ pub fn tick(accounts: &mut HashMap<String, Account>, now: u64) {
         }
     }
     for (acct, acc) in accounts.iter() {
-        if let Some(rv) = acc.role.as_ref().and_then(|r| r.revenge.as_ref()) {
-            let paired = role(accounts, &rv.aim).and_then(|r| r.revenge.as_ref()).is_some_and(|o| &o.aim == acct);
-            if !paired {
-                close.push(acct.clone());
+        if let Some(r) = acc.role.as_ref() {
+            if let Some(rv) = r.revenge.as_ref() {
+                // Also closes when either side changes subworld (`KPlayerSet::PrepareExchange` `0x080dcb57`).
+                let paired = role(accounts, &rv.aim).is_some_and(|o| {
+                    o.world == r.world && o.revenge.as_ref().is_some_and(|orv| orv.aim == *acct)
+                });
+                if !paired {
+                    close.push(acct.clone());
+                }
             }
         }
     }
@@ -321,7 +331,8 @@ pub fn tick(accounts: &mut HashMap<String, Account>, now: u64) {
         let line = revenge_line(accounts, &acct);
         if let Some(r) = role_mut(accounts, &acct) {
             r.pending_events.push(line);
-            r.pending_msgs.push("Cừu sát bắt đầu!".to_string());
+            // SHXT 2006 client `0x140284`.
+            r.pending_msgs.push("Bây giờ bắt đầu tiến hành cừu sát!".to_string());
         }
     }
 }
@@ -716,8 +727,13 @@ fn settle(
 pub fn settle_death(world: &World, accounts: &mut HashMap<String, Account>, victim: &str, killer: &str, now: u64) {
     let trading = world.modules.is_busy(victim);
     let seed = now ^ (fnv1a(victim) as u64) << 21 ^ fnv1a(killer) as u64;
+    // `KNpc::DeathPunish` (`0x08098305..0x0809833d`) only enters `KPlayer::PkPunish` (`0x080cd5f9`
+    // -> `KPlayerChat::MakeEnemy`) when `nMode == 2` (active fight mode + death punish enabled).
+    let pk_punished = role(accounts, victim).is_some_and(|v| v.stats.fight_state != 0 && v.stats.death_punish);
     let falls = settle(accounts, &world.player_tables, victim, killer, trading, seed);
-    crate::social::make_enemy_on_pk_death(accounts, victim, killer);
+    if pk_punished {
+        crate::social::make_enemy_on_pk_death(accounts, victim, killer);
+    }
     world.modules.on_death(world, accounts, victim);
     let Some(v) = role(accounts, victim) else { return };
     let mut ground = world.ground_items.lock().expect("ground_items");

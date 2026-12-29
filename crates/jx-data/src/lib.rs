@@ -9,6 +9,8 @@ mod obstacle;
 mod pack;
 mod skill_names;
 mod tab;
+mod table_add;
+pub mod ten_file;
 mod text;
 mod vfs;
 
@@ -23,5 +25,8 @@ pub use obstacle::{
 };
 pub use pack::{original_pack_dir, Layer, Pack, PackError, Start};
 pub use tab::TabFile;
+pub use table_add::add_rows;
 pub use text::{decode_gbk, decode_text_utf8_first, encode_gbk};
 pub use vfs::{normalize, DataError, DataRoot};
+
+pub mod chat_link;

@@ -55,7 +55,7 @@ fn has_region_files(dir: &Path, suffix: &str) -> bool {
 }
 
 fn collect_trap_targets(root: &DataRoot, dir: &str, out: &mut HashMap<u32, i32>) {
-    let full = root.root().join(dir);
+    let full = root.dir(dir).unwrap_or_default();
     let Ok(entries) = fs::read_dir(&full) else {
         return;
     };
@@ -72,7 +72,7 @@ fn collect_trap_targets(root: &DataRoot, dir: &str, out: &mut HashMap<u32, i32>)
             if let Ok(text) = root.read_text(rel) {
                 if let Some(target) = parse_newworld_target(&text) {
                     let vpath = format!("\\{}", rel.replace('/', "\\"));
-                    out.insert(jx_pak::file_name_to_id(&jx_data::encode_gbk(&vpath)), target);
+                    out.insert(jx_pak::file_name_to_id(&jx_data::encode_gbk(&jx_data::ten_file::to_original(&vpath))), target);
                 }
             }
         }
@@ -107,7 +107,7 @@ fn huanghe_yaowang_maps_load_levels_and_two_way_reachability() {
         );
         let loaded = load_map(&server_root, slot).expect("load_map");
         assert!(!loaded.real_regions.is_empty(), "map {id}: thiếu vùng server");
-        let cli_dir = client_root.root().join("maps").join(slot.folder.replace('\\', "/"));
+        let cli_dir = client_root.dir(&format!("maps/{}", slot.folder)).unwrap_or_default();
         assert!(has_region_files(&cli_dir, "_region_c.dat"), "map {id}: thiếu vùng client");
         maps.insert(*id, loaded);
     }
@@ -129,8 +129,8 @@ fn huanghe_yaowang_maps_load_levels_and_two_way_reachability() {
 
     // Xây dựng đồ thị đi lại thực tế qua trap đã đặt trên _Region_S.dat.
     let mut trap_targets = HashMap::new();
-    collect_trap_targets(&server_root, "script/西北北区/黄河源头", &mut trap_targets);
-    collect_trap_targets(&server_root, "script/西北北区/药王谷", &mut trap_targets);
+    collect_trap_targets(&server_root, "script/tay_bac_bac_khu/hoang_ha_nguyen_dau", &mut trap_targets);
+    collect_trap_targets(&server_root, "script/tay_bac_bac_khu/duoc_vuong_coc", &mut trap_targets);
 
     let mut fwd: HashMap<i32, HashSet<i32>> = HashMap::new();
     let mut rev: HashMap<i32, HashSet<i32>> = HashMap::new();
@@ -189,7 +189,7 @@ fn huanghe_trap_to_unloaded_125_is_safe() {
         &root,
         &tables,
         &loaded_worlds,
-        r"\script\西北北区\黄河源头\黄河源头\trap\黄河源头4to留仙洞一层1.lua",
+        r"\script\tay_bac_bac_khu\hoang_ha_nguyen_dau\hoang_ha_nguyen_dau\trap\hoang_ha_nguyen_dau_4_to_luu_tien_dong_tang_1_1.lua",
         "main",
         &mut player,
     )

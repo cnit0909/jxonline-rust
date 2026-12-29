@@ -168,6 +168,9 @@ class TianwangManifestTests(unittest.TestCase):
                     'Include("\\\\script\\\\dailogsys\\\\dailog.lua")\r\n'
                     'function main()\r\n\tEventSys:GetType("AddNpcOption"):OnEvent()\r\nend\r\n'
                     'function old_main()\r\n\t-- Uworld121\r\nend\r\n'
+                    'function Uworld121_yanghu2()\r\n'
+                    '\tMsg2Player("Nhiệm vụ hoàn thành, danh vọng của bạn được tăng lên "..add_repute.."<<ẻ´ãưềở>>")\r\n'
+                    'end\r\n'
                 ).encode("utf-8"),
             )
             npc6 = self._put(
@@ -187,7 +190,35 @@ class TianwangManifestTests(unittest.TestCase):
 
             npc9 = self._put(srv, sync_tianwang.TWNPC09, ("\ufeff" + NPC09.replace("\n", "\r\n")).encode())
             npc10 = self._put(srv, sync_tianwang.TWNPC10, ("\ufeff" + NPC10.replace("\n", "\r\n")).encode())
-            self.assertEqual(len(sync_tianwang.apply_local_patches(srv)), 7)
+            hmx = self._put(
+                srv,
+                sync_tianwang.HE_MUXUE,
+                (
+                    '\ufeffInclude ("\\\\script\\\\event\\\\springfestival08\\\\allbrother\\\\findnpctask.lua")\r\n'
+                    'function main()\r\n'
+                    '\tif allbrother_0801_CheckIsDialog(5) == 1 then\r\n'
+                    '\t\tallbrother_0801_FindNpcTaskDialog(5)\r\n'
+                    '\t\treturn 0;\r\n'
+                    '\tend\r\n'
+                    '\tUTask_cy = GetTask(6)\r\n'
+                    'end\r\n'
+                ).encode("utf-8"),
+            )
+            qy = self._put(
+                srv,
+                sync_tianwang.QIU_YING,
+                (
+                    '\ufeffInclude ("\\\\script\\\\event\\\\springfestival08\\\\allbrother\\\\findnpctask.lua")\r\n'
+                    'function main()\r\n'
+                    '\tif allbrother_0801_CheckIsDialog(6) == 1 then\r\n'
+                    '\t\tallbrother_0801_FindNpcTaskDialog(6)\r\n'
+                    '\t\treturn 0;\r\n'
+                    '\tend\r\n'
+                    '\tUworld121 = GetTask(121)\r\n'
+                    'end\r\n'
+                ).encode("utf-8"),
+            )
+            self.assertEqual(len(sync_tianwang.apply_local_patches(srv)), 9)
             self.assertIn('Talk(1,"","Một ngày làm huynh đệ")', npc9.read_bytes().decode("utf-8-sig"))
             self.assertIn(b"common_talk()", npc10.read_bytes())
             self.assertIn("add_tw(10)", rec.read_bytes().decode("utf-8-sig"))
@@ -203,6 +234,14 @@ class TianwangManifestTests(unittest.TestCase):
             self.assertNotIn("EventSys", npc3_text)
             self.assertIn("old_main()", npc3_text)
             self.assertIn("Uworld121", npc3_text)
+            self.assertIn(" điểm.", npc3_text)
+            self.assertNotIn("<<ẻ´ãưềở>>", npc3_text)
+            hmx_text = hmx.read_bytes().decode("utf-8-sig")
+            self.assertNotIn("allbrother_0801", hmx_text)
+            self.assertIn("UTask_cy = GetTask(6)", hmx_text)
+            qy_text = qy.read_bytes().decode("utf-8-sig")
+            self.assertNotIn("allbrother_0801", qy_text)
+            self.assertIn("Uworld121 = GetTask(121)", qy_text)
             npc6_text = npc6.read_bytes().decode("utf-8-sig")
             self.assertNotIn("allbrother_0801", npc6_text)
             self.assertIn("UTask_tw = GetTask(3)", npc6_text)

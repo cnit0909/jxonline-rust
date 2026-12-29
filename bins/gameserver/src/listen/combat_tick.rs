@@ -182,15 +182,22 @@ pub(super) fn run_ondeath_script(world: &World, ev: &NpcDeathEvent) -> (Vec<Stri
             },
         );
         let _npc_info_guard = crate::lua_vm::push_npc_info(npc_info);
-        if let Ok((outcome, snap)) = run_role_script(world, &ev.acct, &ev.script, "OnDeath") {
+        // The script gets the index of the dead NPC (`KNpc::OnDeathProcess`, `0x0809dad0`).
+        let ran = run_role_script_arg(world, &ev.acct, &ev.script, "OnDeath", ev.npc_id as i64);
+        if let Ok((mut outcome, snap)) = ran {
             script_announced_news = outcome.has_global_news();
             // `run_role_script` already forwards `outcome.broadcasts` via `apply_mission_and_npc_ops_depth`.
-            death_msgs = outcome.messages;
+            death_msgs = std::mem::take(&mut outcome.messages);
             death_skills_changed = outcome.skills_changed;
             let other_deliveries = {
                 let mut accounts = world.accounts.lock().expect("accounts");
                 if let Some(role) = accounts.get_mut(&ev.acct).and_then(|a| a.role.as_mut()) {
                     role.stats = snap.stats;
+                    let mut said = String::new();
+                    if give_script_items(&outcome, role, &world.item_catalog, &world.next_uid, &mut said) {
+                        role.inv_dirty = true;
+                    }
+                    death_msgs.extend(said.lines().filter_map(|line| line.strip_prefix("msg ")).map(str::to_string));
                     for (idx, (tid, label)) in [(28, "Mộc Cọc"), (29, "Bao Cát"), (30, "Mộc Nhân")]
                         .iter()
                         .enumerate()
@@ -1882,7 +1889,7 @@ pub(super) fn spawn_ring_missiles(
 /// `KMissle::CheckBeyondRegion` (`0x0808c1d0`): returns `false` when `(x, y)` lies outside
 /// every loaded region of `world_id`.
 pub(super) fn is_in_loaded_region(
-    obstacles: &HashMap<(i32, i32, i32), jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     world_id: i32,
     x: i32,
     y: i32,
@@ -2671,6 +2678,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             }
         }
         drop(npcs);
+        let mut pvp_death_scripts: Vec<(String, String)> = Vec::new();
         // Resolve queued PvP missile hits using `pk::strike` (`q32w` mitigation/status/reflect).
         for (
             a_acct,
@@ -2754,10 +2762,16 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 ));
                 if attacker.stats.is_dead() {
                     crate::pk::settle_death(world, &mut accounts, &a_acct, &t_acct, now);
+                    pvp_death_scripts.push((a_acct.clone(), t_acct.clone()));
                 } else if target.stats.is_dead() {
                     crate::pk::settle_death(world, &mut accounts, &t_acct, &a_acct, now);
+                    pvp_death_scripts.push((t_acct.clone(), a_acct.clone()));
                 }
             }
+        }
+        drop(accounts);
+        for (victim, killer) in &pvp_death_scripts {
+            commands::run_player_death_script(world, victim, killer, now);
         }
     }
     for (wid, line) in &world_pushes {

@@ -179,3 +179,87 @@ SkillId\tIsAura\tSkillStyle\tLvlSetScript\tLvlSetting1\tLvlData1\tLvlSetting2\tL
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn emei_join_grants_only_entry_skills_at_any_level() {
+    let root = server_data().expect("cần data/server");
+    let script = r"\script\global\cac_phai_tiep_dan_de_tu\nga_my_tiep_dan_de_tu.lua";
+    let source = root.read(script).expect("cần script tiếp dẫn Nga My");
+    let text = String::from_utf8(source).expect("script UTF-8");
+    let patched = if text.contains("add_em(10)") && !text.contains("add_em(GetLevel())") {
+        text
+    } else {
+        assert_eq!(text.matches("add_em(GetLevel())").count(), 1);
+        text.replace("add_em(GetLevel())", "add_em(10)")
+    };
+    let dir = std::env::temp_dir().join(format!("jx-emei-join-{}", std::process::id()));
+    let path = dir.join("script/global/cac_phai_tiep_dan_de_tu/nga_my_tiep_dan_de_tu.lua");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, patched).unwrap();
+    let overlay = DataRoot::open_layers(vec![
+        jx_data::Layer { dir: dir.clone(), ..Default::default() },
+        jx_data::Layer { dir: root.root().to_path_buf(), ..Default::default() },
+    ]).unwrap();
+    let tables = PlayerTables::load(&overlay);
+    for level in [10, 60, 90] {
+        let mut stats = CharacterStats::new_wood(&tables);
+        stats.level = level;
+        stats.series = 2;
+        let mut player = ScriptPlayerView {
+            name: "Nga My".into(), team: Default::default(), world: 13, x: 0, y: 0, stats,
+        };
+        run_script(&overlay, &tables, &HashMap::new(), script, "go", &mut player).unwrap();
+        assert_eq!(player.stats.faction, "emei");
+        assert_eq!(player.stats.last_faction, 4);
+        for id in [85, 80] { assert!(player.stats.have_magic(id) >= 0, "{level}: {id}"); }
+        for id in [77, 79, 93, 385, 82, 89, 88, 91] {
+            assert_eq!(player.stats.have_magic(id), -1, "{level}: {id}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn emei_legacy_graduation_last_faction() {
+    let dir = std::env::temp_dir().join(format!("jx-emei-last-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    std::fs::write(dir.join("script/emei_last.lua"), r#"
+function verify()
+    assert(GetLastFactionNumber() == 4)
+end
+function verify_other()
+    assert(GetLastFactionNumber() == GetTask(99))
+end
+function leave_emei()
+    assert(SetFaction("emei") == 1)
+    assert(SetFaction("") == 1)
+    assert(GetLastFactionNumber() == 4)
+end
+function verify_none()
+    assert(GetLastFactionNumber() == -1)
+end
+"#).unwrap();
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut player = ScriptPlayerView {
+        name: String::new(), team: Default::default(), world: 13, x: 0, y: 0,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    let script = r"\script\emei_last.lua";
+    player.stats.tasks.insert(1, 70 * 256);
+    run_script(&root, &tables, &HashMap::new(), script, "verify", &mut player).unwrap();
+    player.stats.tasks.insert(1, 75 * 256);
+    run_script(&root, &tables, &HashMap::new(), script, "verify_none", &mut player).unwrap();
+    player.stats.tasks.insert(1, 70 * 256);
+    for id in 0..10 {
+        player.stats.last_faction = id;
+        player.stats.tasks.insert(99, id);
+        run_script(&root, &tables, &HashMap::new(), script, "verify_other", &mut player).unwrap();
+        assert_eq!(player.stats.last_faction, id);
+    }
+    player.stats.last_faction = -1;
+    player.stats.series = 2;
+    run_script(&root, &tables, &HashMap::new(), script, "leave_emei", &mut player).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -273,20 +273,20 @@ pub fn spawn_world_map_ui(
 ) {
     let placed = resolve_world_map_layout(WORLD_MAP_NODES);
     let wm_ini = files
-        .text(r"\Ui\ui3\小地图_世界地图版.ini")
+        .text(r"\Ui\ui3\tieu_dia_do_the_gioi_dia_do_ban.ini")
         .or_else(|| files.text(r"\Ui\ui3\UiWorldMap.ini"))
         .unwrap_or_default();
     let wm_secs = crate::ui::parse_ini(&wm_ini);
     let wm_sec = |name: &str| wm_secs.iter().find(|s| s.name.eq_ignore_ascii_case(name));
     let bg_path = wm_sec("WorldMap")
         .and_then(|s| s.str("Image"))
-        .unwrap_or(r"\Spr\Ui3\小地图\剑侠大地图2.spr");
+        .unwrap_or(r"\Spr\Ui3\tieu_dia_do\kiem_hiep_dai_dia_do_2.spr");
     let sign_path = wm_sec("Sign")
         .and_then(|s| s.str("Image"))
-        .unwrap_or(r"\Spr\Ui3\小地图\arrow.spr");
+        .unwrap_or(r"\Spr\Ui3\tieu_dia_do\arrow.spr");
     let close_path = wm_sec("CloseBtn")
         .and_then(|s| s.str("Image"))
-        .unwrap_or(r"\spr\Ui3\任务记事\任务记事－关闭.spr");
+        .unwrap_or(r"\spr\Ui3\nhiem_vu_ky_su\nhiem_vu_ky_su-quan_be.spr");
     let bg_img = crate::ui::load_spr_frame(files, images, bg_path, 0);
     let sign_img = crate::ui::load_spr_frame(files, images, sign_path, 0);
     let close_img = crate::ui::load_spr_frame(files, images, close_path, 0);
@@ -355,7 +355,7 @@ pub fn spawn_world_map_ui(
                     ));
                 });
 
-                // Landmark boxes at physical coordinates on 剑侠大地图2.spr
+                // Landmark boxes at physical coordinates on kiem_hiep_dai_dia_do_2.spr
                 for b in &placed {
                     let (bg, border, text_col) = world_map_tile_colors(b.node.kind, false, false);
                     area.spawn((
@@ -1674,7 +1674,7 @@ fn spawn_shop_confirm_ui(
     let sc = crate::bag_layout::SCALE;
     let bg = crate::ui::load_spr_frame(files, images, CONFIRM_IMG, 0);
     let hdr = crate::ui::load_spr_frame(files, images, CONFIRM_BUY_IMG, 0);
-    let original = crate::ui::Ini::load(files, "买卖确认");
+    let original = crate::ui::Ini::load(files, "mai_mai_xac_nhan");
     let mut heading = |section: &str| original.find(section).and_then(|s| s.str("Image"))
         .and_then(|p| crate::ui::load_spr_frame(files, images, p, 0));
     let sell = heading("SaleImg");
@@ -2172,7 +2172,7 @@ pub struct ShopConfirmQueries<'w, 's> {
     >,
 }
 
-/// Authentic SHXT 2006 `买卖确认.ini` quantity & confirmation popup when buying an item.
+/// Authentic SHXT 2006 `mai_mai_xac_nhan.ini` quantity & confirmation popup when buying an item.
 pub fn update_shop_confirm_ui(
     f: Res<Form>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -2626,8 +2626,8 @@ pub struct StateGraphicCatalog(pub HashMap<u16, StateGraphicDef>);
 impl StateGraphicCatalog {
     pub fn load(files: &Files) -> Self {
         let mut map = HashMap::new();
-        let Some(txt) = files.text("settings/npcres/状态图形对照表.txt") else {
-            warn!("missing settings/npcres/状态图形对照表.txt");
+        let Some(txt) = files.text("settings/npcres/trang_thai_do_hinh_doi_chieu_bieu.txt") else {
+            warn!("missing settings/npcres/trang_thai_do_hinh_doi_chieu_bieu.txt");
             return Self(map);
         };
         for (row_idx, line) in txt.lines().skip(1).enumerate() {
@@ -3812,7 +3812,7 @@ pub fn tick_skill_missiles(
     }
 }
 
-/// Render persistent VLTK 1 buff & aura overlays (`StateSpecialId` from `状态图形对照表.txt`)
+/// Render persistent VLTK 1 buff & aura overlays (`StateSpecialId` from `trang_thai_do_hinh_doi_chieu_bieu.txt`)
 /// following the player (Foot auras like Lưu Thủy / Mộng Điệp / La Hán Trận / Thất Tinh Trận / Vô Hình Cổ,
 /// Body shields like Kim Chung Tráo / Hộ Thể Hàn Băng / Túy Điệp Cuồng Vũ,
 /// Head buffs like Tọa Vọng Vô Ngã / Tĩnh Tâm Quyết / Thiên Ma Giải Thể).
@@ -4006,7 +4006,7 @@ pub struct NpcCurseEffect {
     pub fps: f32,
 }
 
-/// Render persistent server-driven curse/debuff overlays (`StateSpecialId` from `状态图形对照表.txt`)
+/// Render persistent server-driven curse/debuff overlays (`StateSpecialId` from `trang_thai_do_hinh_doi_chieu_bieu.txt`)
 /// following each cursed NPC for the full curse duration (e.g. Vạn Độc Thực Tâm 45s-120s, Xuyên Tâm Độc Thích).
 #[allow(clippy::too_many_arguments)]
 pub fn tick_npc_curse_effects(
@@ -4155,62 +4155,62 @@ mod tests {
         let skills = SkillCatalog::load(&files);
         let missles = MissleCatalog::load(&files);
 
-        // 53 (Đoản binh vật lý / đánh thường cận chiến) -> M63, không có fly_spr, hit ra 刀剑爆炸.spr
+        // 53 (Đoản binh vật lý / đánh thường cận chiến) -> M63, không có fly_spr, hit ra dao_kiem_bao_tac.spr
         let m53 = missles.for_skill(&skills, 53).expect("skill 53 missle");
         assert_eq!(m53.id, 63);
         assert!(m53.fly_spr.is_empty());
-        assert!(m53.collide_spr.ends_with("刀剑爆炸.spr"), "got {}", m53.collide_spr);
+        assert!(m53.collide_spr.ends_with("dao_kiem_bao_tac.spr"), "got {}", m53.collide_spr);
         assert!(files.spr(&m53.collide_spr).is_some(), "missing {}", m53.collide_spr);
         assert!(skills.0[&53].cast_snd(0).is_empty(), "0 in ManCastSnd should clean to empty");
 
-        // 2 (Đánh xa cơ bản) -> M65, 远程攻击.spr (16 hướng)
+        // 2 (Đánh xa cơ bản) -> M65, vien_trinh_cong_kich.spr (16 hướng)
         let m2 = missles.for_skill(&skills, 2).expect("skill 2 missle");
         assert_eq!(m2.id, 65);
-        assert!(m2.fly_spr.ends_with("远程攻击.spr"));
+        assert!(m2.fly_spr.ends_with("vien_trinh_cong_kich.spr"));
         assert_eq!(m2.fly_info.dirs, 16);
         assert!(files.spr(&m2.fly_spr).is_some());
 
-        // 63 (Độc Sa Chưởng) -> M30, VLOFFLINE 16-dir flying poison orb 玄冥吸星.spr + hit burst bz_du1_爆炸.spr
+        // 63 (Độc Sa Chưởng) -> M30, VLOFFLINE 16-dir flying poison orb huyen_minh_hap_tinh.spr + hit burst bz_du1_bao_tac.spr
         let m63 = missles.for_skill(&skills, 63).expect("skill 63 missle");
         assert_eq!(m63.id, 30);
-        assert!(m63.fly_spr.ends_with("玄冥吸星.spr"), "got {}", m63.fly_spr);
+        assert!(m63.fly_spr.ends_with("huyen_minh_hap_tinh.spr"), "got {}", m63.fly_spr);
         assert!(files.spr(&m63.fly_spr).is_some());
-        assert!(m63.collide_spr.ends_with("bz_du1_爆炸.spr"));
+        assert!(m63.collide_spr.ends_with("bz_du1_bao_tac.spr"));
         assert!(files.spr(&m63.collide_spr).is_some());
 
-        // 65 (Huyết Đao Độc Sát) -> M31, wdu_02_大手印.spr + bz_du1_爆炸.spr
+        // 65 (Huyết Đao Độc Sát) -> M31, wdu_02_dai_thu_an.spr + bz_du1_bao_tac.spr
         let m65 = missles.for_skill(&skills, 65).expect("skill 65 missle");
         assert_eq!(m65.id, 31);
-        assert!(m65.fly_spr.ends_with("wdu_02_大手印.spr"));
-        assert!(m65.collide_spr.ends_with("bz_du1_爆炸.spr"));
+        assert!(m65.fly_spr.ends_with("wdu_02_dai_thu_an.spr"));
+        assert!(m65.collide_spr.ends_with("bz_du1_bao_tac.spr"));
         assert!(files.spr(&m65.fly_spr).is_some());
         assert!(files.spr(&m65.collide_spr).is_some());
 
-        // 68 (U Minh Khô Lâu) -> M32, wdu_03_骷髅炸弹.spr (16 hướng) + bz_du2_爆炸.spr
+        // 68 (U Minh Khô Lâu) -> M32, wdu_03_kho_lau_tac_dan.spr (16 hướng) + bz_du2_bao_tac.spr
         let m68 = missles.for_skill(&skills, 68).expect("skill 68 missle");
         assert_eq!(m68.id, 32);
-        assert!(m68.fly_spr.ends_with("wdu_03_骷髅炸弹.spr"));
+        assert!(m68.fly_spr.ends_with("wdu_03_kho_lau_tac_dan.spr"));
         assert_eq!(m68.fly_info.dirs, 16);
-        assert!(m68.collide_spr.ends_with("bz_du2_爆炸.spr"));
+        assert!(m68.collide_spr.ends_with("bz_du2_bao_tac.spr"));
         assert!(files.spr(&m68.fly_spr).is_some());
         assert!(files.spr(&m68.collide_spr).is_some());
 
-        // 71 (Thiên Cương Địa Sát) -> M33, MoveKind=0 (tại chỗ), wdu_04_九阴白骨抓.spr + vanish wdu_04_九阴白骨抓消亡.spr
+        // 71 (Thiên Cương Địa Sát) -> M33, MoveKind=0 (tại chỗ), wdu_04_cuu_am_bach_cot_trao.spr + vanish wdu_04_cuu_am_bach_cot_trao_tieu_vong.spr
         let m71 = missles.for_skill(&skills, 71).expect("skill 71 missle");
         assert_eq!(m71.id, 33);
         assert_eq!(m71.move_kind, 0);
-        assert!(m71.fly_spr.ends_with("wdu_04_九阴白骨抓.spr"));
-        assert!(m71.vanish_spr.ends_with("wdu_04_九阴白骨抓消亡.spr"));
+        assert!(m71.fly_spr.ends_with("wdu_04_cuu_am_bach_cot_trao.spr"));
+        assert!(m71.vanish_spr.ends_with("wdu_04_cuu_am_bach_cot_trao_tieu_vong.spr"));
         assert!(files.spr(&m71.fly_spr).is_some());
         assert!(files.spr(&m71.vanish_spr).is_some());
 
         // 45, 80, 128, 135, 153
         let expected = [
-            (45u16, "tm_03_霹雳弹.spr"),
-            (80u16, "mag_em_01_飘雪穿云.spr"),
-            (128u16, "mag_gb_05_亢龙有悔.spr"),
-            (135u16, "mag_tr_01_残阳如雪.spr"),
-            (153u16, "wd_01_怒雷指.spr"),
+            (45u16, "tm_03_tich_lich_dan.spr"),
+            (80u16, "mag_em_01_phieu_tuyet_xuyen_van.spr"),
+            (128u16, "mag_gb_05_khang_long_huu_hoi.spr"),
+            (135u16, "mag_tr_01_tan_duong_nhu_tuyet.spr"),
+            (153u16, "wd_01_no_loi_chi.spr"),
         ];
         for (sid, spr_tail) in expected {
             let m = missles.for_skill(&skills, sid).unwrap_or_else(|| panic!("missing missle for {sid}"));
@@ -4392,7 +4392,7 @@ mod tests {
             );
         }
 
-        // Support / Buff / Aura StateGraphicCatalog (状态图形对照表.txt) across all 10 sects
+        // Support / Buff / Aura StateGraphicCatalog (trang_thai_do_hinh_doi_chieu_bieu.txt) across all 10 sects
         let states = StateGraphicCatalog::load(&files);
         assert!(states.0.len() >= 60, "expected full StateGraphicCatalog, got {}", states.0.len());
         for (sid, expect_state_id) in [
@@ -4447,10 +4447,10 @@ mod tests {
 
         // Authentic VLOFFLINE 9x hidden Lua collide chains + extracted SPR verification
         for (sid, lv, expect_sub, expect_mid) in [
-            (336u16, 20, 382u16, 188u16), // Băng Tung Vô Ảnh -> Băng Tâm Tuyết Liên (冰心雪莲爆炸.spr)
+            (336u16, 20, 382u16, 188u16), // Băng Tung Vô Ảnh -> Băng Tâm Tuyết Liên (bang_tam_tuyet_lien_bao_tac.spr)
             (357, 20, 389, 195),          // Phi Long Tại Thiên -> Long Chiến Vu Dã
             (368, 20, 162, 27),           // Nhân Kiếm Hợp Nhất -> Huyền Nhất Vô Tượng
-            (372, 20, 373, 179),          // Ngạo Tuyết Tiêu Phong -> Khiếu Phong Tam Liên Kích (傲雪萧风.spr)
+            (372, 20, 373, 179),          // Ngạo Tuyết Tiêu Phong -> Khiếu Phong Tam Liên Kích (ngao_tuyet_tieu_phong.spr)
             (375, 20, 387, 193),          // Lôi Động Cửu Thiên -> 387
         ] {
             let sub = skills.0[&sid].effective_collide_skill(lv);

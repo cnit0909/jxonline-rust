@@ -794,30 +794,22 @@ impl SkillDef {
             }
         }
         if let Some(&(v1, _, _)) = attrs.get("skill_eventskilllevel") {
-            if v1 != 0 {
-                out.event_skill_level = v1;
-            }
+            out.event_skill_level = v1;
         }
         if let Some(&(v1, _, v3)) = attrs.get("skill_collideevent") {
-            out.collide_event = v1 != 0;
-            if v3 > 0 {
-                out.collide_skill_id = v3 as u16;
-            }
+            out.collide_event = v1 > 0;
+            out.collide_skill_id = v3.max(0) as u16;
         }
         if let Some(&(v1, v2, v3)) = attrs.get("skill_flyevent") {
-            out.fly_event = v1 != 0;
+            out.fly_event = v1 > 0;
             if v2 > 0 {
                 out.fly_event_time = v2;
             }
-            if v3 > 0 {
-                out.fly_skill_id = v3 as u16;
-            }
+            out.fly_skill_id = v3.max(0) as u16;
         }
         if let Some(&(v1, _, v3)) = attrs.get("skill_vanishedevent") {
-            out.vanished_event = v1 != 0;
-            if v3 > 0 {
-                out.vanished_skill_id = v3 as u16;
-            }
+            out.vanished_event = v1 > 0;
+            out.vanished_skill_id = v3.max(0) as u16;
         }
         out
     }
@@ -1413,7 +1405,7 @@ pub const MAX_LEVEL: i32 = 200;
 /// `PLAYER_LEVEL_ADD_ATTRIBUTE`
 const ATTR_POINTS_PER_LEVEL: i32 = 5;
 /// Strength, dexterity, vitality and energy of a new character of each element
-/// (`DoClearPropCore` in `路人_叛僧.lua`).
+/// (`DoClearPropCore` in `lo_nhan_ban_tang.lua`).
 const BASE_STATS: [[i32; 4]; 5] = [[35, 25, 25, 15], [20, 35, 20, 25], [25, 25, 25, 25], [30, 20, 30, 20], [20, 15, 25, 40]];
 /// Task value whose four bytes are the stats that a stat reset keeps.
 const TASK_BONUS_STATS: i32 = 88;
@@ -2232,6 +2224,8 @@ pub struct CharacterStats {
     pub death_punish: bool,
     /// `ForbidChangePK(flag)` (`0x08122a20`): blocks client-initiated PK mode changes (`KPlayerPK::SetNormalPKState`).
     pub forbid_change_pk: bool,
+    /// `ForbidEnmity(flag)` (`0x0811fd20`): blocks enmity/revenge declarations (`KPlayerPK::EnmityPKOpen`).
+    pub forbid_enmity: bool,
     /// `SetCreateTeam(flag)` (`0x0812e710`): whether the player may create/invite into a team.
     pub allow_create_team: bool,
     /// `SetChatFlag(flag)` (`0x0813a3f0`, `KPlayer + 0x20394` bit `0x1`): blocks chat in `KServerCore::PayForSpeech` (`0x0804e920`).
@@ -2453,6 +2447,7 @@ impl CharacterStats {
             death_script: String::new(),
             death_punish: true,
             forbid_change_pk: false,
+            forbid_enmity: false,
             allow_create_team: true,
             chat_forbidden: false,
         }
@@ -3444,6 +3439,102 @@ impl CharacterStats {
         std::mem::swap(&mut source[i], &mut target[j]);
         Self::set_place(source, other, back);
         Self::set_place(target, uid, to);
+    }
+
+    /// Total count of quest items (`genre == 4`, `detail`) in the player's bag (`KItemList::GetTaskItemNum`).
+    pub fn quest_item_count(&self, detail: u16) -> i32 {
+        self.bag
+            .iter()
+            .filter(|it| it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail)
+            .map(|it| (it.count as i32).max(1))
+            .sum()
+    }
+
+    /// Whether at least one quest item (`genre == 4`, `detail`) exists in the bag (`KItemList::IsTaskItemExist`).
+    pub fn has_quest_item(&self, detail: u16) -> bool {
+        self.bag
+            .iter()
+            .any(|it| it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail)
+    }
+
+    /// Removes one quest item (`genre == 4`, `detail`) from the bag (`KItemList::RemoveTaskItem`).
+    pub fn remove_quest_item(&mut self, detail: u16) -> bool {
+        let Some(pos) = self
+            .bag
+            .iter()
+            .position(|it| it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail)
+        else {
+            return false;
+        };
+        if self.bag[pos].count > 1 {
+            self.bag[pos].count -= 1;
+        } else {
+            self.bag.remove(pos);
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_test_quest_item(&mut self, detail: u16, count: i32) {
+        self.remove_test_quest_item(detail);
+        let mut next_uid = self
+            .bag
+            .iter()
+            .map(|it| it.uid)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        for _ in 0..count.max(0) {
+            let uid = next_uid;
+            next_uid = next_uid.saturating_add(1);
+            self.bag.push(ItemInstance {
+                uid,
+                name: format!("QuestItem#{detail}"),
+                genre: crate::item::ITEM_GENRE_QUEST,
+                count: 1,
+                detail,
+                particular: 0,
+                series: 0,
+                level: 1,
+                req_level: 1,
+                req_sex: None,
+                req_str: 0,
+                req_dex: 0,
+                req_vit: 0,
+                req_eng: 0,
+                req_series: None,
+                req_faction: None,
+                quality: 0,
+                price: 0,
+                base_price: 0,
+                icon: String::new(),
+                obj_idx: 41,
+                min_dmg: 0,
+                max_dmg: 0,
+                defense: 0,
+                attack_rating_pct: 0,
+                durability: -1,
+                max_durability: 0,
+                width: 1,
+                height: 1,
+                grid_x: u8::MAX,
+                grid_y: u8::MAX,
+                grid_tab: 0,
+                gold_id: 0,
+                ma_levels: [0; 6],
+                gold_set_id: 0,
+                gold_set_total: 0,
+                magic_level_sum: 0,
+                magic: Vec::new(),
+                magic_times: Vec::new(),
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove_test_quest_item(&mut self, detail: u16) {
+        self.bag
+            .retain(|it| !(it.genre == crate::item::ITEM_GENRE_QUEST && it.detail == detail));
     }
 
     pub fn add_to_bag(&mut self, mut item: ItemInstance) -> Result<(u8, u8, u8), ItemInstance> {
@@ -8498,6 +8589,50 @@ mod tests {
             assert_eq!(cd.missles_form, 6);
             assert_eq!(cd.child_skill_num, 4);
         }
+    }
+
+    #[test]
+    fn add_magic_attribute_event_overrides_match_jx_linux_y_783() {
+        let dir = std::env::temp_dir().join(format!("jx-783-ev-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("script/skill")).unwrap();
+        std::fs::write(
+            dir.join("script/skill/ev783.lua"),
+            r#"
+function GetSkillLevelData(name, data, level)
+    if name == "skill_eventskilllevel" then return "0,0,0" end
+    if name == "skill_collideevent" then return "0,0,0" end
+    if name == "skill_flyevent" then return "-1,5,0" end
+    if name == "skill_vanishedevent" then return "1,0,389" end
+    return "0,0,0"
+end
+"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("settings")).unwrap();
+        std::fs::write(
+            dir.join("settings/skills.txt"),
+            "SkillName\tProperty\tSkillId\tLvlSetScript\tLvlSetting1\tLvlSetting2\tLvlSetting3\tLvlSetting4\tEventSkillLevel\tCollideEvent\tCollidSkillId\tFlyEvent\tFlySkillId\tVanishedEvent\tVanishedSkillId\n\
+             Test783\tTest\t999\t\\script\\skill\\ev783.lua\tskill_eventskilllevel\tskill_collideevent\tskill_flyevent\tskill_vanishedevent\t12\t1\t111\t1\t222\t0\t0\n",
+        )
+        .unwrap();
+        let root = DataRoot::open(&dir).unwrap();
+        let tables = PlayerTables::load(&root);
+        let s = tables.skill_def(999).expect("skill 999");
+        assert_eq!(s.event_skill_level, 12);
+        assert!(s.collide_event && s.collide_skill_id == 111);
+        assert!(s.fly_event && s.fly_skill_id == 222);
+        assert!(!s.vanished_event && s.vanished_skill_id == 0);
+
+        let r = s.resolved_at_level(&root, 10);
+        assert_eq!(r.event_skill_level, 0, "v1=0 must overwrite stale event_skill_level");
+        assert!(!r.collide_event, "v1=0 must disable collide_event");
+        assert_eq!(r.collide_skill_id, 0, "v3=0 must clear stale collide_skill_id");
+        assert!(!r.fly_event, "v1=-1 must disable fly_event (0 < v1)");
+        assert_eq!(r.fly_event_time, 5);
+        assert_eq!(r.fly_skill_id, 0, "v3=0 must clear stale fly_skill_id");
+        assert!(r.vanished_event);
+        assert_eq!(r.vanished_skill_id, 389);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

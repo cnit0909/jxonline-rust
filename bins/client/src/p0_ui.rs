@@ -6,7 +6,6 @@
 //! 3. **Dã Tẩu (`UiDaTau`, `Spr/datau/`)**: streak quest tracker & 5-reward selector.
 //! 4. **Elite (Blue) & Boss Hoàng Kim (Gold) Ground Auras (`vongsangjackie*.spr`)**.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::input::keyboard::{Key, KeyboardInput};
@@ -34,76 +33,13 @@ const TEXT_MAIN: Color = Color::srgb(0.95, 0.92, 0.84);
 const TEXT_GOLD: Color = Color::srgb(1.0, 0.86, 0.32);
 const TEXT_MUTED: Color = Color::srgb(0.72, 0.68, 0.60);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PickupFilter {
-    All,
-    GoldAndMoney,
-    Off,
-}
+pub use jx_auto::{AutoAction, AutoConfig, AutoState, PickupFilter};
 
-impl PickupFilter {
-    pub fn next(self) -> Self {
-        match self {
-            Self::All => Self::GoldAndMoney,
-            Self::GoldAndMoney => Self::Off,
-            Self::Off => Self::All,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "Tất cả",
-            Self::GoldAndMoney => "Hoàng Kim & Tiền",
-            Self::Off => "Tắt",
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct AutoPlayConfig {
-    pub enabled: bool,
     pub settings_open: bool,
-    pub radius: f32,
-    pub hp_pct: i32,
-    pub mp_pct: i32,
-    pub auto_buff: bool,
-    pub pickup: PickupFilter,
-    pub return_to_anchor: bool,
-    pub auto_portal: bool,
-    pub anchor: Option<Vec2>,
-    pub potion_cd: f32,
-    pub buff_cd: f32,
-    pub pickup_cd: f32,
-    pub stuck_target: Option<u32>,
-    pub stuck_hp: i32,
-    pub stuck_t: f32,
-    pub blacklist: HashMap<u32, f32>,
-    pub warned_safe_zone: bool,
-}
-
-impl Default for AutoPlayConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            settings_open: false,
-            radius: 750.0,
-            hp_pct: 65,
-            mp_pct: 40,
-            auto_buff: true,
-            pickup: PickupFilter::All,
-            return_to_anchor: true,
-            auto_portal: false,
-            anchor: None,
-            potion_cd: 0.0,
-            buff_cd: 0.0,
-            pickup_cd: 0.0,
-            stuck_target: None,
-            stuck_hp: 0,
-            stuck_t: 0.0,
-            blacklist: HashMap::new(),
-            warned_safe_zone: false,
-        }
-    }
+    pub config: AutoConfig,
+    pub state: AutoState,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -347,7 +283,7 @@ pub fn ensure_elite_aura_assets(
         r"\spr\vongsangjackie15_10frame.spr",
         r"\spr\vongsangjackie10_10frame.spr",
         r"\spr\vongsangjackie12_15frame.spr",
-        r"\spr\skill\少林\sl_07_罗汉阵.spr",
+        r"\spr\skill\thieu_lam\sl_07_la_han_tran.spr",
     ] {
         if let Some(spr) = files.spr(path) {
             let frames = decode_spr_frames(&spr, images);
@@ -514,7 +450,7 @@ pub fn rebuild_p0_bar(
         }
         return;
     }
-    let sig = (p0.auto.enabled, p0.auto.settings_open);
+    let sig = (p0.auto.state.enabled, p0.auto.settings_open);
     if !existing.is_empty() && p0.bar_sig == sig && !p0.ui_dirty {
         return;
     }
@@ -523,8 +459,8 @@ pub fn rebuild_p0_bar(
         commands.entity(e).despawn();
     }
 
-    let auto_bg = if p0.auto.enabled { BTN_ACTIVE } else { BTN_BG };
-    let auto_lbl = if p0.auto.enabled {
+    let auto_bg = if p0.auto.state.enabled { BTN_ACTIVE } else { BTN_BG };
+    let auto_lbl = if p0.auto.state.enabled {
         "[Z] Auto: BẬT"
     } else {
         "[Z] Auto: Tắt"
@@ -932,23 +868,23 @@ pub fn rebuild_p0_panels(
                 match active_tab {
                     AutoPlayTab::Recovery => {
                         page.spawn(BitmapText::label("Tự dùng dược phẩm & thoát hiểm", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Tự bơm Sinh lực (Ô 1 & 3):", format!("< {}%", a.hp_pct), P0Btn::AutoCycleHpPct, true);
-                        row_item(page, "Tự bơm Nội lực (Ô 2):", format!("< {}%", a.mp_pct), P0Btn::AutoCycleMpPct, true);
-                        row_item(page, "Tự Thổ Địa Phù (HP<18%):", if a.auto_portal { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoTogglePortal, a.auto_portal);
+                        row_item(page, "Tự bơm Sinh lực (Ô 1 & 3):", format!("< {}%", a.config.hp_pct), P0Btn::AutoCycleHpPct, true);
+                        row_item(page, "Tự bơm Nội lực (Ô 2):", format!("< {}%", a.config.mp_pct), P0Btn::AutoCycleMpPct, true);
+                        row_item(page, "Tự Thổ Địa Phù (HP<18%):", if a.config.auto_portal { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoTogglePortal, a.config.auto_portal);
                     }
                     AutoPlayTab::Pick => {
                         page.spawn(BitmapText::label("Thiết lập nhặt vật phẩm", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Tự Nhặt vật phẩm & bạc:", a.pickup.label().into(), P0Btn::AutoCyclePickup, a.pickup != PickupFilter::Off);
+                        row_item(page, "Tự Nhặt vật phẩm & bạc:", a.config.pickup.label().into(), P0Btn::AutoCyclePickup, a.config.pickup != PickupFilter::Off);
                     }
                     AutoPlayTab::Fight => {
                         page.spawn(BitmapText::label("Thiết lập chiến đấu", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Trạng thái Auto:", if a.enabled { "ĐANG CHẠY".into() } else { "Đang tắt".into() }, P0Btn::ToggleAuto, a.enabled);
-                        row_item(page, "Bán kính đánh quanh bãi:", format!("{} px", a.radius as i32), P0Btn::AutoCycleRadius, false);
-                        row_item(page, "Tự Buff phụ trợ (24s):", if a.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.auto_buff);
+                        row_item(page, "Trạng thái Auto:", if a.state.enabled { "ĐANG CHẠY".into() } else { "Đang tắt".into() }, P0Btn::ToggleAuto, a.state.enabled);
+                        row_item(page, "Bán kính đánh quanh bãi:", format!("{} px", a.config.radius as i32), P0Btn::AutoCycleRadius, false);
+                        row_item(page, "Tự Buff phụ trợ (24s):", if a.config.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.config.auto_buff);
                     }
                     AutoPlayTab::Other => {
                         page.spawn(BitmapText::label("Thiết lập hậu cần", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Tự quay về tâm bãi:", if a.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.return_to_anchor);
+                        row_item(page, "Tự quay về tâm bãi:", if a.config.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.config.return_to_anchor);
                     }
                 }
 
@@ -963,7 +899,7 @@ pub fn rebuild_p0_panels(
             });
 
             // Bottom Start/Stop button at exact [ActiveText]/[UnActiveText] rect
-            let toggle_img = if a.enabled { art.auto_stop.clone() } else { art.auto_start.clone() };
+            let toggle_img = if a.state.enabled { art.auto_stop.clone() } else { art.auto_start.clone() };
             let mut start_btn = col.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -980,9 +916,9 @@ pub fn rebuild_p0_panels(
             if let Some(img) = toggle_img {
                 start_btn.insert(ImageNode::new(img));
             } else {
-                start_btn.insert(BackgroundColor(if a.enabled { BTN_DANGER } else { BTN_ACTIVE }));
+                start_btn.insert(BackgroundColor(if a.state.enabled { BTN_DANGER } else { BTN_ACTIVE }));
                 start_btn.with_children(|c| {
-                    c.spawn(BitmapText::label(if a.enabled { "Dừng Auto" } else { "Bắt đầu" }, 12.0, TEXT_MAIN));
+                    c.spawn(BitmapText::label(if a.state.enabled { "Dừng Auto" } else { "Bắt đầu" }, 12.0, TEXT_MAIN));
                 });
             }
 
@@ -1525,7 +1461,7 @@ pub fn handle_p0_buttons_and_keys(
                 p0.ui_dirty = true;
             }
             P0Btn::AutoCycleRadius => {
-                p0.auto.radius = match p0.auto.radius as i32 {
+                p0.auto.config.radius = match p0.auto.config.radius as i32 {
                     0..=500 => 750.0,
                     501..=900 => 1100.0,
                     _ => 450.0,
@@ -1533,7 +1469,7 @@ pub fn handle_p0_buttons_and_keys(
                 p0.ui_dirty = true;
             }
             P0Btn::AutoCycleHpPct => {
-                p0.auto.hp_pct = match p0.auto.hp_pct {
+                p0.auto.config.hp_pct = match p0.auto.config.hp_pct {
                     0..=55 => 65,
                     56..=72 => 80,
                     _ => 50,
@@ -1541,7 +1477,7 @@ pub fn handle_p0_buttons_and_keys(
                 p0.ui_dirty = true;
             }
             P0Btn::AutoCycleMpPct => {
-                p0.auto.mp_pct = match p0.auto.mp_pct {
+                p0.auto.config.mp_pct = match p0.auto.config.mp_pct {
                     0..=35 => 45,
                     36..=52 => 60,
                     _ => 30,
@@ -1549,19 +1485,19 @@ pub fn handle_p0_buttons_and_keys(
                 p0.ui_dirty = true;
             }
             P0Btn::AutoToggleBuff => {
-                p0.auto.auto_buff = !p0.auto.auto_buff;
+                p0.auto.config.auto_buff = !p0.auto.config.auto_buff;
                 p0.ui_dirty = true;
             }
             P0Btn::AutoCyclePickup => {
-                p0.auto.pickup = p0.auto.pickup.next();
+                p0.auto.config.pickup = p0.auto.config.pickup.next();
                 p0.ui_dirty = true;
             }
             P0Btn::AutoToggleReturn => {
-                p0.auto.return_to_anchor = !p0.auto.return_to_anchor;
+                p0.auto.config.return_to_anchor = !p0.auto.config.return_to_anchor;
                 p0.ui_dirty = true;
             }
             P0Btn::AutoTogglePortal => {
-                p0.auto.auto_portal = !p0.auto.auto_portal;
+                p0.auto.config.auto_portal = !p0.auto.config.auto_portal;
                 p0.ui_dirty = true;
             }
             P0Btn::DaTauAccept => {
@@ -1622,16 +1558,10 @@ pub fn handle_p0_buttons_and_keys(
 }
 
 fn toggle_auto(p0: &mut P0State, pos: Vec2, chat: &mut ChatState) {
-    p0.auto.enabled = !p0.auto.enabled;
-    p0.auto.warned_safe_zone = false;
-    p0.auto.stuck_target = None;
-    p0.auto.stuck_t = 0.0;
-    p0.auto.blacklist.clear();
-    if p0.auto.enabled {
-        p0.auto.anchor = Some(pos);
+    if p0.auto.state.toggle([pos.x, pos.y]) {
         chat.push_sys(format!(
             "Auto Luyện Công: ĐÃ BẬT (bán kính {}px, bơm HP<{}%, MP<{}%). Bấm [Z] để tắt.",
-            p0.auto.radius as i32, p0.auto.hp_pct, p0.auto.mp_pct
+            p0.auto.config.radius as i32, p0.auto.config.hp_pct, p0.auto.config.mp_pct
         ));
     } else {
         chat.push_sys("Auto Luyện Công: ĐÃ TẮT.");
@@ -1639,7 +1569,8 @@ fn toggle_auto(p0: &mut P0State, pos: Vec2, chat: &mut ChatState) {
     p0.ui_dirty = true;
 }
 
-/// Core Auto-Play tick (runs inside `walk` or right before movement so player moves/attacks seamlessly).
+/// Core Auto-Play tick: adapts Bevy world state into `jx_auto::AutoInput` and translates
+/// emitted `AutoAction`s into existing player commands.
 pub fn tick_auto_play(
     time: Res<Time>,
     mut p0: ResMut<P0State>,
@@ -1655,199 +1586,155 @@ pub fn tick_auto_play(
     mut player_q: Query<&mut crate::Player>,
     npcs_q: Query<&crate::NpcMark>,
 ) {
-    if !p0.auto.enabled || dialog.dead || dialog.open || p0.box_open || shop.open {
+    if !p0.auto.state.enabled || dialog.dead || dialog.open || p0.box_open || shop.open {
         return;
     }
     let Ok(mut p) = player_q.single_mut() else {
         return;
     };
-    let dt = time.delta_secs().min(0.1);
-    p0.auto.potion_cd = (p0.auto.potion_cd - dt).max(0.0);
-    p0.auto.buff_cd = (p0.auto.buff_cd - dt).max(0.0);
-    p0.auto.pickup_cd = (p0.auto.pickup_cd - dt).max(0.0);
-    p0.auto.blacklist.retain(|_, ttl| {
-        *ttl -= dt;
-        *ttl > 0.0
-    });
 
-    // 1. ComboLife auto HP/MP potion drinker + emergency TownPortal
-    let hp_pct = (stats.hp * 100) / stats.hp_max.max(1);
-    let mp_pct = (stats.mp * 100) / stats.mp_max.max(1);
-    if p0.auto.auto_portal && hp_pct > 0 && hp_pct <= 18 && stats.potions[0] == 0 && stats.potions[2] == 0 {
-        p0.auto.enabled = false;
-        let _ = net.tx.send("use_portal".into());
-        chat.push_sys("Auto: Sinh lực nguy kịch & hết thuốc — tự dùng Thổ Địa Phù hồi thành!");
-        p0.ui_dirty = true;
-        return;
-    }
-    if p0.auto.potion_cd <= 0.0 {
-        if hp_pct <= 35 && stats.potions[2] > 0 {
-            let _ = net.tx.send("usepotion 3".into());
-            p0.auto.potion_cd = 0.85;
-        } else if hp_pct <= p0.auto.hp_pct && stats.potions[0] > 0 {
-            let _ = net.tx.send("usepotion 1".into());
-            p0.auto.potion_cd = 0.85;
-        } else if mp_pct <= p0.auto.mp_pct && stats.potions[1] > 0 {
-            let _ = net.tx.send("usepotion 2".into());
-            p0.auto.potion_cd = 0.85;
-        }
-    }
-
-    // 2. Periodic Auto-Buff (respects HorseLimit & EqtLimit)
-    if p0.auto.auto_buff && p0.auto.buff_cd <= 0.0 && p.jump.is_none() && p.attack_cd <= 0.0 {
-        let weapon_code = inv.equipped_weapon_code();
-        for sk in &stats.skills {
-            if sk.level < 1 {
-                continue;
-            }
-            let Some(meta) = catalog.0.get(&sk.id) else { continue };
-            let is_buff = meta.skill_style == 2 || meta.is_aura;
-            if is_buff
-                && meta.check_horse(stats.horse).is_ok()
-                && meta.check_weapon(weapon_code).is_ok()
-            {
-                actions.pending_buffs.push(sk.id);
-                if !meta.is_aura {
-                    p.attack_cd = stats.attack_cycle_secs(meta.is_physical);
-                }
-                let _ = net.tx.send(format!("cast {}", sk.id));
-                p0.auto.buff_cd = 24.0;
-                break;
-            }
-        }
-    }
-
-    // 3. Auto-Pickup nearby drops (All / GoldAndMoney)
-    if p0.auto.pickup != PickupFilter::Off && p.pickup_target.is_none() && p0.auto.pickup_cd <= 0.0 {
-        let anchor = p0.auto.anchor.unwrap_or(p.pos);
-        let best_drop = loot
-            .positions
-            .iter()
-            .filter_map(|(&id, &pos)| {
-                let d_anchor = pos.distance(anchor);
-                if d_anchor > p0.auto.radius.max(550.0) {
-                    return None;
-                }
-                let ok = match p0.auto.pickup {
-                    PickupFilter::All => true,
-                    PickupFilter::GoldAndMoney => {
-                        loot.meta.get(&id).is_some_and(|&(is_money, q)| is_money || q >= 1)
-                    }
-                    PickupFilter::Off => false,
-                };
-                ok.then_some((id, pos.distance(p.pos)))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((did, dist)) = best_drop {
-            if dist <= 520.0 {
-                p.pickup_target = Some(did);
-                p.attack_target = None;
-                p0.auto.pickup_cd = 0.6;
-                return;
-            }
-        }
-    }
-    if p.pickup_target.is_some() {
-        return;
-    }
-
-    // 4. Safe-zone check
-    if stats.fight_state == 0 {
-        if !p0.auto.warned_safe_zone {
-            p0.auto.warned_safe_zone = true;
-            chat.push_sys("Auto: Bạn đang trong khu an toàn — hãy ra ngoài thành hoặc đi Xa Phu tới bản đồ luyện công.");
-        }
-        return;
-    }
-    p0.auto.warned_safe_zone = false;
-
-    // 5. Anti-stuck monitor (QuaiKet: if target HP doesn't change for 4.0s, blacklist for 12s)
-    if let Some(cur_id) = p.attack_target {
-        if let Some(npc) = npcs_q
-            .iter()
-            .find(|n| n.id == cur_id && n.kind == 0 && n.action != crate::npcres::NpcAction::Dead)
-        {
-            if p0.auto.stuck_target == Some(cur_id) && npc.hp == p0.auto.stuck_hp {
-                p0.auto.stuck_t += dt;
-                // VT120: if mob HP <= 10%, keep finishing it rather than blacklisting
-                let mob_hp_pct = (npc.hp * 100) / npc.hp_max.max(1);
-                if p0.auto.stuck_t >= 4.0 && mob_hp_pct > 10 {
-                    p0.auto.blacklist.insert(cur_id, 12.0);
-                    p.attack_target = None;
-                    p0.auto.stuck_target = None;
-                    p0.auto.stuck_t = 0.0;
-                }
-            } else {
-                p0.auto.stuck_target = Some(cur_id);
-                p0.auto.stuck_hp = npc.hp;
-                p0.auto.stuck_t = 0.0;
-            }
-        } else {
-            p.attack_target = None;
-            p0.auto.stuck_target = None;
-            p0.auto.stuck_t = 0.0;
-        }
-    }
-
-    // 6. Pick best combat skill (prefer Right-click skill if valid for current weapon/horse, else F2..F8, else basic)
     let weapon_code = inv.equipped_weapon_code();
-    let pick_skill = || -> u16 {
-        let mut cands: Vec<u16> = Vec::new();
-        if let Some(rs) = stats.right_skill {
-            cands.push(rs);
+    let buff_skills: Vec<jx_auto::BuffCandidate> = stats
+        .skills
+        .iter()
+        .filter(|sk| sk.level >= 1)
+        .filter_map(|sk| {
+            let meta = catalog.0.get(&sk.id)?;
+            let is_buff = meta.skill_style == 2 || meta.is_aura;
+            (is_buff
+                && meta.check_horse(stats.horse).is_ok()
+                && meta.check_weapon(weapon_code).is_ok())
+            .then_some(jx_auto::BuffCandidate {
+                id: sk.id,
+                is_aura: meta.is_aura,
+                is_physical: meta.is_physical,
+            })
+        })
+        .collect();
+
+    let mut combat_candidates: Vec<jx_auto::CombatCandidate> = Vec::new();
+    let mut push_combat = |sid: u16| {
+        if matches!(sid, 210 | 710 | 40 | 713) {
+            return;
         }
-        for q in stats.quick_keys.iter().flatten() {
-            cands.push(*q);
-        }
-        cands.push(stats.left_skill);
-        for sid in cands {
-            if matches!(sid, 210 | 710 | 40 | 713) {
-                continue;
+        let usable = if let Some(meta) = catalog.0.get(&sid) {
+            meta.skill_style != 2
+                && meta.skill_style != 3
+                && !meta.is_aura
+                && meta.check_weapon(weapon_code).is_ok()
+                && meta.check_horse(stats.horse).is_ok()
+        } else {
+            matches!(sid, 1 | 2 | 53)
+        };
+        combat_candidates.push(jx_auto::CombatCandidate { id: sid, usable });
+    };
+    if let Some(rs) = stats.right_skill {
+        push_combat(rs);
+    }
+    for q in stats.quick_keys.iter().flatten() {
+        push_combat(*q);
+    }
+    push_combat(stats.left_skill);
+
+    let drops: Vec<jx_auto::AutoDrop> = loot
+        .positions
+        .iter()
+        .map(|(&id, &pos)| {
+            let (is_money, quality) = loot.meta.get(&id).copied().unwrap_or((false, 0));
+            jx_auto::AutoDrop {
+                id,
+                pos: [pos.x, pos.y],
+                is_money,
+                quality,
             }
-            if let Some(meta) = catalog.0.get(&sid) {
-                if meta.skill_style == 2 || meta.skill_style == 3 || meta.is_aura {
-                    continue;
-                }
-                if meta.check_weapon(weapon_code).is_ok() && meta.check_horse(stats.horse).is_ok() {
-                    return sid;
-                }
-            } else if matches!(sid, 1 | 2 | 53) {
-                return sid;
-            }
-        }
-        stats.basic_skill_id()
+        })
+        .collect();
+
+    let npcs: Vec<jx_auto::AutoNpc> = npcs_q
+        .iter()
+        .map(|n| jx_auto::AutoNpc {
+            id: n.id,
+            pos: [n.render_pos.x, n.render_pos.y],
+            hp: n.hp,
+            hp_max: n.hp_max,
+            alive: n.action != crate::npcres::NpcAction::Dead,
+            is_monster: n.kind == 0,
+        })
+        .collect();
+
+    let player_snap = jx_auto::AutoPlayer {
+        pos: [p.pos.x, p.pos.y],
+        hp: stats.hp,
+        hp_max: stats.hp_max,
+        mp: stats.mp,
+        mp_max: stats.mp_max,
+        fight_state: stats.fight_state.clamp(0, 255) as u8,
+        potions: [stats.potions[0], stats.potions[1], stats.potions[2]],
+        is_jumping: p.jump.is_some(),
+        attack_cd: p.attack_cd,
+        attack_target: p.attack_target,
+        pickup_target: p.pickup_target,
+        has_move_target: p.target.is_some(),
     };
 
-    // 7. Acquire nearest alive monster within anchor radius (or return to anchor)
-    let anchor = *p0.auto.anchor.get_or_insert(p.pos);
-    if p.attack_target.is_none() {
-        let radius = p0.auto.radius;
-        let next_mob = npcs_q
-            .iter()
-            .filter(|n| {
-                n.kind == 0
-                    && n.action != crate::npcres::NpcAction::Dead
-                    && !p0.auto.blacklist.contains_key(&n.id)
-                    && n.render_pos.distance(anchor) <= radius
-            })
-            .min_by(|a, b| {
-                // Prioritize already-injured monsters (<= 20% HP), then nearest
-                let a_low = (a.hp * 100) / a.hp_max.max(1) <= 20;
-                let b_low = (b.hp * 100) / b.hp_max.max(1) <= 20;
-                b_low
-                    .cmp(&a_low)
-                    .then_with(|| a.render_pos.distance(p.pos).total_cmp(&b.render_pos.distance(p.pos)))
-            })
-            .map(|n| n.id);
+    let auto_actions = {
+        let auto = &mut *p0;
+        let input = jx_auto::AutoInput {
+            dt: time.delta_secs(),
+            config: &auto.auto.config,
+            player: &player_snap,
+            buff_skills: &buff_skills,
+            combat_candidates: &combat_candidates,
+            basic_skill: stats.basic_skill_id(),
+            npcs: &npcs,
+            drops: &drops,
+        };
+        jx_auto::tick(&mut auto.auto.state, &input)
+    };
 
-        if let Some(nid) = next_mob {
-            p.sitting = false;
-            p.attack_target = Some(nid);
-            p.attack_skill = pick_skill();
-            p.talk_target = None;
-        } else if p0.auto.return_to_anchor && p.pos.distance(anchor) > 180.0 && p.target.is_none() {
-            p.sitting = false;
-            p.target = Some(anchor);
+    for act in auto_actions {
+        match act {
+            AutoAction::UsePortal => {
+                let _ = net.tx.send("use_portal".into());
+                p0.ui_dirty = true;
+            }
+            AutoAction::UsePotion(slot) => {
+                let _ = net.tx.send(format!("usepotion {slot}"));
+            }
+            AutoAction::CastBuff {
+                skill_id,
+                is_aura,
+                is_physical,
+            } => {
+                actions.pending_buffs.push(skill_id);
+                if !is_aura {
+                    p.attack_cd = stats.attack_cycle_secs(is_physical);
+                }
+                let _ = net.tx.send(format!("cast {skill_id}"));
+            }
+            AutoAction::PickDrop(did) => {
+                p.pickup_target = Some(did);
+                p.attack_target = None;
+            }
+            AutoAction::ClearTarget => {
+                p.attack_target = None;
+            }
+            AutoAction::Attack {
+                target_id,
+                skill_id,
+            } => {
+                p.sitting = false;
+                p.attack_target = Some(target_id);
+                p.attack_skill = skill_id;
+                p.talk_target = None;
+            }
+            AutoAction::MoveToAnchor(pos) => {
+                p.sitting = false;
+                p.target = Some(Vec2::new(pos[0], pos[1]));
+            }
+            AutoAction::SystemMessage(msg) => {
+                chat.push_sys(msg);
+            }
         }
     }
 }
@@ -1924,5 +1811,100 @@ mod tests {
         } else {
             assert_eq!((bl.main.w, bl.main.h), (212.0, 148.0));
         }
+    }
+
+    #[test]
+    fn tick_auto_play_headless_drives_all_actions_674() {
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default());
+        let mut p0 = P0State::default();
+        p0.auto.state.toggle([100.0, 100.0]);
+        p0.auto.config.pickup = PickupFilter::GoldAndMoney;
+        p0.auto.config.auto_portal = true;
+        app.insert_resource(p0);
+
+        let mut stats = PlayerStats::default();
+        stats.hp = 30;
+        stats.hp_max = 100;
+        stats.mp = 100;
+        stats.mp_max = 100;
+        stats.fight_state = 1;
+        stats.potions[0] = 2;
+        stats.potions[2] = 1;
+        stats.skills.push(crate::hud_ui::SkillEntry {
+            id: 157,
+            level: 10,
+            max_level: 20,
+            req_level: 10,
+            skill_style: 2,
+            is_aura: false,
+        });
+        stats.left_skill = 53;
+        app.insert_resource(stats);
+        app.insert_resource(crate::dialog_ui::DialogState::default());
+        app.insert_resource(crate::jx_features::ShopState::default());
+        app.insert_resource(InventoryState::default());
+
+        let mut catalog = SkillCatalog::default();
+        let mut buff_meta = crate::hud_ui::SkillMeta::default();
+        buff_meta.id = 157;
+        buff_meta.skill_style = 2;
+        buff_meta.eqt_limit = -2;
+        catalog.0.insert(157, buff_meta);
+        app.insert_resource(catalog);
+
+        let mut loot = crate::GroundLoot::default();
+        loot.positions.insert(7, Vec2::new(120.0, 100.0));
+        loot.meta.insert(7, (true, 0)); // money drop
+        app.insert_resource(loot);
+
+        app.insert_resource(ChatState::default());
+        app.insert_resource(HudActions::default());
+        let (net, rx) = crate::Net::test_pair();
+        app.insert_resource(net);
+        app.add_systems(Update, tick_auto_play);
+
+        let player_ent = app.world_mut().spawn(crate::Player::test_at(Vec2::new(100.0, 100.0))).id();
+        app.world_mut().spawn(crate::NpcMark::test_monster(10, Vec2::new(150.0, 100.0), 100, 100));
+        app.world_mut().spawn(crate::NpcMark::test_monster(11, Vec2::new(260.0, 100.0), 15, 100));
+
+        // 1. Dual potion + buff + money pickup happen together via real tick_auto_play adapter.
+        app.update();
+        let cmds: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert_eq!(cmds, vec!["usepotion 3", "cast 157"], "cmds={cmds:?}");
+        assert_eq!(app.world().resource::<HudActions>().pending_buffs, vec![157]);
+        assert_eq!(app.world().get::<crate::Player>(player_ent).unwrap().pickup_target, Some(7));
+
+        // 2. Finish pickup -> selects low-HP mob #11 over closer full-HP mob #10.
+        app.world_mut().resource_mut::<crate::GroundLoot>().positions.clear();
+        app.world_mut().get_mut::<crate::Player>(player_ent).unwrap().pickup_target = None;
+        app.update();
+        let p = app.world().get::<crate::Player>(player_ent).unwrap();
+        assert_eq!(p.attack_target, Some(11));
+        assert_eq!(p.attack_skill, 53);
+
+        // 3. No monsters & far from anchor -> sets Player.target back to anchor [100, 100].
+        let npcs: Vec<Entity> = app.world_mut().query_filtered::<Entity, With<crate::NpcMark>>().iter(app.world()).collect();
+        for e in npcs {
+            app.world_mut().despawn(e);
+        }
+        {
+            let mut p = app.world_mut().get_mut::<crate::Player>(player_ent).unwrap();
+            p.attack_target = None;
+            p.pos = Vec2::new(350.0, 100.0);
+        }
+        app.update();
+        assert_eq!(app.world().get::<crate::Player>(player_ent).unwrap().target, Some(Vec2::new(100.0, 100.0)));
+
+        // 4. Critical HP & no HP/dual potions -> disables Auto, sends use_portal & pushes chat msg.
+        {
+            let mut st = app.world_mut().resource_mut::<PlayerStats>();
+            st.hp = 15;
+            st.potions = [0; 9];
+        }
+        app.update();
+        assert!(!app.world().resource::<P0State>().auto.state.enabled);
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("use_portal"));
+        assert!(app.world().resource::<ChatState>().sys_text().contains("Thổ Địa Phù"));
     }
 }

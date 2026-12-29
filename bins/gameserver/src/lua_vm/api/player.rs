@@ -313,6 +313,20 @@ lua_cb!(cb_add_own_exp, |ctx, lib, l| {
     0
 });
 
+// Deliver a script message to the current player's party.
+lua_cb!(cb_msg2team, |ctx, lib, l| {
+    let Some(msg) = read_str(lib, l, 1).filter(|s| !s.trim().is_empty()) else { return 0 };
+    let Some(player) = ctx.cur_player(l) else { return 0 };
+    let members = if player.team.id == 0 { Vec::new() } else { player.team.members.clone() };
+    for id in members {
+        if let Some(slot) = ctx.players.get_mut(&id) {
+            slot.outcome.messages.push(msg.clone());
+            slot.dirty = true;
+        }
+    }
+    0
+});
+
 lua_cb!(cb_msg2faction, |ctx, lib, l| {
     let top = (lib.gettop)(l);
     let idx = if top >= 2 { 2 } else { 1 };
@@ -349,7 +363,7 @@ lua_cb!(cb_set_task, |ctx, lib, l| {
 });
 
 // `LuaGetTempTaskValue` (`0x081303f0`): reads `lua_tonumber(L, lua_gettop(L))` (last arg).
-// Needed because `月老.lua` calls `OtherPlayer(His_ID, GetTaskTemp, 0, 5)` -> `GetTaskTemp(0, 5)`.
+// Needed because `nguyet_lao.lua` calls `OtherPlayer(His_ID, GetTaskTemp, 0, 5)` -> `GetTaskTemp(0, 5)`.
 lua_cb!(cb_get_task_temp, |ctx, lib, l| {
     let Some(p) = ctx.cur_player(l) else {
         (lib.pushinteger)(l, 0);
@@ -433,6 +447,57 @@ fn find_two_member_team(ctx: &ScriptCtx, team_id: i64) -> Option<(u32, u32)> {
     Some((cap_pid, mem_pid))
 }
 
+// `LuaSwearBrother` (0x08142690): validate the entire party before making any changes.
+lua_cb!(cb_swear_brother, |ctx, lib, l| {
+    let team_id = (lib.tointegerx)(l, 1, ptr::null_mut());
+    let mut members = ctx.players.values()
+        .find(|slot| team_id > 0 && i64::from(slot.view.team.id) == team_id && slot.view.team.members.len() >= 2)
+        .map(|slot| slot.view.team.members.clone())
+        .unwrap_or_default();
+    members.sort_unstable();
+    members.dedup();
+    let valid = members.len() >= 2
+        && members.contains(&ctx.caller_pid)
+        && members.iter().all(|id| ctx.players.get(id).is_some_and(|s| i64::from(s.view.team.id) == team_id));
+    if !valid {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    let names: Vec<_> = members.iter().map(|id| (*id, ctx.players[id].view.name.clone())).collect();
+    let married = members.iter().any(|id| {
+        let mate = &ctx.players[id].view.stats.mate_name;
+        !mate.is_empty() && names.iter().any(|(other, name)| other != id && name == mate)
+    });
+    let full = members.iter().any(|id| {
+        let social = &ctx.players[id].view.stats.social;
+        let missing = names.iter().filter(|(other, name)| other != id && !social.brothers.contains(name)).count();
+        social.brothers.len() + missing > crate::social::MAX_SOCIAL_ENTRIES
+    });
+    if married || full {
+        (lib.pushinteger)(l, 0);
+        return 1;
+    }
+    for (id, _) in &names {
+        let slot = ctx.players.get_mut(id).unwrap();
+        for (other, name) in &names {
+            if other != id && !slot.view.stats.social.brothers.contains(name) {
+                crate::social::remove_enemy(&mut slot.view.stats.social, name);
+                slot.view.stats.social.brothers.push(name.clone());
+                slot.outcome.brothers_added.push(name.clone());
+                slot.dirty = true;
+            }
+        }
+    }
+    (lib.pushinteger)(l, 1);
+    1
+});
+
+// `LuaMakeEnemy` (0x081153e0) returns 0 without modifying relations.
+lua_cb!(cb_lua_make_enemy, |_ctx, lib, l| {
+    (lib.pushinteger)(l, 0);
+    1
+});
+
 // `LuaDoMarry` (`0x0811bf30`): takes `team_id`; requires exactly 2 online members (captain + 1),
 // sets each player's `SetMateName` to the other's name (`KPlayerChat::MakeMate` `0x081dea60`).
 lua_cb!(cb_do_marry, |ctx, lib, l| {
@@ -445,10 +510,12 @@ lua_cb!(cb_do_marry, |ctx, lib, l| {
     let cap_name = ctx.players[&cap_pid].view.name.clone();
     let mem_name = ctx.players[&mem_pid].view.name.clone();
     if let Some(cap) = ctx.players.get_mut(&cap_pid) {
+        crate::social::remove_enemy(&mut cap.view.stats.social, &mem_name);
         cap.view.stats.set_mate_name(&mem_name);
         cap.dirty = true;
     }
     if let Some(mem) = ctx.players.get_mut(&mem_pid) {
+        crate::social::remove_enemy(&mut mem.view.stats.social, &cap_name);
         mem.view.stats.set_mate_name(&cap_name);
         mem.dirty = true;
     }

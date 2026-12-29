@@ -97,29 +97,32 @@ fn target_sampler(win: Vec2, virt: (u32, u32)) -> ImageSampler {
     }
 }
 
-fn make_target_image(size: (u32, u32), win: Vec2) -> Image {
+fn make_target_image(size: (u32, u32), phys_size: Vec2) -> Image {
     let mut img = Image::new_target_texture(
         size.0.max(1),
         size.1.max(1),
         TextureFormat::Bgra8UnormSrgb,
         None,
     );
-    img.sampler = target_sampler(win, size);
+    img.sampler = target_sampler(phys_size, size);
     img
 }
 
 /// Spawns the world camera (rendering to the offscreen target), the display/UI camera,
 /// and the full-screen letterboxed backdrop holding the scaled world image.
+/// `win_size` is in logical pixels (for `display_rect` / cursor mapping); `phys_size` is in
+/// physical pixels (for choosing `nearest` vs `linear` sampler).
 pub fn setup(
     commands: &mut Commands,
     images: &mut Assets<Image>,
     vres: &mut VirtualRes,
     initial_size: (u32, u32),
     win_size: Vec2,
+    phys_size: Vec2,
 ) {
     let size = vres.effective_size(initial_size);
     let rect = fit_rect(win_size, Vec2::new(size.0 as f32, size.1 as f32));
-    let img = images.add(make_target_image(size, win_size));
+    let img = images.add(make_target_image(size, phys_size));
     vres.size = size;
     vres.image = Some(img.clone());
     vres.display_rect = rect;
@@ -190,12 +193,13 @@ pub fn sync(
 ) {
     let Ok(w) = win.single() else { return };
     let win_size = Vec2::new(w.width().max(1.0), w.height().max(1.0));
+    let phys_size = Vec2::new(w.physical_width().max(1) as f32, w.physical_height().max(1) as f32);
     let want = vres.effective_size(opts.virtual_size);
     let new_rect = fit_rect(win_size, Vec2::new(want.0 as f32, want.1 as f32));
 
     let resized = vres.size != want || vres.image.is_none();
     if resized {
-        let new_img = images.add(make_target_image(want, win_size));
+        let new_img = images.add(make_target_image(want, phys_size));
         if let Some(old) = vres.image.replace(new_img.clone()) {
             images.remove(&old);
         }
@@ -207,7 +211,7 @@ pub fn sync(
             img_node.image = new_img.clone();
         }
     } else if let Some(handle) = vres.image.as_ref() {
-        let want_sampler = target_sampler(win_size, want);
+        let want_sampler = target_sampler(phys_size, want);
         if let Some(mut img) = images.get_mut(handle) {
             if img.sampler != want_sampler {
                 img.sampler = want_sampler;
@@ -278,5 +282,48 @@ mod tests {
         assert_eq!(target_sampler(Vec2::new(2560.0, 1440.0), (1280, 720)), ImageSampler::nearest());
         assert_eq!(target_sampler(Vec2::new(1920.0, 1080.0), (1280, 720)), ImageSampler::linear());
         assert_eq!(target_sampler(Vec2::new(1920.0, 1080.0), (800, 600)), ImageSampler::linear());
+    }
+
+    #[test]
+    fn sync_chooses_sampler_from_physical_window_size_693() {
+        use bevy::window::WindowResolution;
+
+        let cases = [
+            ((1920, 1080), 1.0_f32, (1920, 1080), ImageSampler::nearest()),
+            ((1920, 1080), 1.5_f32, (1280, 720), ImageSampler::linear()),
+            ((2560, 1440), 1.0_f32, (1280, 720), ImageSampler::nearest()),
+            ((2560, 1440), 2.0_f32, (1280, 720), ImageSampler::nearest()),
+        ];
+
+        for ((pw, ph), scale, virt, expected) in cases {
+            let mut app = App::new();
+            let mut opts = crate::options::Options::default();
+            opts.virtual_size = virt;
+            app.insert_resource(opts);
+            app.insert_resource(VirtualRes::default());
+            app.insert_resource(Assets::<Image>::default());
+            app.add_systems(Update, sync);
+
+            let mut win = Window {
+                resolution: WindowResolution::new(pw, ph).with_scale_factor_override(scale),
+                ..default()
+            };
+            win.resolution.set_physical_resolution(pw, ph);
+            app.world_mut().spawn((win, PrimaryWindow));
+            app.update();
+
+            let vres = app.world().resource::<VirtualRes>();
+            let img_handle = vres.image.as_ref().expect("target image created");
+            let img = app.world().resource::<Assets<Image>>().get(img_handle).expect("image asset");
+            assert_eq!(
+                img.sampler, expected,
+                "phys={pw}x{ph} scale={scale} virt={virt:?}"
+            );
+            // display_rect stays in logical pixels so Window::cursor_position() maps cleanly.
+            let expected_lw = pw as f32 / scale;
+            let expected_lh = ph as f32 / scale;
+            assert!((vres.display_rect.width() - expected_lw).abs() < 0.5);
+            assert!((vres.display_rect.height() - expected_lh).abs() < 0.5);
+        }
     }
 }

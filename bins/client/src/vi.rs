@@ -13,20 +13,22 @@ struct ViDict {
     npcs: HashMap<String, String>,
     items: HashMap<String, String>,
     maps: HashMap<String, String>,
+    /// Names from `MapList.ini`, by the last folder of the map
+    listed_maps: HashMap<String, String>,
 }
 
 static VI_DICT: OnceLock<ViDict> = OnceLock::new();
 
 /// Load the comprehensive official VLTK 1 Vietnamese dictionary (`settings/vi_dict.tsv`)
 /// extracted from `vltk_core.pak` (TCVN3 -> UTF-8) covering all skills, NPCs, items, and maps.
+/// Maps that it does not have get their name from `MapList.ini`.
 pub fn load_dict(files: &crate::files::Files) {
-    let Some(path) = files.find(r"\settings\vi_dict.tsv") else {
-        return;
+    let path = files.find(r"\settings\vi_dict.tsv");
+    let text = path.and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
+    let mut dict = ViDict {
+        listed_maps: files.text("settings/MapList.ini").map(|list| listed_maps(&list)).unwrap_or_default(),
+        ..Default::default()
     };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
-    };
-    let mut dict = ViDict::default();
     for line in text.lines() {
         let mut cols = line.splitn(3, '\t');
         let (Some(kind), Some(cn), Some(vn)) = (cols.next(), cols.next(), cols.next()) else {
@@ -55,6 +57,23 @@ pub fn load_dict(files: &crate::files::Files) {
         dict.maps.len()
     );
     let _ = VI_DICT.set(dict);
+}
+
+/// `<id>=<folder>` and `<id>_name=<name>` of `MapList.ini`
+fn listed_maps(list: &str) -> HashMap<String, String> {
+    let sections = crate::ui::parse_ini(list);
+    let Some(list) = sections.iter().find(|section| section.name.eq_ignore_ascii_case("List")) else {
+        return HashMap::new();
+    };
+    let mut names = HashMap::new();
+    for (id, folder) in list.keys.iter().filter(|(key, _)| key.parse::<i32>().is_ok()) {
+        let name = list.str(&format!("{id}_name")).unwrap_or_default().trim();
+        let folder = folder.trim().rsplit(['/', '\\']).next().unwrap_or_default();
+        if !name.is_empty() && !has_cjk(name) {
+            names.insert(folder.to_lowercase(), name.to_string());
+        }
+    }
+    names
 }
 
 pub fn skill_desc(id: u16) -> Option<String> {
@@ -90,6 +109,11 @@ pub fn map_name(raw: &str) -> String {
         "凤翔" => "Phượng Tường",
         "成都" => "Thành Đô",
         "汴京" => "Biện Kinh",
+        "临安" => "Lâm An",
+        "大理府" | "大理" => "Đại Lý",
+        "龙泉村" => "Long Tuyền Thôn",
+        "石鼓镇" => "Thạch Cổ Trấn",
+        "龙门镇" => "Long Môn Trấn",
         "新手客栈" => "Khách Điếm Tân Thủ",
         "江津新手洞" | "江津村无名洞" => "Vô Danh Động (Giang Tân)",
         "巴陵新手洞" | "巴陵县清溪洞" => "Thanh Khê Động (Ba Lăng)",
@@ -223,7 +247,7 @@ pub fn map_name(raw: &str) -> String {
         "莫高窟" => "Mạc Cao Quật",
         "漠北草原" => "Mạc Bắc Thảo Nguyên",
         _ => {
-            if let Some(vn) = dict().and_then(|d| d.maps.get(key)) {
+            if let Some(vn) = dict().and_then(|d| d.maps.get(key).or_else(|| d.listed_maps.get(&key.to_lowercase()))) {
                 return vn.clone();
             }
             return key.to_string();
@@ -1108,6 +1132,13 @@ pub fn login_status(raw: &str) -> String {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn a_map_of_a_pack_has_its_name_from_the_list_of_maps() {
+        let list = "[List]\n900=New\\Sample-Town\n900_name=Làng Mẫu\n901=cave\n902=巴陵县\n902_name=巴陵县\n";
+        let expected = [("sample-town".to_string(), "Làng Mẫu".to_string())];
+        assert_eq!(listed_maps(list), HashMap::from(expected));
+    }
 
     #[test]
     #[cfg_attr(no_client_data, ignore = "cần data/client")]

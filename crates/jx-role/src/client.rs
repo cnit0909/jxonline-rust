@@ -369,4 +369,24 @@ impl GoddessClient {
             other => Err(ClientError::Transport(format!("unexpected disband_tong reply: {other:?}"))),
         }
     }
+
+    pub fn queue_offline_whisper(
+        &self,
+        to: &str,
+        from: &str,
+        text: &str,
+        max_queue: usize,
+    ) -> Result<(), ClientError> {
+        match self.request(&Request::QueueOfflineWhisper {
+            to: to.to_string(),
+            from: from.to_string(),
+            text: text.to_string(),
+            max_queue,
+        })? {
+            Response::Ok => Ok(()),
+            other => Err(ClientError::Transport(format!(
+                "unexpected queue_offline_whisper reply: {other:?}"
+            ))),
+        }
+    }
 }

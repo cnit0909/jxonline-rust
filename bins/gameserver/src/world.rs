@@ -33,19 +33,23 @@ pub fn load_worlds(root: &DataRoot) -> Vec<WorldSlot> {
     };
     let worldset = IniFile::parse(&world_text);
     let count = worldset.get_int("Init", "Count", 0);
+    let ids: Vec<i32> = (0..count).map(|index| worldset.get_int("World", &format!("World{index:02}"), 0)).collect();
+    worlds_of(root, &ids)
+}
 
+/// The maps with these numbers, in this order.
+pub fn worlds_of(root: &DataRoot, ids: &[i32]) -> Vec<WorldSlot> {
     let maplist = root
         .read_text(r"\settings\MapList.ini")
         .map(|text| IniFile::parse(&text))
         .unwrap_or_default();
 
-    let mut slots = Vec::with_capacity(count as usize);
-    for index in 0..count {
-        let id = worldset.get_int("World", &format!("World{index:02}"), 0);
+    let mut slots = Vec::with_capacity(ids.len());
+    for (index, &id) in (0..).zip(ids) {
         let folder = maplist
             .get("List", &id.to_string())
-            .unwrap_or("")
-            .to_string();
+            .map(|f| jx_data::ten_file::to_new(f).into_owned())
+            .unwrap_or_default();
         let state = if folder.is_empty() {
             WorldState::NoFolder
         } else {

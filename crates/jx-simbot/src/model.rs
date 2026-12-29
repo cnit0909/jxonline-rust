@@ -90,6 +90,9 @@ pub struct BotProfile {
     pub archetype: String,
     /// Faction that the bot gets when its character is created.
     pub faction: String,
+    /// Start without joining the planned faction. Existing profiles keep their original behavior.
+    #[serde(default)]
+    pub start_factionless: bool,
     /// The whole character, in the save format of a player. `None` until it is created.
     #[serde(default)]
     pub role: Option<Box<RoleData>>,
@@ -131,6 +134,7 @@ impl BotProfile {
             name,
             archetype,
             faction,
+            start_factionless: false,
             role: None,
             quests: BotQuests::default(),
             level: 1,

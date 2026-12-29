@@ -1,4 +1,4 @@
-//! SHXT 2006 chat emotes (`Ui/表情大全.ini`, `Ui/ChatPics.ini`, `Ui/ui3/表情符号选择窗口.ini`)
+//! SHXT 2006 chat emotes (`Ui/bieu_tinh_dai_toan.ini`, `Ui/ChatPics.ini`, `Ui/ui3/bieu_tinh_phu_hieu_tuyen_trach_song_khau.ini`)
 //! and quick phrases (`Ui/autoexec.lua`, `Alt+0`..`Alt+9`).
 
 use std::collections::HashSet;
@@ -15,7 +15,7 @@ pub const SHXT_EMOTE_COUNT: usize = 58;
 pub const EMOTE_COLS: usize = 3;
 pub const QUICK_PHRASE_COUNT: usize = 10;
 
-/// One SHXT 2006 chat emote loaded from `Ui/表情大全.ini` and validated against `Ui/ChatPics.ini`.
+/// One SHXT 2006 chat emote loaded from `Ui/bieu_tinh_dai_toan.ini` and validated against `Ui/ChatPics.ini`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmoteDef {
     pub code: String,
@@ -28,6 +28,13 @@ pub struct EmoteDef {
 pub enum ChatSegment {
     Text(String),
     Emote(usize),
+    Item(ChatLinkedItem),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatLinkedItem {
+    pub item: crate::inv_ui::ClientItem,
+    pub worn: Option<usize>,
 }
 
 /// One wrapped line of player chat containing plain text and inline emote indices.
@@ -59,7 +66,7 @@ impl ChatLine {
             .iter()
             .filter_map(|s| match *s {
                 ChatSegment::Emote(i) => Some(i),
-                ChatSegment::Text(_) => None,
+                ChatSegment::Text(_) | ChatSegment::Item(_) => None,
             })
             .collect()
     }
@@ -69,6 +76,7 @@ impl ChatLine {
 enum ChatAtom {
     Char(char),
     Emote(usize),
+    Item(usize, usize),
 }
 
 /// Catalog of the 58 SHXT chat emotes, plus longest-first matcher order.
@@ -94,13 +102,13 @@ impl ChatEmoteCatalog {
     }
 
     /// Loads strictly the SHXT 2006 emotes listed in `Ui/ChatPics.ini`, using shortcuts and tips
-    /// from `Ui/表情大全.ini`. Post-SHXT entries (59+) are excluded.
+    /// from `Ui/bieu_tinh_dai_toan.ini`. Post-SHXT entries (59+) are excluded.
     pub fn load(files: &Files) -> Self {
         let allowed = load_chat_pics(files);
         if allowed.is_empty() {
             return Self::default();
         }
-        let Some(text) = files.text(r"\Ui\表情大全.ini") else {
+        let Some(text) = files.text(r"\Ui\bieu_tinh_dai_toan.ini") else {
             return Self::default();
         };
         let sections = parse_ini(&text);
@@ -185,7 +193,28 @@ impl ChatEmoteCatalog {
     pub fn wrap_player_message(&self, prefix: &str, body: &str, columns: usize) -> Vec<ChatLine> {
         let mut atoms: Vec<ChatAtom> = prefix.chars().map(ChatAtom::Char).collect();
         atoms.extend(self.tokenize_body(body));
-        wrap_atoms(&atoms, columns)
+        wrap_atoms(&atoms, columns, &[])
+    }
+
+    pub fn wrap_linked_message(&self, prefix: &str, payload: &str, columns: usize) -> Option<Vec<ChatLine>> {
+        let chunks: Vec<&str> = payload.split('.').collect();
+        if chunks.len() < 3 || chunks.len() % 2 == 0 || chunks.len() > 33 { return None; }
+        let mut atoms: Vec<ChatAtom> = prefix.chars().map(ChatAtom::Char).collect();
+        let mut items = Vec::new();
+        for (i, chunk) in chunks.iter().enumerate() {
+            let decoded = jx_data::chat_link::hex_decode(chunk)?;
+            if i % 2 == 0 {
+                atoms.extend(self.tokenize_body(&decoded));
+            } else {
+                let (worn, fields) = jx_data::chat_link::parse_item_snapshot(&decoded)?;
+                if worn.is_some_and(|slot| slot >= crate::inv_ui::EQUIP_SLOT_COUNT) { return None; }
+                let fields: Vec<_> = fields.split_whitespace().collect();
+                let item = crate::inv_ui::ClientItem::parse_fields(&fields)?;
+                atoms.push(ChatAtom::Item(items.len(), text_columns(&format!("[{}]", item.name))));
+                items.push(ChatLinkedItem { item, worn });
+            }
+        }
+        Some(wrap_atoms(&atoms, columns, &items))
     }
 }
 
@@ -196,10 +225,11 @@ fn atom_width(atom: ChatAtom) -> usize {
             text_columns(c.encode_utf8(&mut buf))
         }
         ChatAtom::Emote(_) => EMOTE_COLS,
+        ChatAtom::Item(_, width) => width,
     }
 }
 
-fn finish_atoms(mut atoms: Vec<ChatAtom>) -> ChatLine {
+fn finish_atoms(mut atoms: Vec<ChatAtom>, items: &[ChatLinkedItem]) -> ChatLine {
     while atoms.last() == Some(&ChatAtom::Char(' ')) {
         atoms.pop();
     }
@@ -214,12 +244,13 @@ fn finish_atoms(mut atoms: Vec<ChatAtom>) -> ChatLine {
                 }
             }
             ChatAtom::Emote(i) => segments.push(ChatSegment::Emote(i)),
+            ChatAtom::Item(i, _) => segments.push(ChatSegment::Item(items[i].clone())),
         }
     }
     ChatLine { segments }
 }
 
-fn wrap_atoms(atoms: &[ChatAtom], columns: usize) -> Vec<ChatLine> {
+fn wrap_atoms(atoms: &[ChatAtom], columns: usize, items: &[ChatLinkedItem]) -> Vec<ChatLine> {
     let columns = columns.max(EMOTE_COLS);
     let mut lines = Vec::new();
     for paragraph in atoms.split(|a| *a == ChatAtom::Char('\n')) {
@@ -232,7 +263,7 @@ fn wrap_atoms(atoms: &[ChatAtom], columns: usize) -> Vec<ChatLine> {
                 .map_or(0, |i| i + 1);
             let wide: usize = word[..end].iter().map(|&a| atom_width(a)).sum();
             if used > 0 && used + wide > columns && wide <= columns {
-                lines.push(finish_atoms(std::mem::take(&mut line)));
+                lines.push(finish_atoms(std::mem::take(&mut line), items));
                 used = 0;
             }
             for &a in word {
@@ -241,14 +272,14 @@ fn wrap_atoms(atoms: &[ChatAtom], columns: usize) -> Vec<ChatLine> {
                     if a == ChatAtom::Char(' ') {
                         continue;
                     }
-                    lines.push(finish_atoms(std::mem::take(&mut line)));
+                    lines.push(finish_atoms(std::mem::take(&mut line), items));
                     used = 0;
                 }
                 line.push(a);
                 used += w;
             }
         }
-        lines.push(finish_atoms(line));
+        lines.push(finish_atoms(line, items));
     }
     lines
 }
@@ -282,7 +313,7 @@ fn load_chat_pics(files: &Files) -> HashSet<String> {
     allowed
 }
 
-/// Layout and colours of `Ui/ui3/表情符号选择窗口.ini`.
+/// Layout and colours of `Ui/ui3/bieu_tinh_phu_hieu_tuyen_trach_song_khau.ini`.
 #[derive(Clone, Debug)]
 pub struct FacePickerConfig {
     pub cols_small: usize,
@@ -314,8 +345,8 @@ impl Default for FacePickerConfig {
             bg_color: Color::srgba(0.0, 0.0, 0.0, 0.88),
             bg_over: Color::srgb_u8(54, 86, 68),
             border_color: Color::srgb_u8(87, 85, 79),
-            more_img: r"\Spr\Ui3\主界面\表情符号扩展.spr".into(),
-            less_img: r"\Spr\Ui3\主界面\表情符号扩展2.spr".into(),
+            more_img: r"\Spr\Ui3\chu_gioi_dien\bieu_tinh_phu_hieu_khoach_trien.spr".into(),
+            less_img: r"\Spr\Ui3\chu_gioi_dien\bieu_tinh_phu_hieu_khoach_trien_2.spr".into(),
             more_tip: "Biểu thị nhiều hơn".into(),
             less_tip: "Biểu thị ít hơn".into(),
         }
@@ -324,7 +355,7 @@ impl Default for FacePickerConfig {
 
 impl FacePickerConfig {
     pub fn load(files: &Files) -> Self {
-        let ini = Ini::load(files, "表情符号选择窗口");
+        let ini = Ini::load(files, "bieu_tinh_phu_hieu_tuyen_trach_song_khau");
         Self::from_sections(ini.find("Main"), ini.find("BtnMore"), ini.find("BtnLess"))
     }
 
@@ -397,7 +428,7 @@ impl FacePickerConfig {
         }
         if let Some(more) = more {
             if let Some(img) = more.str("Image").filter(|s| !s.is_empty()) {
-                cfg.more_img = img.to_string();
+                cfg.more_img = jx_data::ten_file::to_new(img).into_owned();
             }
             if let Some(tip) = more.str("Tip").filter(|s| !s.is_empty()) {
                 cfg.more_tip = tip.trim().to_string();
@@ -405,7 +436,7 @@ impl FacePickerConfig {
         }
         if let Some(less) = less {
             if let Some(img) = less.str("Image").filter(|s| !s.is_empty()) {
-                cfg.less_img = img.to_string();
+                cfg.less_img = jx_data::ten_file::to_new(img).into_owned();
             }
             if let Some(tip) = less.str("Tip").filter(|s| !s.is_empty()) {
                 cfg.less_tip = tip.trim().to_string();
@@ -519,67 +550,67 @@ fn extract_lua_quoted(s: &str, quote: char) -> Option<String> {
     None
 }
 
-/// The 58 SHXT 2006 emotes (`Face1`..`Face58` in `Ui/表情大全.ini`, matching `Ui/ChatPics.ini`).
+/// The 58 SHXT 2006 emotes (`Face1`..`Face58` in `Ui/bieu_tinh_dai_toan.ini`, matching `Ui/ChatPics.ini`).
 fn default_shxt_emotes() -> Vec<EmoteDef> {
     const TABLE: [(&str, &str, &str); SHXT_EMOTE_COUNT] = [
-        (":)", "Mỉm cười", r"\Spr\Ui3\表情\01.spr"),
-        (":D", "cười lớn", r"\Spr\Ui3\表情\02.spr"),
-        (":o", "Giật mình", r"\Spr\Ui3\表情\03.spr"),
-        (":(", "Khó xử", r"\Spr\Ui3\表情\04.spr"),
-        (":L", "Khóc la", r"\Spr\Ui3\表情\05.spr"),
-        (":B", "Bẽn lẽn", r"\Spr\Ui3\表情\06.spr"),
-        (":@", "Thịnh nộ", r"\Spr\Ui3\表情\07.spr"),
-        (":0", "Mỹ nữ", r"\Spr\Ui3\表情\08.spr"),
-        (":$", "Giật mình", r"\Spr\Ui3\表情\09.spr"),
-        ("@@", "Hôn mê", r"\Spr\Ui3\表情\10.spr"),
-        (":H", "lạnh...", r"\Spr\Ui3\表情\11.spr"),
-        ("^^", "Mồ hôi", r"\Spr\Ui3\表情\12.spr"),
-        (":P", "Nhăn mặt", r"\Spr\Ui3\表情\13.spr"),
-        (":M", "U sầu", r"\Spr\Ui3\表情\14.spr"),
-        (":S", "im lặng", r"\Spr\Ui3\表情\15.spr"),
-        (":T", "Khinh miệt", r"\Spr\Ui3\表情\16.spr"),
-        (":Z", "Cân nhắc", r"\Spr\Ui3\表情\17.spr"),
-        (":F", "Hăm dọa", r"\Spr\Ui3\表情\18.spr"),
-        (":<", "Phiền muộn", r"\Spr\Ui3\表情\19.spr"),
-        (r":\", "bị bạn đánh bại", r"\Spr\Ui3\表情\20.spr"),
-        (":E", "Cười xấu xí", r"\Spr\Ui3\表情\21.spr"),
-        (":!", "Bảo mật", r"\Spr\Ui3\表情\22.spr"),
-        (":I", "nghe tôi nói", r"\Spr\Ui3\表情\23.spr"),
-        ("^m^", "hey hey", r"\Spr\Ui3\表情\24.spr"),
-        ("^0^", "Thân mật 1", r"\Spr\Ui3\表情\25.spr"),
-        ("^o^", "Thân mật 2", r"\Spr\Ui3\表情\26.spr"),
-        (":U", "Nước miếng", r"\Spr\Ui3\表情\27.spr"),
-        (":-", "Ngủ", r"\Spr\Ui3\表情\28.spr"),
-        (":K", "Rất", r"\Spr\Ui3\表情\29.spr"),
-        (":W", "Bị đánh", r"\Spr\Ui3\表情\30.spr"),
-        ("(bl)", "Trái dứa", r"\Spr\Ui3\表情\31.spr"),
-        ("(bz)", "Túi", r"\Spr\Ui3\表情\32.spr"),
-        ("(hz)", "Lạnh~", r"\Spr\Ui3\表情\33.spr"),
-        ("(kl)", "Sọ người", r"\Spr\Ui3\表情\34.spr"),
-        ("(pg)", "Trái táo", r"\Spr\Ui3\表情\35.spr"),
-        ("(tl)", "Mặt trời", r"\Spr\Ui3\表情\36.spr"),
-        ("(sl)", "Thắng lợi", r"\Spr\Ui3\表情\37.spr"),
-        ("(xg)", "Trái dưa", r"\Spr\Ui3\表情\38.spr"),
-        ("(xj)", "Trái chuối", r"\Spr\Ui3\表情\39.spr"),
-        ("(db)", "Một đống túi", r"\Spr\Ui3\表情\40.spr"),
-        ("(yt)", "Anh đào", r"\Spr\Ui3\表情\41.spr"),
-        ("(yl)", "ánh trăng", r"\Spr\Ui3\表情\42.spr"),
-        ("(zt)", "Đầu heo", r"\Spr\Ui3\表情\43.spr"),
-        ("(xy)", "Mưa rơi", r"\Spr\Ui3\表情\44.spr"),
-        ("(wh)", "Hỏi", r"\Spr\Ui3\表情\45.spr"),
-        ("(sd)", "thiểm điện", r"\Spr\Ui3\表情\46.spr"),
-        ("(gt)", "Kêu lên", r"\Spr\Ui3\表情\47.spr"),
-        ("(qt)", "Nắm đấm", r"\Spr\Ui3\表情\48.spr"),
-        ("(dm)", "Ngón cái", r"\Spr\Ui3\表情\49.spr"),
-        ("(hx)", "Hồng tâm", r"\Spr\Ui3\表情\55.spr"),
-        ("(gw1)", "Cống hoàn 1", r"\Spr\Ui3\表情\50.spr"),
-        ("(gw2)", "Cống hoàn 2", r"\Spr\Ui3\表情\51.spr"),
-        ("(gw3)", "Cống hoàn 3", r"\Spr\Ui3\表情\52.spr"),
-        ("(gw4)", "Cống hoàn 4", r"\Spr\Ui3\表情\53.spr"),
-        ("(gw5)", "Cống hoàn 5", r"\Spr\Ui3\表情\54.spr"),
-        ("(jt)", "Tĩnh rượu", r"\Spr\Ui3\表情\56.spr"),
-        ("(xm)", "Ngón tay nhỏ", r"\Spr\Ui3\表情\57.spr"),
-        ("(xh)", "Hoa tươi", r"\Spr\Ui3\表情\58.spr"),
+        (":)", "Mỉm cười", r"\Spr\Ui3\bieu_tinh\01.spr"),
+        (":D", "cười lớn", r"\Spr\Ui3\bieu_tinh\02.spr"),
+        (":o", "Giật mình", r"\Spr\Ui3\bieu_tinh\03.spr"),
+        (":(", "Khó xử", r"\Spr\Ui3\bieu_tinh\04.spr"),
+        (":L", "Khóc la", r"\Spr\Ui3\bieu_tinh\05.spr"),
+        (":B", "Bẽn lẽn", r"\Spr\Ui3\bieu_tinh\06.spr"),
+        (":@", "Thịnh nộ", r"\Spr\Ui3\bieu_tinh\07.spr"),
+        (":0", "Mỹ nữ", r"\Spr\Ui3\bieu_tinh\08.spr"),
+        (":$", "Giật mình", r"\Spr\Ui3\bieu_tinh\09.spr"),
+        ("@@", "Hôn mê", r"\Spr\Ui3\bieu_tinh\10.spr"),
+        (":H", "lạnh...", r"\Spr\Ui3\bieu_tinh\11.spr"),
+        ("^^", "Mồ hôi", r"\Spr\Ui3\bieu_tinh\12.spr"),
+        (":P", "Nhăn mặt", r"\Spr\Ui3\bieu_tinh\13.spr"),
+        (":M", "U sầu", r"\Spr\Ui3\bieu_tinh\14.spr"),
+        (":S", "im lặng", r"\Spr\Ui3\bieu_tinh\15.spr"),
+        (":T", "Khinh miệt", r"\Spr\Ui3\bieu_tinh\16.spr"),
+        (":Z", "Cân nhắc", r"\Spr\Ui3\bieu_tinh\17.spr"),
+        (":F", "Hăm dọa", r"\Spr\Ui3\bieu_tinh\18.spr"),
+        (":<", "Phiền muộn", r"\Spr\Ui3\bieu_tinh\19.spr"),
+        (r":\", "bị bạn đánh bại", r"\Spr\Ui3\bieu_tinh\20.spr"),
+        (":E", "Cười xấu xí", r"\Spr\Ui3\bieu_tinh\21.spr"),
+        (":!", "Bảo mật", r"\Spr\Ui3\bieu_tinh\22.spr"),
+        (":I", "nghe tôi nói", r"\Spr\Ui3\bieu_tinh\23.spr"),
+        ("^m^", "hey hey", r"\Spr\Ui3\bieu_tinh\24.spr"),
+        ("^0^", "Thân mật 1", r"\Spr\Ui3\bieu_tinh\25.spr"),
+        ("^o^", "Thân mật 2", r"\Spr\Ui3\bieu_tinh\26.spr"),
+        (":U", "Nước miếng", r"\Spr\Ui3\bieu_tinh\27.spr"),
+        (":-", "Ngủ", r"\Spr\Ui3\bieu_tinh\28.spr"),
+        (":K", "Rất", r"\Spr\Ui3\bieu_tinh\29.spr"),
+        (":W", "Bị đánh", r"\Spr\Ui3\bieu_tinh\30.spr"),
+        ("(bl)", "Trái dứa", r"\Spr\Ui3\bieu_tinh\31.spr"),
+        ("(bz)", "Túi", r"\Spr\Ui3\bieu_tinh\32.spr"),
+        ("(hz)", "Lạnh~", r"\Spr\Ui3\bieu_tinh\33.spr"),
+        ("(kl)", "Sọ người", r"\Spr\Ui3\bieu_tinh\34.spr"),
+        ("(pg)", "Trái táo", r"\Spr\Ui3\bieu_tinh\35.spr"),
+        ("(tl)", "Mặt trời", r"\Spr\Ui3\bieu_tinh\36.spr"),
+        ("(sl)", "Thắng lợi", r"\Spr\Ui3\bieu_tinh\37.spr"),
+        ("(xg)", "Trái dưa", r"\Spr\Ui3\bieu_tinh\38.spr"),
+        ("(xj)", "Trái chuối", r"\Spr\Ui3\bieu_tinh\39.spr"),
+        ("(db)", "Một đống túi", r"\Spr\Ui3\bieu_tinh\40.spr"),
+        ("(yt)", "Anh đào", r"\Spr\Ui3\bieu_tinh\41.spr"),
+        ("(yl)", "ánh trăng", r"\Spr\Ui3\bieu_tinh\42.spr"),
+        ("(zt)", "Đầu heo", r"\Spr\Ui3\bieu_tinh\43.spr"),
+        ("(xy)", "Mưa rơi", r"\Spr\Ui3\bieu_tinh\44.spr"),
+        ("(wh)", "Hỏi", r"\Spr\Ui3\bieu_tinh\45.spr"),
+        ("(sd)", "thiểm điện", r"\Spr\Ui3\bieu_tinh\46.spr"),
+        ("(gt)", "Kêu lên", r"\Spr\Ui3\bieu_tinh\47.spr"),
+        ("(qt)", "Nắm đấm", r"\Spr\Ui3\bieu_tinh\48.spr"),
+        ("(dm)", "Ngón cái", r"\Spr\Ui3\bieu_tinh\49.spr"),
+        ("(hx)", "Hồng tâm", r"\Spr\Ui3\bieu_tinh\55.spr"),
+        ("(gw1)", "Cống hoàn 1", r"\Spr\Ui3\bieu_tinh\50.spr"),
+        ("(gw2)", "Cống hoàn 2", r"\Spr\Ui3\bieu_tinh\51.spr"),
+        ("(gw3)", "Cống hoàn 3", r"\Spr\Ui3\bieu_tinh\52.spr"),
+        ("(gw4)", "Cống hoàn 4", r"\Spr\Ui3\bieu_tinh\53.spr"),
+        ("(gw5)", "Cống hoàn 5", r"\Spr\Ui3\bieu_tinh\54.spr"),
+        ("(jt)", "Tĩnh rượu", r"\Spr\Ui3\bieu_tinh\56.spr"),
+        ("(xm)", "Ngón tay nhỏ", r"\Spr\Ui3\bieu_tinh\57.spr"),
+        ("(xh)", "Hoa tươi", r"\Spr\Ui3\bieu_tinh\58.spr"),
     ];
     TABLE
         .into_iter()
@@ -667,15 +698,15 @@ BtnWidth=26
 BtnHeight=26
 [BtnMore]
 Left=105
-Image=\\Spr\\Ui3\\主界面\\表情符号扩展.spr
+Image=\\Spr\\Ui3\\chu_gioi_dien\\bieu_tinh_phu_hieu_khoach_trien.spr
 [BtnLess]
 Left=235
-Image=\\Spr\\Ui3\\主界面\\表情符号扩展2.spr
+Image=\\Spr\\Ui3\\chu_gioi_dien\\bieu_tinh_phu_hieu_khoach_trien_2.spr
 ";
         let shxt = FacePickerConfig::from_ini_text(shxt_ini);
         assert_eq!((shxt.cols_small, shxt.cols_large, shxt.rows), (5, 10, 6));
-        assert!(shxt.more_img.ends_with("表情符号扩展.spr"));
-        assert!(shxt.less_img.ends_with("表情符号扩展2.spr"));
+        assert!(shxt.more_img.ends_with("bieu_tinh_phu_hieu_khoach_trien.spr"));
+        assert!(shxt.less_img.ends_with("bieu_tinh_phu_hieu_khoach_trien_2.spr"));
 
         // Localized VNG variant: `ColumnCount=10`, `BigColumnCount=5`, `Width=130`.
         let vng_ini = "\
@@ -689,10 +720,10 @@ BtnWidth=26
 BtnHeight=26
 [BtnMore]
 Left=235
-Image=\\Spr\\Ui3\\主界面\\表情符号扩展3.spr
+Image=\\Spr\\Ui3\\chu_gioi_dien\\bieu_tinh_phu_hieu_khoach_trien_3.spr
 [BtnLess]
 Left=209
-Image=\\Spr\\Ui3\\主界面\\表情符号扩展4.spr
+Image=\\Spr\\Ui3\\chu_gioi_dien\\bieu_tinh_phu_hieu_khoach_trien_4.spr
 ";
         let vng = FacePickerConfig::from_ini_text(vng_ini);
         assert_eq!((vng.cols_small, vng.cols_large, vng.rows), (5, 10, 6));
@@ -716,7 +747,7 @@ Image=\\Spr\\Ui3\\主界面\\表情符号扩展4.spr
             let spr = files.spr(&e.spr).unwrap_or_else(|| panic!("missing sprite {}", e.spr));
             assert!(!spr.frames.is_empty(), "empty sprite {}", e.spr);
         }
-        // Picker layout matches 表情符号选择窗口.ini (both SHXT 2006 and VNG variants).
+        // Picker layout matches bieu_tinh_phu_hieu_tuyen_trach_song_khau.ini (both SHXT 2006 and VNG variants).
         let picker = FacePickerConfig::load(&files);
         assert_eq!((picker.cols_small, picker.cols_large, picker.rows), (5, 10, 6));
         assert_eq!((picker.btn_w, picker.btn_h), (26.0, 26.0));
@@ -730,5 +761,21 @@ Image=\\Spr\\Ui3\\主界面\\表情符号扩展4.spr
         }
         assert!(phrases[0].contains(":S"), "{}", phrases[0]);
         assert!(phrases[5].contains("^o^"), "{}", phrases[5]);
+    }
+}
+
+#[cfg(test)]
+mod linked_tests {
+    use super::*;
+    #[test]
+    fn linked_items_are_distinct_from_typed_text_and_bad_packets_are_rejected() {
+        let catalog = ChatEmoteCatalog::default();
+        let fields = "42 2 3 0 1 1 0 1 1 0 0 36 100 85:20 a.spr g0:1:10:20:1:3:0:0 Kiếm";
+        let payload = format!("{}.{}.{}", jx_data::chat_link::hex_encode("[giả] "),
+            jx_data::chat_link::hex_encode(&jx_data::chat_link::item_snapshot(fields, Some(2))), jx_data::chat_link::hex_encode(" xong"));
+        let lines = catalog.wrap_linked_message("", &payload, 100).unwrap();
+        assert!(lines.iter().flat_map(|l| &l.segments).any(|s| matches!(s, ChatSegment::Item(i) if i.item.uid == 42 && i.worn == Some(2))));
+        assert!(lines.iter().flat_map(|l| &l.segments).any(|s| matches!(s, ChatSegment::Text(t) if t.contains("[giả]"))));
+        assert!(catalog.wrap_linked_message("", "00.bad.00", 100).is_none());
     }
 }

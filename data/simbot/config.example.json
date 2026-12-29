@@ -10,11 +10,13 @@
   "save_interval_ticks": 5400,
   "overload_ms": 25.0,
   "allow_ks_in_pk": false,
+  "pk_ai_enabled": false,
   "event_log": { "enabled": true, "max_bytes": 52428800, "keep_files": 5 },
   "chat_events": { "enabled": true, "bot_secs": 120, "server_secs": 10, "expire_secs": 60 },
   "quests": {
     "enabled": true,
     "max_concurrent": 30,
+    "factionless_count": 10,
     "stuck_minutes": 10,
     "wait_hours": 6,
     "offline_minutes": 60,

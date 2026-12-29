@@ -4,14 +4,14 @@
 
 use super::*;
 
-const TONG_XIYAN: &str = r"\script\西北北区\昆仑派\昆仑派\npc\路人_童夕颜.lua";
-const SHANLIHONG: &str = r"\script\西北北区\昆仑派\快活林迷宫\obj\捡拾_klen_山里红.lua";
-const MONKEY_KING: &str = r"\script\西北北区\昆仑派\快活林迷宫\npc\战斗_klen_金丝猴王.lua";
-const XUANJIZI: &str = r"\script\西北北区\昆仑派\正殿\npc\路人_璇玑子.lua";
+const TONG_XIYAN: &str = r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_phai\npc\lo_nhan_dong_tich_nhan.lua";
+const SHANLIHONG: &str = r"\script\tay_bac_bac_khu\con_lon_phai\khoai_hoat_lam_me_cung\obj\kiem_thap_klen_son_ly_hong.lua";
+const MONKEY_KING: &str = r"\script\tay_bac_bac_khu\con_lon_phai\khoai_hoat_lam_me_cung\npc\chien_dau_klen_kim_ti_hau_vuong.lua";
+const XUANJIZI: &str = r"\script\tay_bac_bac_khu\con_lon_phai\chinh_dien\npc\lo_nhan_tuyen_co_tu.lua";
 const SHOPS: [(&str, i32); 3] = [
-    (r"\script\西北北区\昆仑派\昆仑派\npc\昆仑卖武器.lua", 75),
-    (r"\script\西北北区\昆仑派\昆仑派\npc\昆仑卖装备.lua", 76),
-    (r"\script\西北北区\昆仑派\昆仑派\npc\昆仑卖药品.lua", 77),
+    (r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_phai\npc\con_lon_mai_vu_khi.lua", 75),
+    (r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_phai\npc\con_lon_mai_trang_bi.lua", 76),
+    (r"\script\tay_bac_bac_khu\con_lon_phai\con_lon_phai\npc\con_lon_mai_duoc_pham.lua", 77),
 ];
 
 fn outsider(tables: &PlayerTables, level: i32, wudang_byte: u8) -> ScriptPlayerView {
@@ -74,14 +74,14 @@ fn kunlun_disciple_flow_byte_isolation_and_shops() {
     // 2. Diệt Kim Tơ Hầu Vương khi CHƯA có item 117 -> không nhận được item 8.
     p.world = 136;
     run_script(&root, &tables, &HashMap::new(), MONKEY_KING, "OnDeath", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("8").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(8), 0);
 
     // 3. Nhặt Sơn Lý Hồng (117), diệt lại -> đổi 117 thành 8.
     run_script(&root, &tables, &HashMap::new(), SHANLIHONG, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("117").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(117), 1);
     run_script(&root, &tables, &HashMap::new(), MONKEY_KING, "OnDeath", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("117").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("8").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(117), 0);
+    assert_eq!(p.stats.quest_item_count(8), 1);
 
     // 4. Trả Đồng Tịch Nhan: xóa item 8, byte 2 = 20, byte 1 giữ 0x55.
     p.world = 131;
@@ -89,7 +89,7 @@ fn kunlun_disciple_flow_byte_isolation_and_shops() {
     assert!(matches!(out.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld31_get_Monkey"));
     run_script(&root, &tables, &HashMap::new(), TONG_XIYAN, "Uworld31_get_Monkey", &mut p).unwrap();
     let t31 = p.stats.tasks.get(&31).copied().unwrap_or(0);
-    assert_eq!(p.stats.event_items.get("8").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(8), 0);
     assert_eq!(byte2(t31), 20);
     assert_eq!(byte1(t31), 0x55);
 

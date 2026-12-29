@@ -3,6 +3,7 @@ use bevy::image::{CompressedImageFormats, ImageFormat, ImageSampler, ImageType};
 use bevy::prelude::*;
 use bevy::window::{CursorIcon, CursorOptions, CustomCursor, CustomCursorImage, PrimaryWindow, SystemCursorIcon};
 
+use crate::files::Files;
 use crate::hud_ui::PlayerStats;
 use crate::inv_ui::InventoryState;
 use crate::item_hover::is_carrying_item;
@@ -11,18 +12,14 @@ use crate::p0_ui::P0State;
 use crate::ui_manager::{UiPointerState, UiSurfaceKind};
 use crate::Form;
 
-// In CursorMode order. Embed the loose CUR files so the client can also run
-// from a different working directory or with an alternate client data root.
-const CURSOR_ARTWORK: [&[u8]; 8] = [
-    include_bytes!(concat!(env!("OUT_DIR"), "/normal.cur")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/attack.cur")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/talk.cur")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/pickup.cur")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/use.cur")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/buy.cur")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/sell.cur")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/repair.cur")),
-];
+/// The files in `cursors/` in the order of `CursorMode`, each with a copy inside the program, so
+/// that the client can also run with a data root without them. A build without `data/` has empty copies.
+macro_rules! artwork {
+    ($($name:literal)*) => {
+        [$(($name, include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".cur")) as &[u8])),*]
+    };
+}
+const CURSOR_ARTWORK: [(&str, &[u8]); 8] = artwork!("normal" "attack" "talk" "pickup" "use" "buy" "sell" "repair");
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum CursorMode {
@@ -65,10 +62,10 @@ pub(super) struct GameCursor {
 
 type CursorImage = (Image, (u16, u16));
 
-pub(super) fn load(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+pub(super) fn load(mut commands: Commands, files: Res<Files>, mut images: ResMut<Assets<Image>>) {
     use SystemCursorIcon::{ContextMenu, Copy, Crosshair, Default as Arrow, Grab, Pointer};
     let fallbacks = [Arrow, Crosshair, ContextMenu, Grab, Pointer, Copy, Copy, Pointer];
-    let icons = std::array::from_fn(|index| match decode_cursor(CURSOR_ARTWORK[index]) {
+    let icons = std::array::from_fn(|index| match cursor_image(&files, index) {
         Some((image, hotspot)) => CustomCursor::Image(CustomCursorImage {
             handle: images.add(image),
             hotspot,
@@ -76,7 +73,7 @@ pub(super) fn load(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         })
         .into(),
         None => {
-            warn!("Could not decode bundled cursor {index}. Using a system cursor.");
+            warn!("no cursor {}, using a system cursor", CURSOR_ARTWORK[index].0);
             fallbacks[index].into()
         }
     });
@@ -136,6 +133,12 @@ pub(super) fn hide_behind_item(
     }
 }
 
+fn cursor_image(files: &Files, index: usize) -> Option<CursorImage> {
+    let (name, copy) = CURSOR_ARTWORK[index];
+    let file = files.read(&format!("cursors/{name}.cur"));
+    file.and_then(|bytes| decode_cursor(&bytes)).or_else(|| decode_cursor(copy))
+}
+
 fn decode_cursor(bytes: &[u8]) -> Option<CursorImage> {
     let [0, 0, 2, 0, count_lo, count_hi, ..] = bytes else {
         return None;
@@ -187,6 +190,7 @@ mod tests {
     fn loads_all_bundled_cursors_without_external_files() {
         let mut app = App::new();
         app.init_resource::<Assets<Image>>()
+            .insert_resource(Files::scan_with_pak(std::path::Path::new("no data"), None))
             .add_systems(Startup, load);
         app.update();
 
@@ -201,6 +205,21 @@ mod tests {
             let image = images.get(&icon.handle).unwrap();
             assert_eq!((image.width(), image.height()), (32, 32));
         }
+    }
+
+    #[test]
+    fn a_cursor_of_the_data_wins_over_the_copy_in_the_program() {
+        let dir = std::env::temp_dir().join(format!("jx-client-cursor-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("cursors")).unwrap();
+        // One black pixel of 32 bits, with the hotspot on it.
+        let mut cur = vec![0, 0, 2, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0, 22, 0, 0, 0];
+        cur.extend([40, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32, 0]);
+        cur.extend([0; 24]);
+        cur.extend([0, 0, 0, 255, 0, 0, 0, 0]);
+        std::fs::write(dir.join("cursors/talk.cur"), cur).unwrap();
+        let (image, hotspot) = cursor_image(&Files::scan_with_pak(&dir, None), 2).unwrap();
+        assert_eq!(((image.width(), image.height()), hotspot), ((1, 1), (0, 0)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

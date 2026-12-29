@@ -34,12 +34,17 @@ impl LocalServer {
     /// Reads the data of the pack in the background, and then runs the world.
     pub fn start(data: String, pack: Pack, store: GoddessClient) -> Arc<Self> {
         Self::start_with(move || {
-            let (root, start, modules) = crate::open_pack(&data, pack).map_err(|err| err.to_string())?;
-            let (maps, player_tables) = crate::load_maps(&root);
+            let (root, start, only_maps, modules) = crate::open_pack(&data, pack).map_err(|err| err.to_string())?;
+            let (slots, player_tables) = crate::find_maps(&root, only_maps.as_deref());
+            let (maps, late) = if modules.need_all_maps() {
+                (crate::load_maps(&root, &slots), None)
+            } else {
+                (slots.iter().filter_map(crate::region::closed_map).collect(), Some(slots))
+            };
             if maps.is_empty() {
                 return Err(format!("no map in {data}"));
             }
-            Ok(Running::new(root, &maps, start, modules, player_tables, store))
+            Ok(Running::new(root, &maps, late, start, modules, player_tables, store))
         })
     }
 

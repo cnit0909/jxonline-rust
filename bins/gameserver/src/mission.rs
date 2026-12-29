@@ -427,7 +427,7 @@ pub fn load_id_script_table(root: &mut DataRoot, vpath: &str) -> HashMap<u32, St
             continue;
         };
         if !script_s.is_empty() {
-            out.insert(id, script_s.replace('/', "\\"));
+            out.insert(id, jx_data::ten_file::to_new(script_s).replace('/', "\\"));
         }
     }
     out

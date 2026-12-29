@@ -1,8 +1,8 @@
-//! Authentic SHXT 2006 bottom-right system notification center (`KUiSysMsgCentre`, `系统消息.ini`).
+//! Authentic SHXT 2006 bottom-right system notification center (`KUiSysMsgCentre`, `he_thong_tieu_tuc.ini`).
 //!
 //! RE reference: `re/dump/game_y_unpacked.exe` (`0x43ff30..0x44151c`, `RE.md` Phần 30):
 //! - Single `24×24` circular notification button at the bottom-right corner above the HUD bar,
-//!   displaying the highest-priority pending icon (`\Spr\Ui\系统消息图标\*.spr`, 2 frames:
+//!   displaying the highest-priority pending icon (`\Spr\Ui\he_thong_tieu_tuc_do_tieu\*.spr`, 2 frames:
 //!   green ↔ red/amber blink for actionable messages, static frame 0 for info-only notices).
 //! - Hovering the button reveals `[MsgText]` (`Color=0,255,0`, `Font=12`) on a translucent dark bar.
 //! - Left-click pops the confirmation dialog (`Đồng ý` / `Cự tuyệt` / `Xem nhẹ`) or opens the
@@ -32,40 +32,40 @@ const CONTAINER_W: f32 = 280.0;
 const CONTAINER_H: f32 = 54.0;
 const CONTAINER_RIGHT: f32 = 12.0;
 pub const CONTAINER_BOTTOM: f32 = BOTTOM_HUD_H + 8.0;
-/// `KUiInformation3` (`提示3.ini`, `0x4337a0`): slim single-row confirm bar anchored directly above the bottom-right icon.
+/// `KUiInformation3` (`de_thi_3.ini`, `0x4337a0`): slim single-row confirm bar anchored directly above the bottom-right icon.
 pub const CONFIRM_BAR_BOTTOM: f32 = CONTAINER_BOTTOM + ICON_SIZE_PX + 6.0;
 const ICON_LAYER: i32 = UiLayer::HUD_QUICKBAR + 2;
 
 const COLOR_MSG_TEXT: Color = Color::srgb_u8(0, 255, 0);
-/// Exact `提示3.ini` `[Info]` color (`202, 230, 171`).
+/// Exact `de_thi_3.ini` `[Info]` color (`202, 230, 171`).
 const COLOR_DIALOG_TEXT: Color = Color::srgb_u8(202, 230, 171);
-/// Exact `提示3.ini` `[FirstBtn]`/`[SecondBtn]`/`[BtnClose]` normal & hover colors.
+/// Exact `de_thi_3.ini` `[FirstBtn]`/`[SecondBtn]`/`[BtnClose]` normal & hover colors.
 const COLOR_BTN_TEXT: Color = Color::srgb_u8(255, 252, 178);
 const COLOR_BTN_OVER: Color = Color::srgb_u8(255, 253, 122);
 const COLOR_BTN_OVER_BORDER: Color = Color::srgb_u8(255, 0, 0);
-/// `提示3.ini` `[Main]`: `Image=\Spr\Ui3\NPC对话条\对话条2.spr` (433×120 jade-lattice frame).
-const SPR_CONFIRM_BG: &str = r"\Spr\Ui3\NPC对话条\对话条2.spr";
+/// `de_thi_3.ini` `[Main]`: `Image=\Spr\Ui3\npc_doi_thoai_dieu\doi_thoai_dieu_2.spr` (433×120 jade-lattice frame).
+const SPR_CONFIRM_BG: &str = r"\Spr\Ui3\npc_doi_thoai_dieu\doi_thoai_dieu_2.spr";
 const BORDER_GOLD: Color = Color::srgba(0.72, 0.60, 0.34, 0.82);
 const BTN_BG: Color = Color::NONE;
 const BTN_HOVER_BG: Color = Color::srgba(0.55, 0.47, 0.39, 0.40);
 const HOVER_TEXT_BG: Color = Color::srgba(0.0, 30.0 / 255.0, 19.0 / 255.0, 0.86);
 
-/// Authentic SHXT 2006 `SYS_MESSAGE_TYPE` icon slots from `Ui/ui3/系统消息.ini`.
+/// Authentic SHXT 2006 `SYS_MESSAGE_TYPE` icon slots from `Ui/ui3/he_thong_tieu_tuc.ini`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SysMsgIcon {
-    /// `MsgIcon_1`: `系统.spr` (yellow `!`).
+    /// `MsgIcon_1`: `he_thong.spr` (yellow `!`).
     System = 0,
-    /// `MsgIcon_2`: `升级.spr` (level-up person + up arrow).
+    /// `MsgIcon_2`: `thang_cap.spr` (level-up person + up arrow).
     Player = 1,
-    /// `MsgIcon_3`: `组队.spr` (two people — party invite/apply).
+    /// `MsgIcon_3`: `to_doi.spr` (two people — party invite/apply).
     Team = 2,
-    /// `MsgIcon_4`: `聊天.spr` (envelope — friend invite/chat).
+    /// `MsgIcon_4`: `lieu_thien.spr` (envelope — friend invite/chat).
     Friend = 3,
-    /// `MsgIcon_5`: `任务.spr` (quest emblem).
+    /// `MsgIcon_5`: `nhiem_vu.spr` (quest emblem).
     Mission = 4,
-    /// `MsgIcon_6`: `帮会.spr` (guild banner).
+    /// `MsgIcon_6`: `bang_hoi.spr` (guild banner).
     Tong = 5,
-    /// `MsgIcon_7`: `交易.spr` (money pouch — trade invite).
+    /// `MsgIcon_7`: `giao_dich.spr` (money pouch — trade invite).
     Trade = 6,
 }
 
@@ -94,13 +94,13 @@ impl SysMsgIcon {
 
     pub fn default_spr(self) -> &'static str {
         match self {
-            Self::System => r"\Spr\Ui\系统消息图标\系统.spr",
-            Self::Player => r"\Spr\Ui\系统消息图标\升级.spr",
-            Self::Team => r"\Spr\Ui\系统消息图标\组队.spr",
-            Self::Friend => r"\Spr\Ui\系统消息图标\聊天.spr",
-            Self::Mission => r"\Spr\Ui\系统消息图标\任务.spr",
-            Self::Tong => r"\Spr\Ui\系统消息图标\帮会.spr",
-            Self::Trade => r"\Spr\Ui\系统消息图标\交易.spr",
+            Self::System => r"\Spr\Ui\he_thong_tieu_tuc_do_tieu\he_thong.spr",
+            Self::Player => r"\Spr\Ui\he_thong_tieu_tuc_do_tieu\thang_cap.spr",
+            Self::Team => r"\Spr\Ui\he_thong_tieu_tuc_do_tieu\to_doi.spr",
+            Self::Friend => r"\Spr\Ui\he_thong_tieu_tuc_do_tieu\lieu_thien.spr",
+            Self::Mission => r"\Spr\Ui\he_thong_tieu_tuc_do_tieu\nhiem_vu.spr",
+            Self::Tong => r"\Spr\Ui\he_thong_tieu_tuc_do_tieu\bang_hoi.spr",
+            Self::Trade => r"\Spr\Ui\he_thong_tieu_tuc_do_tieu\giao_dich.spr",
         }
     }
 }
@@ -271,7 +271,7 @@ impl SysMsgState {
         }
     }
 
-    /// `byConfirmType = 6`: Level-up notification (`升级.spr`), click opens `F3` + `F5`.
+    /// `byConfirmType = 6`: Level-up notification (`thang_cap.spr`), click opens `F3` + `F5`.
     pub fn push_level_up(&mut self, level: i32, now: f64) -> bool {
         // Replace any older level-up notification so rapid multi-leveling stays clean.
         self.queue
@@ -285,7 +285,7 @@ impl SysMsgState {
         })
     }
 
-    /// Quest journal update notification (`任务.spr`), click opens `F12`.
+    /// Quest journal update notification (`nhiem_vu.spr`), click opens `F12`.
     pub fn push_mission_notice(&mut self, text: impl Into<String>, now: f64) -> bool {
         self.queue
             .retain(|it| !matches!(it.action, SysMsgAction::OpenQuest));
@@ -298,7 +298,7 @@ impl SysMsgState {
         })
     }
 
-    /// Non-actionable system alert (`系统.spr`, yellow `!`), auto-expires after 30s.
+    /// Non-actionable system alert (`he_thong.spr`, yellow `!`), auto-expires after 30s.
     #[allow(dead_code)]
     pub fn push_system_notice(&mut self, text: impl Into<String>, now: f64) -> bool {
         self.push(SysMsgItem {
@@ -415,7 +415,7 @@ impl SysMsgConfirmBtn {
 }
 
 pub fn load_sysmsg_ini(files: &Files) -> Ini {
-    Ini::load(files, "系统消息")
+    Ini::load(files, "he_thong_tieu_tuc")
 }
 
 pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
@@ -538,8 +538,8 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             });
         });
 
-    // 2. Authentic SHXT `KUiInformation3` (`提示3.ini`, `0x4334f0..0x4337dd`):
-    //    slim single-row bar skinned with `\Spr\Ui3\NPC对话条\对话条2.spr` (9-slice jade corners),
+    // 2. Authentic SHXT `KUiInformation3` (`de_thi_3.ini`, `0x4334f0..0x4337dd`):
+    //    slim single-row bar skinned with `\Spr\Ui3\npc_doi_thoai_dieu\doi_thoai_dieu_2.spr` (9-slice jade corners),
     //    anchored at the bottom-right directly above the blinking icon.
     commands
         .spawn((
@@ -1005,7 +1005,7 @@ mod tests {
         assert_eq!(tr.confirm_command(SysMsgConfirmBtn::Ignore), None);
 
         // Placement must sit strictly above the bottom HUD bar, and the confirmation bar
-        // (`KUiInformation3` / `提示3.ini`) must anchor directly above the bottom-right icon.
+        // (`KUiInformation3` / `de_thi_3.ini`) must anchor directly above the bottom-right icon.
         assert!(
             CONTAINER_BOTTOM >= BOTTOM_HUD_H,
             "SysMsg icon must sit above BOTTOM_HUD_H ({BOTTOM_HUD_H})"
@@ -1047,7 +1047,7 @@ mod tests {
             let spr_path = ini
                 .find(icon.ini_section())
                 .and_then(|s| s.keys.get("image").map(String::as_str))
-                .expect("missing MsgIcon section in 系统消息.ini");
+                .expect("missing MsgIcon section in he_thong_tieu_tuc.ini");
             let sp = files
                 .spr(spr_path)
                 .unwrap_or_else(|| panic!("missing SHXT SysMsg icon: {spr_path}"));

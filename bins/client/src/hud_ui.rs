@@ -222,7 +222,7 @@ impl SkillMeta {
         self.cast_action_mounted(equipped_ranged, false, swing_seq)
     }
 
-    /// Same as [`Self::cast_action`], accounting for horseback weapon tables (`男主角骑马关联表.txt`,
+    /// Same as [`Self::cast_action`], accounting for horseback weapon tables (`nam_chu_giac_ky_ma_quan_lien_bieu.txt`,
     /// where spear `Attack1` is `RideCut` (`HA01`) and `Attack2` is `RidePuncture` (`HA02`)).
     pub fn cast_action_mounted(
         &self,
@@ -235,7 +235,7 @@ impl SkillMeta {
             return PlayerAction::Magic;
         }
         // Mounted spear thrust skills with `HorseLimit != 1` (e.g. `142` Thâu Thiên Hoán Nhật):
-        // `男主角骑马关联表.txt` maps `Attack2` -> `RidePuncture` (`HA02`, đâm thương trên ngựa).
+        // `nam_chu_giac_ky_ma_quan_lien_bieu.txt` maps `Attack2` -> `RidePuncture` (`HA02`, đâm thương trên ngựa).
         if mounted && self.eqt_limit == 3 && self.char_anim_id == 9 && self.horse_limit != 1 {
             return PlayerAction::Attack2;
         }
@@ -454,6 +454,8 @@ impl SkillMeta {
 }
 
 pub fn clean_asset_path(s: &str) -> String {
+    let s = jx_data::ten_file::to_new(s);
+    let s = s.as_ref();
     let trimmed = s.trim();
     if trimmed.is_empty() || trimmed == "0" {
         String::new()
@@ -2579,7 +2581,7 @@ pub fn update_ui_input(
         return;
     }
 
-    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
+    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{is_action_pressed, HotkeyAction};
         if is_action_pressed(&keys, shortcut_set, HotkeyAction::OpenOptions)
             && ui_pointer.active_modal.is_none()
@@ -2776,7 +2778,7 @@ pub fn update_ui_input(
         KeyCode::AltLeft,
         KeyCode::AltRight,
     ]);
-    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
+    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{skill_hotkeys, skill_key_mode, SkillKeyMode};
         for (idx, &(kc, label)) in skill_hotkeys(shortcut_set).iter().enumerate() {
             if !keys.just_pressed(kc) {

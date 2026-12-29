@@ -48,6 +48,21 @@ class TianrenManifestTests(unittest.TestCase):
             if newline == b"\r\n":
                 self.assertNotIn(b"\n", patched.replace(b"\r\n", b""))
 
+    def test_trnpc05_strips_150_and_preserves_level30(self) -> None:
+        content = (
+            b'Include("\\\\script\\\\global\\\\skills_table.lua")\n'
+            b'Include("\\\\script\\\\item\\\\skillbook.lua")\n'
+            b"function main()\n\tif(UTask_tr == 30*256) then L30_prise() end\nend\n"
+            b"function Uworld127_over()\n\tAddMagic(361,1)\n\tCheckIsCanGet150SkillTask()\n\tSetTask(127,110)\nend\n"
+        )
+        patched = sync_tianren.patch_trnpc05_bytes(sync_tianren.BOM + content)
+        self.assertTrue(patched.startswith(sync_tianren.BOM))
+        self.assertIn(b"UTask_tr == 30*256", patched)
+        self.assertIn(b"AddMagic(361,1)", patched)
+        self.assertNotIn(b"skillbook.lua", patched)
+        self.assertNotIn(b"CheckIsCanGet150SkillTask", patched)
+        self.assertEqual(patched, sync_tianren.patch_trnpc05_bytes(patched))
+
     def test_trnpc08_rejects_unknown_hook_without_writing(self) -> None:
         for content in (
             b'function main() Skill150Dialog("x") end\n',
@@ -144,6 +159,14 @@ class TianrenManifestTests(unittest.TestCase):
                     content = b"elseif (GetTask(30) == 5) then\n"
                 elif rel == sync_tianren.RECRUITER:
                     content = b"function yes() add_tr(GetLevel()) end\n"
+                elif rel == sync_tianren.TRNPC09:
+                    content = (
+                        b"function main()\n\toldentence()\nend\n"
+                        b"function oldentence()\n\tcommon_talk()\nend\n"
+                        b"function common_talk()\nend\n"
+                        b"function L60_prise()\nend\n"
+                        b"function return_complete()\nend\n"
+                    )
                 else:
                     content = b"function main() end\n"
                 self._put(server, rel, content)
@@ -251,13 +274,43 @@ class TianrenManifestTests(unittest.TestCase):
                 sync_tianren.TRNPC03,
                 b"\xef\xbb\xbfelseif (GetTask(30) == 5) then\r\n",
             )
+            self._put(root, sync_tianren.TRNPC05, b"function Uworld127_over()\n\tAddMagic(361,1)\nend\n")
             tr08 = self._put(root, sync_tianren.TRNPC08, b"function main() G_TASK:UnknownHook() end\n")
+            tr09 = self._put(
+                root,
+                sync_tianren.TRNPC09,
+                (
+                    b"\xef\xbb\xbf"
+                    b'Include("\\\\script\\\\global\\\\skills_table.lua")\r\n'
+                    b'Include([[\\script\\event\\teachersday06_v\\prize_qingyika.lua]]);\r\n'
+                    b'Include("\\\\script\\\\task\\\\lv120skill\\\\head.lua")\r\n'
+                    b'Include("\\\\script\\\\misc\\\\daiyitoushi\\\\toushi_function.lua")\r\n'
+                    b'-- [stripped post-SHXT] Include("\\\\script\\\\vng_event\\\\LunarYear2011\\\\npc\\\\mastergift.lua")\r\n'
+                    b"function main()\r\n\tif tbVNG_LY2011:isActive() == 1 then return end\r\n\toldMain()\r\nend\r\n"
+                    b"function oldMain()\r\n\tif (vt06_isactive() ~= 0) then return end\r\n\toldentence()\r\nend\r\n"
+                    b"function oldentence()\r\n"
+                    b'\tlocal tbDes = {"Dai nghe/#daiyitoushi_main(7)", "Thinh giao/common_talk"};\r\n'
+                    b'\tSay("Hoi gi", getn(tbDes), tbDes);\r\n'
+                    b"end\r\n"
+                    b"function common_talk()\r\nend\r\n"
+                    b"function L60_prise()\r\nend\r\n"
+                    b"function return_complete()\r\nend\r\n"
+                ),
+            )
             before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
             self.assertEqual(sync_tianren.main(["--patch-only", str(root)]), 1)
             self.assertEqual(before, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()})
             tr08.write_bytes(b"function main() end\n")
             self.assertEqual(sync_tianren.main(["--patch-only", "--check", str(root)]), 1)
             self.assertEqual(sync_tianren.main(["--patch-only", str(root)]), 0)
+            tr09_after = tr09.read_bytes()
+            self.assertTrue(tr09_after.startswith(sync_tianren.BOM))
+            self.assertIn(b"skills_table.lua", tr09_after)
+            self.assertIn(b"\toldentence()\r\n", tr09_after)
+            self.assertIn(b"\tcommon_talk()\r\n", tr09_after)
+            for banned in (b"tbVNG_LY2011", b"vt06_isactive", b"lv120skill", b"daiyitoushi", b"mastergift"):
+                self.assertNotIn(banned, tr09_after)
+            self.assertEqual(tr09_after, sync_tianren.patch_trnpc09_bytes(tr09_after))
             self.assertEqual(recruiter.read_bytes(), b"\xef\xbb\xbfadd_tr(10)\r\n")
             text = skills.read_bytes()
             self.assertTrue(text.startswith(b"\xef\xbb\xbf"))
@@ -280,6 +333,19 @@ class TianrenManifestTests(unittest.TestCase):
                 b"\xef\xbb\xbfelseif (GetByte(GetTask(30),1) == 5) then\r\n",
             )
             self.assertEqual(sync_tianren.main(["--patch-only", "--check", str(root)]), 0)
+
+    def test_trnpc09_rejects_missing_anchors_or_unknown_hooks(self) -> None:
+        bad = (
+            b"function main()\n\toldentence()\nend\n"
+            b"function oldentence()\n\tcommon_talk()\nend\n"
+            b"function common_talk()\n\tlocal x = vt06_isactive()\nend\n"
+            b"function L60_prise()\nend\n"
+            b"function return_complete()\nend\n"
+        )
+        with self.assertRaises(sync.SyncError):
+            sync_tianren.patch_trnpc09_bytes(bad)
+        with self.assertRaises(sync.SyncError):
+            sync_tianren.patch_trnpc09_bytes(b"function main()\nend\n")
 
 
 if __name__ == "__main__":
