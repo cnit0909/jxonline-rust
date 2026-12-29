@@ -669,6 +669,24 @@ lua_cb!(cb_add_skill_state, |ctx, lib, l| {
     1
 });
 
+lua_cb!(cb_cast_skill, |ctx, lib, l| {
+    // `CastSkill(nSkillID, nLevel)` (`0x081207d0`): spawns visual/event skills such as
+    // Pháo Hoa (251), Hoa hồng (284-290), and vòng tròn hoa hồng (688-698).
+    let skill_id = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
+    let level = (lib.tointegerx)(l, 2, ptr::null_mut()).max(1) as i32;
+    let Some(slot) = ctx.cur_slot_mut(l) else {
+        (lib.pushnumber)(l, 0.0);
+        return 1;
+    };
+    if skill_id > 0 && skill_id <= u16::MAX as i32 {
+        slot.outcome.cast_skills.push((skill_id as u16, level));
+        (lib.pushnumber)(l, 1.0);
+    } else {
+        (lib.pushnumber)(l, 0.0);
+    }
+    1
+});
+
 lua_cb!(cb_add_player_event, |ctx, lib, l| {
     let ev_type = (lib.tointegerx)(l, 1, ptr::null_mut()) as i32;
     let cb = read_str(lib, l, 2).unwrap_or_default();

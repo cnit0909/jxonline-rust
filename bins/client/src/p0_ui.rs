@@ -554,6 +554,16 @@ pub enum P0Btn {
     CloseModals,
     // Auto settings
     AutoCycleRadius,
+    AutoToggleKillNpc,
+    AutoToggleFightNear,
+    AutoCycleFightNearDist,
+    AutoToggleFollowTarget,
+    AutoToggleOverTarget,
+    AutoToggleAnchorRadius,
+    AutoCycleKeepDistance,
+    AutoCycleOpenerSkill,
+    AutoCycleBossSkill,
+    AutoCycleCombatSkill(u8),
     AutoToggleLife,
     AutoCycleHpPct,
     AutoCycleLifeCd,
@@ -917,6 +927,7 @@ impl P0UiArt {
 pub fn rebuild_p0_panels(
     mut commands: Commands,
     stats: Res<PlayerStats>,
+    catalog: Res<SkillCatalog>,
     layout: Res<UiLayoutMetrics>,
     mut p0: ResMut<P0State>,
     files: Res<Files>,
@@ -1157,10 +1168,102 @@ pub fn rebuild_p0_panels(
                         row_item(page, "Tự Nhặt vật phẩm & bạc:", a.config.pickup.label().into(), P0Btn::AutoCyclePickup, a.config.pickup != PickupFilter::Off);
                     }
                     AutoPlayTab::Fight => {
-                        page.spawn(BitmapText::label("Thiết lập chiến đấu", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Trạng thái Auto:", if a.state.enabled { "ĐANG CHẠY".into() } else { "Đang tắt".into() }, P0Btn::ToggleAuto, a.state.enabled);
-                        row_item(page, "Bán kính đánh quanh bãi:", format!("{} px", a.config.radius as i32), P0Btn::AutoCycleRadius, false);
-                        row_item(page, "Tự Buff phụ trợ (24s):", if a.config.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.config.auto_buff);
+                        let compact_row = |parent: &mut ChildSpawnerCommands, items: Vec<(&str, String, P0Btn, bool)>| {
+                            parent
+                                .spawn(Node {
+                                    width: Val::Percent(100.0),
+                                    justify_content: JustifyContent::SpaceBetween,
+                                    align_items: AlignItems::Center,
+                                    column_gap: Val::Px(6.0),
+                                    ..default()
+                                })
+                                .with_children(|r| {
+                                    for (lbl, val, act, active) in items {
+                                        r.spawn(Node {
+                                            align_items: AlignItems::Center,
+                                            column_gap: Val::Px(4.0),
+                                            ..default()
+                                        })
+                                        .with_children(|cell| {
+                                            cell.spawn(BitmapText::label(lbl, 11.0, Color::srgb_u8(232, 230, 214)));
+                                            spawn_btn(
+                                                cell,
+                                                val,
+                                                act,
+                                                if active { BTN_ACTIVE } else { BTN_BG },
+                                                TEXT_MAIN,
+                                                10.5,
+                                            );
+                                        });
+                                    }
+                                });
+                        };
+                        let on_off = |b: bool| if b { "Bật".to_string() } else { "Tắt".to_string() };
+                        let skill_lbl = |sid: u16| -> String {
+                            if sid == 0 {
+                                "Trống".to_string()
+                            } else if let Some(m) = catalog.0.get(&sid) {
+                                m.name.clone()
+                            } else {
+                                format!("#{sid}")
+                            }
+                        };
+
+                        page.spawn(BitmapText::label("Tự động luyện công", 12.0, Color::srgb_u8(245, 232, 164)));
+                        compact_row(
+                            page,
+                            vec![
+                                ("Đánh quái", on_off(a.config.kill_npc), P0Btn::AutoToggleKillNpc, a.config.kill_npc),
+                                ("Tiếp cận", if a.config.fight_near { format!("{}px", a.config.fight_near_dist as i32) } else { "Tắt".into() }, P0Btn::AutoToggleFightNear, a.config.fight_near),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Đuổi theo", on_off(a.config.follow_target), P0Btn::AutoToggleFollowTarget, a.config.follow_target),
+                                ("Phạm vi", format!("{}px", a.config.radius as i32), P0Btn::AutoCycleRadius, true),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Bỏ bận", on_off(a.config.over_target), P0Btn::AutoToggleOverTarget, a.config.over_target),
+                                ("Quanh điểm", on_off(a.config.anchor_radius_enabled), P0Btn::AutoToggleAnchorRadius, a.config.anchor_radius_enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Giữ KC", if a.config.keep_distance > 0.0 { format!("{}px", a.config.keep_distance as i32) } else { "Tắt".into() }, P0Btn::AutoCycleKeepDistance, a.config.keep_distance > 0.0),
+                                ("Tự Buff", on_off(a.config.auto_buff), P0Btn::AutoToggleBuff, a.config.auto_buff),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Gần", format!("{}px", a.config.fight_near_dist as i32), P0Btn::AutoCycleFightNearDist, a.config.fight_near),
+                                ("Auto", if a.state.enabled { "CHẠY".into() } else { "Tắt".into() }, P0Btn::ToggleAuto, a.state.enabled),
+                            ],
+                        );
+
+                        page.spawn(BitmapText::label("Thứ tự chiêu (đã học, <=9x)", 12.0, Color::srgb_u8(245, 232, 164)));
+                        compact_row(
+                            page,
+                            vec![
+                                ("Mở đầu", skill_lbl(a.config.opener_skill), P0Btn::AutoCycleOpenerSkill, a.config.opener_skill != 0),
+                                ("Boss", skill_lbl(a.config.boss_skill), P0Btn::AutoCycleBossSkill, a.config.boss_skill != 0),
+                            ],
+                        );
+                        for i in 0..5 {
+                            let sid = a.config.combat_skills[i];
+                            row_item(
+                                page,
+                                &format!("Chiêu {}:", i + 1),
+                                skill_lbl(sid),
+                                P0Btn::AutoCycleCombatSkill(i as u8),
+                                sid != 0,
+                            );
+                        }
                     }
                     AutoPlayTab::Other => {
                         page.spawn(BitmapText::label("Thiết lập hậu cần", 12.0, Color::srgb_u8(245, 232, 164)));
@@ -1634,6 +1737,16 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
         },
         P0Btn::AutoTab(_)
         | P0Btn::AutoCycleRadius
+        | P0Btn::AutoToggleKillNpc
+        | P0Btn::AutoToggleFightNear
+        | P0Btn::AutoCycleFightNearDist
+        | P0Btn::AutoToggleFollowTarget
+        | P0Btn::AutoToggleOverTarget
+        | P0Btn::AutoToggleAnchorRadius
+        | P0Btn::AutoCycleKeepDistance
+        | P0Btn::AutoCycleOpenerSkill
+        | P0Btn::AutoCycleBossSkill
+        | P0Btn::AutoCycleCombatSkill(_)
         | P0Btn::AutoToggleLife
         | P0Btn::AutoCycleHpPct
         | P0Btn::AutoCycleLifeCd
@@ -1679,6 +1792,8 @@ pub fn handle_p0_buttons_and_keys(
     mouse: Res<ButtonInput<MouseButton>>,
     audio: Res<Audio>,
     mut p0: ResMut<P0State>,
+    stats: Res<PlayerStats>,
+    catalog: Res<SkillCatalog>,
     mut inv: ResMut<InventoryState>,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
@@ -1846,6 +1961,89 @@ pub fn handle_p0_buttons_and_keys(
                     501..=900 => 1100.0,
                     _ => 450.0,
                 };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleKillNpc => {
+                p0.auto.config.kill_npc = !p0.auto.config.kill_npc;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFightNear => {
+                p0.auto.config.fight_near = !p0.auto.config.fight_near;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleFightNearDist => {
+                p0.auto.config.fight_near_dist = match p0.auto.config.fight_near_dist as i32 {
+                    0..=180 => 220.0,
+                    181..=280 => 320.0,
+                    _ => 150.0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFollowTarget => {
+                p0.auto.config.follow_target = !p0.auto.config.follow_target;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleOverTarget => {
+                p0.auto.config.over_target = !p0.auto.config.over_target;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleAnchorRadius => {
+                p0.auto.config.anchor_radius_enabled = !p0.auto.config.anchor_radius_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleKeepDistance => {
+                p0.auto.config.keep_distance = match p0.auto.config.keep_distance as i32 {
+                    0 => 180.0,
+                    1..=200 => 280.0,
+                    201..=320 => 380.0,
+                    _ => 0.0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleOpenerSkill
+            | P0Btn::AutoCycleBossSkill
+            | P0Btn::AutoCycleCombatSkill(_) => {
+                // Only show learned combat skills capped at level 9x (SHXT scope).
+                let mut learned: Vec<u16> = vec![0];
+                for sk in &stats.skills {
+                    if sk.level < 1 || sk.req_level > 90 {
+                        continue;
+                    }
+                    if matches!(sk.id, 210 | 710 | 40 | 713) {
+                        continue;
+                    }
+                    if let Some(meta) = catalog.0.get(&sk.id) {
+                        if meta.skill_style != 2 && meta.skill_style != 3 && !meta.is_aura {
+                            learned.push(sk.id);
+                        }
+                    }
+                }
+                let next_skill = |cur: u16| -> u16 {
+                    let pos = learned.iter().position(|&id| id == cur).unwrap_or(0);
+                    learned[(pos + 1) % learned.len()]
+                };
+                match btn {
+                    P0Btn::AutoCycleOpenerSkill => {
+                        p0.auto.config.opener_skill = next_skill(p0.auto.config.opener_skill);
+                    }
+                    P0Btn::AutoCycleBossSkill => {
+                        p0.auto.config.boss_skill = next_skill(p0.auto.config.boss_skill);
+                    }
+                    P0Btn::AutoCycleCombatSkill(idx) => {
+                        if let Some(slot) = p0.auto.config.combat_skills.get_mut(idx as usize) {
+                            *slot = next_skill(*slot);
+                        }
+                    }
+                    _ => {}
+                }
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
@@ -2137,7 +2335,10 @@ pub fn tick_auto_play(
 
     let mut combat_candidates: Vec<jx_auto::CombatCandidate> = Vec::new();
     let mut push_combat = |sid: u16| {
-        if matches!(sid, 210 | 710 | 40 | 713) {
+        if sid == 0 || matches!(sid, 210 | 710 | 40 | 713) {
+            return;
+        }
+        if combat_candidates.iter().any(|c| c.id == sid) {
             return;
         }
         let usable = if let Some(meta) = catalog.0.get(&sid) {
@@ -2151,6 +2352,11 @@ pub fn tick_auto_play(
         };
         combat_candidates.push(jx_auto::CombatCandidate { id: sid, usable });
     };
+    push_combat(p0.auto.config.boss_skill);
+    push_combat(p0.auto.config.opener_skill);
+    for sid in p0.auto.config.combat_skills {
+        push_combat(sid);
+    }
     if let Some(rs) = stats.right_skill {
         push_combat(rs);
     }
@@ -2182,6 +2388,8 @@ pub fn tick_auto_play(
             hp_max: n.hp_max,
             alive: n.action != crate::npcres::NpcAction::Dead,
             is_monster: n.kind == 0,
+            is_boss: false,
+            is_contested: false,
         })
         .collect();
 
@@ -2278,6 +2486,10 @@ pub fn tick_auto_play(
                 p.attack_target = Some(target_id);
                 p.attack_skill = skill_id;
                 p.talk_target = None;
+            }
+            AutoAction::MoveAway(pos) => {
+                p.sitting = false;
+                p.target = Some(Vec2::new(pos[0], pos[1]));
             }
             AutoAction::MoveToAnchor(pos) => {
                 p.sitting = false;

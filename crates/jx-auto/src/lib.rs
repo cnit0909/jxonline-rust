@@ -73,6 +73,27 @@ impl PickupFilter {
 #[serde(default)]
 pub struct AutoConfig {
     pub radius: f32,
+    // --- Combat (Tab 3: Chiến đấu, VLOFFLINE `UiAutoPlay.ini`) ---
+    /// `KillNpcCK`: automatically acquire and attack monsters.
+    pub kill_npc: bool,
+    /// `FightNearCK`: prioritize monsters within `fight_near_dist` of player.
+    pub fight_near: bool,
+    /// `FightNearEdit`: close-range priority radius (px).
+    pub fight_near_dist: f32,
+    /// `DistanceEdit`: desired keep-distance (kiting) from target (0 = disabled).
+    pub keep_distance: f32,
+    /// `FollowTargetCK`: chase targets beyond immediate proximity.
+    pub follow_target: bool,
+    /// `QuanhDiemCK` / `AnchorRadius`: center target search on `anchor` instead of player position.
+    pub anchor_radius_enabled: bool,
+    /// `OverTargetCK`: skip monsters already being attacked by another player.
+    pub over_target: bool,
+    /// `VTCombat`: up to 5 combat skill IDs tried in rotation order (`0` = unused).
+    pub combat_skills: [u16; 5],
+    /// Opening skill cast once per fresh target (`0` = unused).
+    pub opener_skill: u16,
+    /// Preferred skill when attacking a boss (`0` = unused).
+    pub boss_skill: u16,
     // --- Recovery (Tab 1: Phục hồi, VLOFFLINE `UiAutoPlay.ini`) ---
     /// `LifeChecker`: enable HP potion drinking.
     pub life_enabled: bool,
@@ -143,6 +164,16 @@ impl Default for AutoConfig {
     fn default() -> Self {
         Self {
             radius: 750.0,
+            kill_npc: true,
+            fight_near: false,
+            fight_near_dist: 220.0,
+            keep_distance: 0.0,
+            follow_target: true,
+            anchor_radius_enabled: true,
+            over_target: false,
+            combat_skills: [0; 5],
+            opener_skill: 0,
+            boss_skill: 0,
             life_enabled: true,
             life_val: 0,
             hp_pct: 65,
@@ -269,6 +300,8 @@ pub struct AutoState {
     pub stuck_t: f32,
     pub blacklist: HashMap<u32, f32>,
     pub warned_safe_zone: bool,
+    pub combat_step: u8,
+    pub opener_used_for: Option<u32>,
 }
 
 impl AutoState {
@@ -278,6 +311,8 @@ impl AutoState {
         self.stuck_target = None;
         self.stuck_t = 0.0;
         self.blacklist.clear();
+        self.combat_step = 0;
+        self.opener_used_for = None;
         self.combo_active = false;
         self.combo_step = 0;
         self.combo_gap_cd = 0.0;
@@ -354,6 +389,8 @@ pub struct AutoNpc {
     pub hp_max: i32,
     pub alive: bool,
     pub is_monster: bool,
+    pub is_boss: bool,
+    pub is_contested: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -393,6 +430,7 @@ pub enum AutoAction {
         target_id: u32,
         skill_id: u16,
     },
+    MoveAway([f32; 2]),
     MoveToAnchor([f32; 2]),
     SystemMessage(&'static str),
 }
@@ -411,6 +449,58 @@ pub fn pick_combat_skill(candidates: &[CombatCandidate], basic_skill: u16) -> u1
         }
     }
     basic_skill
+}
+
+/// Select the combat skill for `target` respecting boss skill, opener skill,
+/// 5-slot rotation (`VTCombat`), weapon/horse usability, and basic-skill fallback.
+pub fn pick_combat_skill_for_target(
+    state: &mut AutoState,
+    cfg: &AutoConfig,
+    target: &AutoNpc,
+    candidates: &[CombatCandidate],
+    basic_skill: u16,
+) -> u16 {
+    let is_usable = |sid: u16| -> bool {
+        if sid == 0 {
+            return false;
+        }
+        candidates
+            .iter()
+            .find(|c| c.id == sid)
+            .map(|c| c.usable)
+            .unwrap_or(false)
+    };
+
+    if target.is_boss && is_usable(cfg.boss_skill) {
+        return cfg.boss_skill;
+    }
+    if cfg.opener_skill != 0
+        && state.opener_used_for != Some(target.id)
+        && is_usable(cfg.opener_skill)
+    {
+        state.opener_used_for = Some(target.id);
+        return cfg.opener_skill;
+    }
+    for offset in 0..5 {
+        let idx = (state.combat_step as usize + offset) % 5;
+        let sid = cfg.combat_skills[idx];
+        if is_usable(sid) {
+            state.combat_step = ((idx + 1) % 5) as u8;
+            return sid;
+        }
+    }
+    pick_combat_skill(candidates, basic_skill)
+}
+
+fn step_away_from(player_pos: [f32; 2], mob_pos: [f32; 2], step: f32) -> [f32; 2] {
+    let dx = player_pos[0] - mob_pos[0];
+    let dy = player_pos[1] - mob_pos[1];
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1.0 {
+        [player_pos[0] - step, player_pos[1]]
+    } else {
+        [player_pos[0] + dx / len * step, player_pos[1] + dy / len * step]
+    }
 }
 
 /// Advance Auto-Play timers and return the ordered list of actions to execute this tick.
@@ -577,7 +667,7 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
     }
     state.warned_safe_zone = false;
 
-    // 5. Anti-stuck monitor (QuaiKet: blacklist for 12s if HP unchanged for 4.0s and > 10% HP)
+    // 5. Anti-stuck monitor (QuaiKet: step away & blacklist for 12s if HP unchanged for 4.0s and > 10% HP)
     let mut cur_target = p.attack_target;
     if let Some(cur_id) = cur_target {
         if let Some(npc) = input
@@ -591,48 +681,75 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
                 if state.stuck_t >= STUCK_TIMEOUT_SECS && mob_hp_pct > 10 {
                     state.blacklist.insert(cur_id, BLACKLIST_TTL_SECS);
                     actions.push(AutoAction::ClearTarget);
+                    actions.push(AutoAction::MoveAway(step_away_from(p.pos, npc.pos, 120.0)));
                     cur_target = None;
                     state.stuck_target = None;
                     state.stuck_t = 0.0;
+                    state.opener_used_for = None;
                 }
             } else {
                 state.stuck_target = Some(cur_id);
                 state.stuck_hp = npc.hp;
                 state.stuck_t = 0.0;
             }
+            // Optional keep-distance spacing (kiting) for ranged sects
+            if cur_target.is_some()
+                && cfg.keep_distance > 0.0
+                && !p.has_move_target
+                && dist(p.pos, npc.pos) < cfg.keep_distance
+            {
+                let target_dist = (cfg.keep_distance - dist(p.pos, npc.pos)).max(60.0);
+                actions.push(AutoAction::MoveAway(step_away_from(p.pos, npc.pos, target_dist)));
+            }
         } else {
             actions.push(AutoAction::ClearTarget);
             cur_target = None;
             state.stuck_target = None;
             state.stuck_t = 0.0;
+            state.opener_used_for = None;
         }
     }
 
-    // 6 & 7. Acquire nearest alive monster within anchor radius (prioritizing <= 20% HP), or return to anchor
+    // 6 & 7. Acquire best alive monster within search radius, or return to anchor
     let anchor = *state.anchor.get_or_insert(p.pos);
+    let search_center = if cfg.anchor_radius_enabled { anchor } else { p.pos };
     if cur_target.is_none() {
-        let next_mob = input
-            .npcs
-            .iter()
-            .filter(|n| {
-                n.is_monster
-                    && n.alive
-                    && !state.blacklist.contains_key(&n.id)
-                    && dist(n.pos, anchor) <= cfg.radius
-            })
-            .min_by(|a, b| {
-                let a_low = (a.hp * 100) / a.hp_max.max(1) <= 20;
-                let b_low = (b.hp * 100) / b.hp_max.max(1) <= 20;
-                b_low
-                    .cmp(&a_low)
-                    .then_with(|| dist(a.pos, p.pos).total_cmp(&dist(b.pos, p.pos)))
-            })
-            .map(|n| n.id);
+        let next_mob = if cfg.kill_npc {
+            input
+                .npcs
+                .iter()
+                .filter(|n| {
+                    n.is_monster
+                        && n.alive
+                        && !state.blacklist.contains_key(&n.id)
+                        && !(cfg.over_target && n.is_contested)
+                        && dist(n.pos, search_center) <= cfg.radius
+                        && (cfg.follow_target || dist(n.pos, p.pos) <= cfg.radius)
+                })
+                .min_by(|a, b| {
+                    let a_low = (a.hp * 100) / a.hp_max.max(1) <= 20;
+                    let b_low = (b.hp * 100) / b.hp_max.max(1) <= 20;
+                    let a_near = cfg.fight_near && dist(a.pos, p.pos) <= cfg.fight_near_dist;
+                    let b_near = cfg.fight_near && dist(b.pos, p.pos) <= cfg.fight_near_dist;
+                    b_low
+                        .cmp(&a_low)
+                        .then_with(|| b_near.cmp(&a_near))
+                        .then_with(|| dist(a.pos, p.pos).total_cmp(&dist(b.pos, p.pos)))
+                })
+        } else {
+            None
+        };
 
-        if let Some(nid) = next_mob {
-            let skill_id = pick_combat_skill(input.combat_candidates, input.basic_skill);
+        if let Some(mob) = next_mob {
+            let skill_id = pick_combat_skill_for_target(
+                state,
+                cfg,
+                mob,
+                input.combat_candidates,
+                input.basic_skill,
+            );
             actions.push(AutoAction::Attack {
-                target_id: nid,
+                target_id: mob.id,
                 skill_id,
             });
         } else if cfg.return_to_anchor && dist(p.pos, anchor) > ANCHOR_RETURN_DIST && !p.has_move_target {
@@ -698,6 +815,16 @@ mod tests {
     fn config_serde_round_trips_and_defaults_missing_fields() {
         let cfg = AutoConfig {
             radius: 900.0,
+            kill_npc: true,
+            fight_near: true,
+            fight_near_dist: 260.0,
+            keep_distance: 180.0,
+            follow_target: false,
+            anchor_radius_enabled: false,
+            over_target: true,
+            combat_skills: [101, 102, 103, 0, 0],
+            opener_skill: 201,
+            boss_skill: 301,
             hp_pct: 55,
             mp_pct: 30,
             life_val: 1200,
@@ -732,6 +859,9 @@ mod tests {
         assert_eq!(partial.hp_pct, 80);
         assert_eq!(partial.radius, AutoConfig::default().radius);
         assert_eq!(partial.pickup, PickupFilter::All);
+        assert!(partial.kill_npc);
+        assert!(!partial.over_target);
+        assert_eq!(partial.combat_skills, [0; 5]);
         assert!(partial.life_enabled);
         assert!(partial.mana_enabled);
         assert!(!partial.tp_no_blood);
@@ -848,6 +978,8 @@ mod tests {
             hp_max: 100,
             alive: true,
             is_monster: true,
+            is_boss: false,
+            is_contested: false,
         }];
         let mut inp = input(&cfg, &p, &healthy_mob, &[], &[]);
         inp.dt = 0.0625;
@@ -859,8 +991,10 @@ mod tests {
         for _ in 0..63 {
             assert!(tick(&mut st, &inp).is_empty());
         }
-        // 64th tick = 4.0s exact -> blacklisted for 12s and target cleared
-        assert_eq!(tick(&mut st, &inp), vec![AutoAction::ClearTarget]);
+        // 64th tick = 4.0s exact -> clears target, steps away, and blacklists for 12s
+        let acts = tick(&mut st, &inp);
+        assert_eq!(acts[0], AutoAction::ClearTarget);
+        assert!(matches!(acts.get(1), Some(AutoAction::MoveAway(pos)) if pos[0] < 0.0));
         assert!(st.blacklist.contains_key(&42));
         assert!((st.blacklist[&42] - BLACKLIST_TTL_SECS).abs() < 0.01);
 
@@ -873,6 +1007,8 @@ mod tests {
             hp_max: 100,
             alive: true,
             is_monster: true,
+            is_boss: false,
+            is_contested: false,
         }];
         p.attack_target = Some(99);
         let mut inp2 = input(&cfg, &p, &dying_mob, &[], &[]);
@@ -890,11 +1026,11 @@ mod tests {
         st.blacklist.insert(1, 10.0);
         let p = player();
         let npcs = [
-            AutoNpc { id: 1, pos: [10.0, 0.0], hp: 10, hp_max: 100, alive: true, is_monster: true },  // blacklisted
-            AutoNpc { id: 2, pos: [100.0, 0.0], hp: 100, hp_max: 100, alive: true, is_monster: true }, // nearer but full HP
-            AutoNpc { id: 3, pos: [250.0, 0.0], hp: 20, hp_max: 100, alive: true, is_monster: true },  // <= 20% HP priority
-            AutoNpc { id: 4, pos: [900.0, 0.0], hp: 5, hp_max: 100, alive: true, is_monster: true },   // outside radius
-            AutoNpc { id: 5, pos: [50.0, 0.0], hp: 10, hp_max: 100, alive: true, is_monster: false },  // non-monster
+            AutoNpc { id: 1, pos: [10.0, 0.0], hp: 10, hp_max: 100, alive: true, is_monster: true, is_boss: false, is_contested: false },  // blacklisted
+            AutoNpc { id: 2, pos: [100.0, 0.0], hp: 100, hp_max: 100, alive: true, is_monster: true, is_boss: false, is_contested: false }, // nearer but full HP
+            AutoNpc { id: 3, pos: [250.0, 0.0], hp: 20, hp_max: 100, alive: true, is_monster: true, is_boss: false, is_contested: false },  // <= 20% HP priority
+            AutoNpc { id: 4, pos: [900.0, 0.0], hp: 5, hp_max: 100, alive: true, is_monster: true, is_boss: false, is_contested: false },   // outside radius
+            AutoNpc { id: 5, pos: [50.0, 0.0], hp: 10, hp_max: 100, alive: true, is_monster: false, is_boss: false, is_contested: false },  // non-monster
         ];
         let inp = AutoInput {
             dt: 0.05,
@@ -941,6 +1077,119 @@ mod tests {
         p.fight_state = 1;
         let _ = tick(&mut st, &input(&cfg, &p, &[], &[], &[]));
         assert!(!st.warned_safe_zone);
+    }
+
+    #[test]
+    fn over_target_skips_contested_and_skill_rotation_supports_opener_and_boss() {
+        let mut cfg = AutoConfig::default();
+        cfg.over_target = true;
+        cfg.opener_skill = 200;
+        cfg.boss_skill = 300;
+        cfg.combat_skills = [101, 102, 0, 104, 0];
+
+        let mut st = state_on();
+        let p = player();
+        let contested = AutoNpc {
+            id: 1,
+            pos: [50.0, 0.0],
+            hp: 10,
+            hp_max: 100,
+            alive: true,
+            is_monster: true,
+            is_boss: false,
+            is_contested: true,
+        };
+        let free_mob = AutoNpc {
+            id: 2,
+            pos: [150.0, 0.0],
+            hp: 100,
+            hp_max: 100,
+            alive: true,
+            is_monster: true,
+            is_boss: false,
+            is_contested: false,
+        };
+        let boss_mob = AutoNpc {
+            id: 3,
+            pos: [200.0, 0.0],
+            hp: 1000,
+            hp_max: 1000,
+            alive: true,
+            is_monster: true,
+            is_boss: true,
+            is_contested: false,
+        };
+        let candidates = [
+            CombatCandidate { id: 200, usable: true },
+            CombatCandidate { id: 300, usable: true },
+            CombatCandidate { id: 101, usable: true },
+            CombatCandidate { id: 102, usable: false }, // unusable (weapon/horse) -> skipped
+            CombatCandidate { id: 104, usable: true },
+        ];
+
+        // OverTargetCK skips contested low-HP mob #1 and hits #2 with opener skill 200
+        let inp = AutoInput {
+            dt: 0.05,
+            config: &cfg,
+            player: &p,
+            buff_skills: &[],
+            combat_candidates: &candidates,
+            basic_skill: 53,
+            npcs: &[contested, free_mob],
+            drops: &[],
+        };
+        assert_eq!(
+            tick(&mut st, &inp),
+            vec![AutoAction::Attack { target_id: 2, skill_id: 200 }]
+        );
+
+        // Next attacks on same target #2 cycle usable combat_skills: 101 -> 104 (skipping unusable 102)
+        assert_eq!(pick_combat_skill_for_target(&mut st, &cfg, &free_mob, &candidates, 53), 101);
+        assert_eq!(pick_combat_skill_for_target(&mut st, &cfg, &free_mob, &candidates, 53), 104);
+
+        // Boss target uses boss_skill 300 directly
+        assert_eq!(pick_combat_skill_for_target(&mut st, &cfg, &boss_mob, &candidates, 53), 300);
+    }
+
+    #[test]
+    fn keep_distance_moves_away_and_anchor_radius_flag_switches_center() {
+        let mut cfg = AutoConfig::default();
+        cfg.keep_distance = 200.0;
+        let mut st = state_on(); // anchor at [0, 0]
+        let mut p = player();
+        p.attack_target = Some(10);
+        let close_mob = AutoNpc {
+            id: 10,
+            pos: [50.0, 0.0],
+            hp: 100,
+            hp_max: 100,
+            alive: true,
+            is_monster: true,
+            is_boss: false,
+            is_contested: false,
+        };
+        let acts = tick(&mut st, &input(&cfg, &p, &[close_mob], &[], &[]));
+        assert!(matches!(acts.as_slice(), [AutoAction::MoveAway(pos)] if pos[0] < 0.0));
+
+        // Disabling anchor_radius centers search on player position instead of anchor [0, 0]
+        cfg.anchor_radius_enabled = false;
+        cfg.radius = 200.0;
+        p.attack_target = None;
+        p.pos = [1000.0, 0.0];
+        let far_mob = AutoNpc {
+            id: 20,
+            pos: [1100.0, 0.0],
+            hp: 100,
+            hp_max: 100,
+            alive: true,
+            is_monster: true,
+            is_boss: false,
+            is_contested: false,
+        };
+        assert_eq!(
+            tick(&mut st, &input(&cfg, &p, &[far_mob], &[], &[])),
+            vec![AutoAction::Attack { target_id: 20, skill_id: 53 }]
+        );
     }
 
     #[test]

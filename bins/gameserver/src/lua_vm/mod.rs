@@ -432,6 +432,8 @@ pub struct ScriptOutcome {
     pub durability_updates: Vec<(i32, i32)>,
     /// `(skill_id, level, frames, state_type, keep_on_death)` skill states applied via `AddSkillState`.
     pub skill_states: Vec<(i32, i32, i32, i32, bool)>,
+    /// `(skill_id, level)` skills cast via `CastSkill` (`0x081207d0`, e.g. Pháo Hoa / Hoa hồng).
+    pub cast_skills: Vec<(u16, i32)>,
     /// `(event_type, callback)` registered via `AddPlayerEvent`.
     pub player_events: Vec<(i32, String)>,
     /// `(title, prompt, callback)` for `GiveItemUI`.
@@ -1131,6 +1133,7 @@ fn register_jx_api(st: &LuaState) {
         ("AddVerItem", cb_add_ver_item),
         ("SetCurDurability", cb_set_cur_durability),
         ("AddSkillState", cb_add_skill_state),
+        ("CastSkill", cb_cast_skill),
         ("AddPlayerEvent", cb_add_player_event),
         ("GiveItemUI", cb_give_item_ui),
         ("GetGiveItemUnit", cb_get_give_item_unit),

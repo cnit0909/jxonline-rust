@@ -1433,12 +1433,17 @@ fn spawn_skill_missiles_inner(
         };
         let mid = if drawn { NEXT_MISSILE_ID.fetch_add(1, Ordering::Relaxed) } else { 0 };
         if drawn {
+            let (vx, vy) = if sdef.missle_move_kind == 0 {
+                (0.0, 0.0)
+            } else {
+                (ca * speed, sa * speed)
+            };
             let line = format!(
                 "mnew {mid} {caster} {skill_id} {skill_lv} {} {} {:.2} {:.2} {}",
                 sx.round() as i32,
                 sy.round() as i32,
-                ca * speed,
-                sa * speed,
+                vx,
+                vy,
                 sdef.missle_move_kind,
             );
             // What the client needs to fly the same path: whom to follow, orbit radius (+ = live caster),

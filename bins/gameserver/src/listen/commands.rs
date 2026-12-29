@@ -138,7 +138,14 @@ fn execute_magic_script_item(
         Ok(r) => r,
         Err(e) => return Err(format!("fail lua {}\n", clean_line(&e))),
     };
-    let (out, other_deliveries) = {
+    let timed_states: Vec<(u16, i32, i32)> = outcome
+        .skill_states
+        .iter()
+        .filter(|&&(sid, _, frames, _, _)| sid > 0 && sid <= u16::MAX as i32 && frames > 0)
+        .map(|&(sid, lv, frames, _, _)| (sid as u16, lv, frames))
+        .collect();
+    let cast_skills = outcome.cast_skills.clone();
+    let (out, other_deliveries, cast_origin) = {
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(role) = accounts.get_mut(name).and_then(|a| a.role.as_mut()) else {
             return Err("fail enter first\n".to_string());
@@ -176,23 +183,75 @@ fn execute_magic_script_item(
             &world.next_uid,
             &mut out,
         );
-        if consumed {
-            if !out.lines().any(|l| l.starts_with("stat ")) {
+        // Apply timed Lua stat bonuses for buff items (e.g. Phi Tốc hoàn 261 -> attackspeed_v = 50).
+        let mut bonuses_changed = false;
+        for &(sid, lv, _) in &timed_states {
+            if let Some(sdef) = world.player_tables.skill_def(sid) {
+                let attrs = skill_attribs(world, sdef, lv.max(1));
+                let (bonus, _) = crate::aura::extract_timed_bonus_from_attrs(&attrs);
+                if bonus != crate::player::AuraStateBonus::default() {
+                    role.stats.set_aura_bonus(sid, bonus);
+                    bonuses_changed = true;
+                }
+            }
+        }
+        if bonuses_changed {
+            role.stats.recalc_equip_bonuses(&world.player_tables);
+            role.stat_dirty = true;
+        }
+        if consumed || bonuses_changed {
+            if !out.lines().any(|l| l.starts_with("stat ")) || bonuses_changed {
                 out.push_str(&role.stats.stat_line(&world.player_tables));
             }
-            if !out.contains("inv_end\n") {
+            if consumed && !out.contains("inv_end\n") {
                 out.push_str(&role.stats.inv_lines());
             }
         }
+        let cast_origin = (role.world, role.x, role.y);
         out.push_str(ok_line);
         if prev_world != role.world {
             world.modules.on_map_change(world, &mut accounts, name);
         }
         let other_deliveries =
             apply_other_script_players_locked(world, &mut accounts, &script, snap.others);
-        (out, other_deliveries)
+        (out, other_deliveries, cast_origin)
     };
     deliver_other_script_players(world, other_deliveries);
+    if !cast_skills.is_empty() {
+        let (cw, cx, cy) = cast_origin;
+        let now = world.frames.load(Ordering::Relaxed);
+        let zero_dmg = crate::player::EvaluatedSkillDamage::default();
+        let zero_ar = crate::player::AttackRatingSnapshot { base: 0, percent: 0 };
+        for (sid, lv) in cast_skills {
+            if let Some(sdef) = world.player_tables.skill_def(sid) {
+                spawn_skill_missiles(
+                    world,
+                    name,
+                    cw,
+                    sid,
+                    cx,
+                    cy,
+                    cx,
+                    cy,
+                    cx,
+                    cy,
+                    None,
+                    lv.max(1),
+                    sdef,
+                    zero_ar,
+                    now,
+                    false,
+                    0,
+                    0,
+                    None,
+                    &zero_dmg,
+                    [0; 3],
+                    0,
+                    now,
+                );
+            }
+        }
+    }
     Ok(out)
 }
 

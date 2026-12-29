@@ -54,6 +54,8 @@ fn snapshot_npcs(sc: &ScenarioWorld) -> Vec<AutoNpc> {
             hp_max: n.hp_max,
             alive: n.hp > 0,
             is_monster: true,
+            is_boss: false,
+            is_contested: false,
         })
         .collect()
 }

@@ -109,3 +109,38 @@ fn scenario_active_buffs_shaolin_gaibang_kunlun_306_320_335_338() {
     println!("{}", report.to_markdown());
     report.assert_all_passed();
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_special_skills_phi_toc_phao_hoa_rose() {
+    let Some(sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("Kỹ năng đặc biệt: Phi Tốc hoàn (261), Pháo Hoa (251), Vòng tròn hoa hồng (688)");
+
+    // 1. Phi Tốc hoàn (261, feisu-wan.lua) yields attackspeed_v = 50 for 5400 frames.
+    let s261 = sc.world.player_tables.skill_def(261).expect("skill 261");
+    let a261 = skill_attribs(&sc.world, s261, 1);
+    let (b261, f261) = crate::aura::extract_timed_bonus_from_attrs(&a261);
+    report.record(
+        "Phi Tốc hoàn (261) trả attackspeed_v=50 trong 5400 frame",
+        "attack_speed=50, frames=5400",
+        format!("attack_speed={}, frames={f261}", b261.attack_speed),
+        b261.attack_speed == 50 && f261 == 5400,
+        String::new(),
+    );
+
+    // 2. Pháo Hoa (251) and Vòng tròn hoa hồng (688) exist in skills.txt with expected MoveKind.
+    let s251 = sc.world.player_tables.skill_def(251).expect("skill 251");
+    let s688 = sc.world.player_tables.skill_def(688).expect("skill 688");
+    report.record(
+        "Pháo Hoa (251) MoveKind=0 và Vòng tròn hoa hồng (688) MoveKind=4",
+        "251.mk=0, 688.mk=4",
+        format!("251.mk={}, 688.mk={}", s251.missle_move_kind, s688.missle_move_kind),
+        s251.missle_move_kind == 0 && s688.missle_move_kind == 4,
+        String::new(),
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}

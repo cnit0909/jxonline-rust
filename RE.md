@@ -1935,6 +1935,17 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 
 ---
 
+## Phần 37 - Auto chiến đấu: phạm vi, chọn mục tiêu và thứ tự chiêu (`#677`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 3: `Chiến đấu`) của VLOFFLINE:
+
+- **Phạm vi & di chuyển:** `kill_npc` (`KillNpcCK`), `radius` (`RadiusEdit`), `fight_near` / `fight_near_dist` (`FightNearCK` / `FightNearEdit` - ưu tiên quái gần người chơi), `keep_distance` (`DistanceEdit` - tự lùi giữ khoảng cách khi đánh xa), `follow_target` (`FollowTargetCK`), `anchor_radius_enabled` (`QuanhDiemCK` / `AnchorRadius` - chọn tâm quét là tâm bãi hay vị trí hiện tại).
+- **Bỏ qua mục tiêu bận (`OverTargetCK`):** khi bật, bỏ qua quái có `is_contested == true` (đã có người chơi khác đang đánh).
+- **Thứ tự chiêu (`VTCombat`):** tối đa 5 chiêu xoay vòng (`combat_skills: [u16; 5]`), cộng `opener_skill` (đánh 1 lần khi gặp mục tiêu mới) và `boss_skill` (ưu tiên khi `is_boss`). Mỗi chiêu đều giữ kiểm tra vũ khí và cưỡi ngựa; UI chỉ liệt kê kỹ năng chiến đấu đã học và `req_level <= 90` (phạm vi SHXT).
+- **Xử lý quái kẹt (`QuaiKet`):** khi máu quái không đổi đủ `4.0s` và `> 10%`, phát `AutoAction::ClearTarget` + `AutoAction::MoveAway` (lùi `120px` ngược hướng quái) rồi đưa vào blacklist `12s`; quái còn `<= 10%` máu thì tiếp tục đánh.
+
+---
+
 ## Phần 43 - Auto đi giữa các map (`jx-nav::world_graph`, `#683`)
 
 - Đặt đồ thị map dùng chung trong `crates/jx-nav/src/world_graph.rs` để cả Auto (`#683`) và Simbot (`#661`) tái sử dụng trực tiếp.
