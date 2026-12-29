@@ -8,7 +8,5 @@ license = "MIT"
 build = "../../bins/gameserver/build.rs"
 
 [dependencies]
-jx-combat = { path = "../jx-combat" }
-jx-data = { path = "../jx-data" }
 jx-item = { path = "../jx-item" }
 jx-player = { path = "../jx-player" }

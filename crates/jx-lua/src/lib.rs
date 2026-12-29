@@ -2,6 +2,7 @@
 //! calls Lua links this one: `use jx_lua as _;`.
 
 pub mod compat;
+pub mod vm;
 
 #[cfg(test)]
 mod tests {

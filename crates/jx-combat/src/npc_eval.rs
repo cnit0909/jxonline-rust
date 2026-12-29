@@ -1,90 +1,12 @@
 //! Evaluates `NpcS.txt` level formulas via `\script\npclevelscript\*.lua`.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_char, c_int, c_void, CString};
-use std::ptr;
+use std::ffi::CStr;
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 
 use jx_data::DataRoot;
-use jx_lua::compat::{lua4_compat_source, LUA4_PRELUDE};
-
-const LUA_TFUNCTION: c_int = 6;
-
-extern "C" {
-    fn luaL_newstate() -> *mut c_void;
-    fn luaL_openlibs(l: *mut c_void);
-    fn lua_close(l: *mut c_void);
-    fn luaL_loadbufferx(
-        l: *mut c_void,
-        buff: *const c_char,
-        sz: usize,
-        name: *const c_char,
-        mode: *const c_char,
-    ) -> c_int;
-    fn lua_pcallk(
-        l: *mut c_void,
-        nargs: c_int,
-        nresults: c_int,
-        errfunc: c_int,
-        ctx: isize,
-        k: *const c_void,
-    ) -> c_int;
-    fn lua_getglobal(l: *mut c_void, name: *const c_char) -> c_int;
-    fn lua_pushlstring(l: *mut c_void, s: *const c_char, len: usize) -> *const c_char;
-    fn lua_pushinteger(l: *mut c_void, n: i64);
-    fn lua_pushnumber(l: *mut c_void, n: f64);
-    fn lua_tonumberx(l: *mut c_void, idx: c_int, isnum: *mut c_int) -> f64;
-    fn lua_settop(l: *mut c_void, idx: c_int);
-}
-
-struct NpcLua(*mut c_void);
-
-impl NpcLua {
-    fn new() -> Option<Self> {
-        let ptr = unsafe { luaL_newstate() };
-        if ptr.is_null() {
-            return None;
-        }
-        unsafe { luaL_openlibs(ptr) };
-        let st = Self(ptr);
-        st.exec_raw("jx_prelude", LUA4_PRELUDE).ok()?;
-        Some(st)
-    }
-
-    fn exec_raw(&self, name: &str, code: &str) -> Result<(), ()> {
-        let cname = CString::new(format!("@{name}")).map_err(|_| ())?;
-        unsafe {
-            let rc = luaL_loadbufferx(
-                self.0,
-                code.as_ptr() as *const c_char,
-                code.len(),
-                cname.as_ptr(),
-                ptr::null(),
-            );
-            if rc != 0 {
-                lua_settop(self.0, -2);
-                return Err(());
-            }
-            if lua_pcallk(self.0, 0, 0, 0, 0, ptr::null()) != 0 {
-                lua_settop(self.0, -2);
-                return Err(());
-            }
-        }
-        Ok(())
-    }
-
-    fn exec_chunk(&self, name: &str, code: &str) -> Result<(), ()> {
-        let rewritten = lua4_compat_source(code);
-        self.exec_raw(name, &rewritten)
-    }
-}
-
-impl Drop for NpcLua {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { lua_close(self.0) };
-        }
-    }
-}
+use jx_lua::vm::MiniLua;
 
 #[derive(Clone, Copy, Debug)]
 pub struct NpcFormulaParams {
@@ -114,7 +36,38 @@ pub struct NpcFormulaParams {
     pub max_dmg_p3: f64,
 }
 
-#[derive(Clone, Debug)]
+impl NpcFormulaParams {
+    fn key(&self) -> [u64; 24] {
+        [
+            self.exp_param.to_bits(),
+            self.exp_p1.to_bits(),
+            self.exp_p2.to_bits(),
+            self.exp_p3.to_bits(),
+            self.life_param.to_bits(),
+            self.life_p1.to_bits(),
+            self.life_p2.to_bits(),
+            self.life_p3.to_bits(),
+            self.ar_param.to_bits(),
+            self.ar_p1.to_bits(),
+            self.ar_p2.to_bits(),
+            self.ar_p3.to_bits(),
+            self.def_param.to_bits(),
+            self.def_p1.to_bits(),
+            self.def_p2.to_bits(),
+            self.def_p3.to_bits(),
+            self.min_dmg_param.to_bits(),
+            self.min_dmg_p1.to_bits(),
+            self.min_dmg_p2.to_bits(),
+            self.min_dmg_p3.to_bits(),
+            self.max_dmg_param.to_bits(),
+            self.max_dmg_p1.to_bits(),
+            self.max_dmg_p2.to_bits(),
+            self.max_dmg_p3.to_bits(),
+        ]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NpcLevelDataParams {
     pub life_replenish: String,
     pub fire_resist: String,
@@ -153,10 +106,12 @@ pub struct NpcComputedStats {
     pub poison_res: i32,
 }
 
-/// Evaluates `NpcS.txt` level formulas via `\script\npclevelscript\*.lua` (cached per script file).
+type EvalCacheKey = (Vec<PathBuf>, String, i32, i32, [u64; 24], NpcLevelDataParams);
+
+/// Evaluates `NpcS.txt` level formulas via `\script\npclevelscript\*.lua` (cached per script and globally by inputs).
 pub struct NpcLevelScriptEvaluator<'a> {
     root: &'a DataRoot,
-    states: HashMap<String, Option<NpcLua>>,
+    states: HashMap<String, Option<MiniLua>>,
 }
 
 fn extract_include_paths(code: &str) -> Vec<String> {
@@ -219,16 +174,31 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
         p: &NpcFormulaParams,
         ld: &NpcLevelDataParams,
     ) -> NpcComputedStats {
+        static KNOWN: LazyLock<Mutex<HashMap<EvalCacheKey, NpcComputedStats>>> =
+            LazyLock::new(Mutex::default);
+
         let lv = level.max(1);
         let key = script_vpath.trim().replace('/', "\\").to_ascii_lowercase();
+        let cache_key = (
+            self.root.folders().map(|dir| dir.to_path_buf()).collect(),
+            key.clone(),
+            series,
+            lv,
+            p.key(),
+            ld.clone(),
+        );
+        if let Some(&cached) = KNOWN.lock().expect("npc eval cache").get(&cache_key) {
+            return cached;
+        }
+
         let state = if key.is_empty() {
             None
         } else {
             if !self.states.contains_key(&key) {
                 let loaded = self.load_level_script(script_vpath);
-                self.states.insert(key.clone(), loaded);
+                self.states.insert(key, loaded);
             }
-            self.states.get(&key).and_then(|o| o.as_ref())
+            self.states.get(&cache_key.1).and_then(|o| o.as_ref())
         };
 
         let eval_field = |style: &str, param: f64, p1: f64, p2: f64, p3: f64| -> i32 {
@@ -255,38 +225,29 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
             }
         };
 
-        let hp_max = eval_field("Life", p.life_param, p.life_p1, p.life_p2, p.life_p3).max(1);
-        let exp = eval_field("Exp", p.exp_param, p.exp_p1, p.exp_p2, p.exp_p3).max(0);
-        let ar = eval_field("AttackRating", p.ar_param, p.ar_p1, p.ar_p2, p.ar_p3).max(1);
-        let def = eval_field("Defense", p.def_param, p.def_p1, p.def_p2, p.def_p3).max(0);
         let min_dmg = eval_field("MinDamage", p.min_dmg_param, p.min_dmg_p1, p.min_dmg_p2, p.min_dmg_p3).max(0);
-        let max_dmg = eval_field("MaxDamage", p.max_dmg_param, p.max_dmg_p1, p.max_dmg_p2, p.max_dmg_p3).max(min_dmg);
-        let life_replenish = eval_level_data("LifeReplenish", &ld.life_replenish);
-        let fire_res = eval_level_data("FireResist", &ld.fire_resist);
-        let cold_res = eval_level_data("ColdResist", &ld.cold_resist);
-        let light_res = eval_level_data("LightResist", &ld.light_resist);
-        let poison_res = eval_level_data("PoisonResist", &ld.poison_resist);
-        let phys_res = eval_level_data("PhysicsResist", &ld.physics_resist);
-        NpcComputedStats {
-            hp_max,
-            exp,
-            ar,
-            def,
+        let computed = NpcComputedStats {
+            hp_max: eval_field("Life", p.life_param, p.life_p1, p.life_p2, p.life_p3).max(1),
+            exp: eval_field("Exp", p.exp_param, p.exp_p1, p.exp_p2, p.exp_p3).max(0),
+            ar: eval_field("AttackRating", p.ar_param, p.ar_p1, p.ar_p2, p.ar_p3).max(1),
+            def: eval_field("Defense", p.def_param, p.def_p1, p.def_p2, p.def_p3).max(0),
             min_dmg,
-            max_dmg,
-            life_replenish,
-            phys_res,
-            fire_res,
-            cold_res,
-            light_res,
-            poison_res,
-        }
+            max_dmg: eval_field("MaxDamage", p.max_dmg_param, p.max_dmg_p1, p.max_dmg_p2, p.max_dmg_p3).max(min_dmg),
+            life_replenish: eval_level_data("LifeReplenish", &ld.life_replenish),
+            fire_res: eval_level_data("FireResist", &ld.fire_resist),
+            cold_res: eval_level_data("ColdResist", &ld.cold_resist),
+            light_res: eval_level_data("LightResist", &ld.light_resist),
+            poison_res: eval_level_data("PoisonResist", &ld.poison_resist),
+            phys_res: eval_level_data("PhysicsResist", &ld.physics_resist),
+        };
+        KNOWN.lock().expect("npc eval cache").insert(cache_key, computed);
+        computed
     }
 
-    fn load_level_script(&self, vpath: &str) -> Option<NpcLua> {
+    fn load_level_script(&self, vpath: &str) -> Option<MiniLua> {
         let code = self.root.read_text(vpath).ok()?;
-        let st = NpcLua::new()?;
-        let _ = st.exec_chunk("include_noop", "function Include() end");
+        let st = MiniLua::new()?;
+        let _ = st.exec_raw("include_noop", "function Include() end");
         let mut visited = HashSet::new();
         visited.insert(vpath.trim().replace('/', "\\").to_ascii_lowercase());
         let mut stack = extract_include_paths(&code);
@@ -310,36 +271,28 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
 }
 
 fn call_get_npc_level_data(
-    st: &NpcLua,
+    st: &MiniLua,
     series: i32,
     level: i32,
     style: &str,
     param_str: &str,
 ) -> Option<f64> {
-    let cname = CString::new("GetNpcLevelData").unwrap();
-    unsafe {
-        let ty = lua_getglobal(st.0, cname.as_ptr());
-        if ty != LUA_TFUNCTION {
-            lua_settop(st.0, -2);
-            return None;
-        }
-        lua_pushinteger(st.0, series as i64);
-        lua_pushinteger(st.0, level as i64);
-        lua_pushlstring(st.0, style.as_ptr() as *const c_char, style.len());
-        lua_pushlstring(st.0, param_str.as_ptr() as *const c_char, param_str.len());
-        if lua_pcallk(st.0, 4, 1, 0, 0, ptr::null()) != 0 {
-            lua_settop(st.0, -2);
-            return None;
-        }
-        let mut ok: c_int = 0;
-        let val = lua_tonumberx(st.0, -1, &mut ok);
-        lua_settop(st.0, -2);
-        (ok != 0).then_some(val)
+    let cname = CStr::from_bytes_with_nul(b"GetNpcLevelData\0").ok()?;
+    if !st.push_global_fn(cname) {
+        return None;
     }
+    st.push_int(series as i64);
+    st.push_int(level as i64);
+    st.push_str(style);
+    st.push_str(param_str);
+    if !st.call_one(4) {
+        return None;
+    }
+    st.pop_num()
 }
 
 fn call_get_npc_key_data(
-    st: &NpcLua,
+    st: &MiniLua,
     series: i32,
     level: i32,
     style: &str,
@@ -347,26 +300,18 @@ fn call_get_npc_key_data(
     p2: f64,
     p3: f64,
 ) -> Option<f64> {
-    let cname = CString::new("GetNpcKeyData").unwrap();
-    unsafe {
-        let ty = lua_getglobal(st.0, cname.as_ptr());
-        if ty != LUA_TFUNCTION {
-            lua_settop(st.0, -2);
-            return None;
-        }
-        lua_pushinteger(st.0, series as i64);
-        lua_pushinteger(st.0, level as i64);
-        lua_pushlstring(st.0, style.as_ptr() as *const c_char, style.len());
-        lua_pushnumber(st.0, p1);
-        lua_pushnumber(st.0, p2);
-        lua_pushnumber(st.0, p3);
-        if lua_pcallk(st.0, 6, 1, 0, 0, ptr::null()) != 0 {
-            lua_settop(st.0, -2);
-            return None;
-        }
-        let mut ok: c_int = 0;
-        let val = lua_tonumberx(st.0, -1, &mut ok);
-        lua_settop(st.0, -2);
-        (ok != 0).then_some(val)
+    let cname = CStr::from_bytes_with_nul(b"GetNpcKeyData\0").ok()?;
+    if !st.push_global_fn(cname) {
+        return None;
     }
+    st.push_int(series as i64);
+    st.push_int(level as i64);
+    st.push_str(style);
+    st.push_num(p1);
+    st.push_num(p2);
+    st.push_num(p3);
+    if !st.call_one(6) {
+        return None;
+    }
+    st.pop_num()
 }

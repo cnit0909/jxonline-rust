@@ -2966,8 +2966,6 @@ version = "0.1.0"
 name = "jx-pk"
 version = "0.1.0"
 dependencies = [
- "jx-combat",
- "jx-data",
  "jx-item",
  "jx-player",
 ]
