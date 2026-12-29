@@ -314,7 +314,7 @@ fn apply_evaluated_attrib(ev: &mut EvaluatedSkillLevel, name: &str, v1: i32, v2:
         "skill_eventskilllevel" => ev.event_level = v1,
         "skill_showevent" => ev.show_event = v1,
         "skill_startevent" | "skill_flyevent" | "skill_collideevent" | "skill_vanishedevent" => {
-            if v1 != 0 && v3 > 0 {
+            if v1 > 0 && v3 > 0 {
                 ev.events.push(v3 as u16);
             }
         }
@@ -977,6 +977,18 @@ mod tests {
                 "skill 630 lv {level} missing {line:?}: {tip:#?}"
             );
         }
+    }
+
+    #[test]
+    fn event_skills_in_tooltip_require_positive_flag_781() {
+        let mut ev = EvaluatedSkillLevel::default();
+        for name in ["skill_startevent", "skill_flyevent", "skill_collideevent", "skill_vanishedevent"] {
+            apply_evaluated_attrib(&mut ev, name, -1, 0, 100);
+            apply_evaluated_attrib(&mut ev, name, 0, 0, 101);
+        }
+        assert!(ev.events.is_empty(), "v1 <= 0 must not add child skills: {:?}", ev.events);
+        apply_evaluated_attrib(&mut ev, "skill_collideevent", 1, 0, 389);
+        assert_eq!(ev.events, vec![389]);
     }
 
     #[test]

@@ -172,6 +172,10 @@ pub struct SkillStateData {
     pub skill_id: u16,
     pub level: i32,
     pub remaining_frames: i32,
+    #[serde(default)]
+    pub state_type: i32,
+    #[serde(default)]
+    pub keep_on_death: bool,
 }
 
 fn default_last_faction() -> i32 {

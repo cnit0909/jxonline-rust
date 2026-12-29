@@ -17,29 +17,7 @@ use crate::map_spawns::PlacedNpcs;
 use crate::region::{load_map, LoadedMap};
 use crate::world::WorldSlot;
 
-/// A region or a cell of a map: map, x, y.
-pub(crate) type CellKey = (i32, i32, i32);
-pub(crate) type SafeCells = HashSet<(i32, i32)>;
-
-/// A table that can be asked for one entry. A rule of the game takes this, and not the kind of table.
-pub(crate) trait Lookup<K, V> {
-    fn get(&self, key: &K) -> Option<&V>;
-    /// True when the table can never give an entry.
-    fn is_empty(&self) -> bool;
-    fn contains_key(&self, key: &K) -> bool {
-        self.get(key).is_some()
-    }
-}
-
-impl<K: Eq + Hash, V> Lookup<K, V> for HashMap<K, V> {
-    fn get(&self, key: &K) -> Option<&V> {
-        self.get(key)
-    }
-
-    fn is_empty(&self) -> bool {
-        self.is_empty()
-    }
-}
+pub(crate) use jx_combat::lookup::{CellKey, Lookup, SafeCells};
 
 /// The entries of the maps that were read at the start, and of the maps that open late.
 pub(crate) struct ByMap<K, V> {

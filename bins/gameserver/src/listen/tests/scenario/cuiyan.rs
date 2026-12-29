@@ -265,3 +265,56 @@ fn scenario_pve_pvp_cuiyan_skills_131() {
 
     report.assert_all_passed();
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_cuiyan_child_events_336_337_131() {
+    let Some(sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("Thúy Yên: sự kiện kỹ năng con 336->382 và 337->338 (#131)");
+    let root = sc.world.root.lock().unwrap();
+
+    // 336 -> 382 (CollideEvent) off at lv 10, on at lv 11 and 20
+    let s336_10 = sc.world.player_tables.skill_def(336).unwrap().resolved_at_level(&root, 10);
+    let s336_11 = sc.world.player_tables.skill_def(336).unwrap().resolved_at_level(&root, 11);
+    let s336_20 = sc.world.player_tables.skill_def(336).unwrap().resolved_at_level(&root, 20);
+    let ok_336 = s336_10.event_skill_for(crate::player::MissleEventKind::Collide, 10).is_none()
+        && s336_11.event_skill_for(crate::player::MissleEventKind::Collide, 11) == Some((382, 11))
+        && s336_20.event_skill_for(crate::player::MissleEventKind::Collide, 20) == Some((382, 20));
+    report.record(
+        "CollideEvent 336 -> 382 tắt ở cấp 10, bật ở cấp 11/20",
+        "lv10=None, lv11=(382,11), lv20=(382,20)",
+        format!(
+            "lv10={:?}, lv11={:?}, lv20={:?}",
+            s336_10.event_skill_for(crate::player::MissleEventKind::Collide, 10),
+            s336_11.event_skill_for(crate::player::MissleEventKind::Collide, 11),
+            s336_20.event_skill_for(crate::player::MissleEventKind::Collide, 20)
+        ),
+        ok_336,
+        String::new(),
+    );
+
+    // 337 -> 338 (FlyEvent) off at lv 10, on at lv 11 and 20
+    let s337_10 = sc.world.player_tables.skill_def(337).unwrap().resolved_at_level(&root, 10);
+    let s337_11 = sc.world.player_tables.skill_def(337).unwrap().resolved_at_level(&root, 11);
+    let s337_20 = sc.world.player_tables.skill_def(337).unwrap().resolved_at_level(&root, 20);
+    let ok_337 = s337_10.event_skill_for(crate::player::MissleEventKind::Fly, 10).is_none()
+        && s337_11.event_skill_for(crate::player::MissleEventKind::Fly, 11) == Some((338, 11))
+        && s337_20.event_skill_for(crate::player::MissleEventKind::Fly, 20) == Some((338, 20));
+    report.record(
+        "FlyEvent 337 -> 338 tắt ở cấp 10, bật ở cấp 11/20",
+        "lv10=None, lv11=(338,11), lv20=(338,20)",
+        format!(
+            "lv10={:?}, lv11={:?}, lv20={:?}",
+            s337_10.event_skill_for(crate::player::MissleEventKind::Fly, 10),
+            s337_11.event_skill_for(crate::player::MissleEventKind::Fly, 11),
+            s337_20.event_skill_for(crate::player::MissleEventKind::Fly, 20)
+        ),
+        ok_337,
+        String::new(),
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}

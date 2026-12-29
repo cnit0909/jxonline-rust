@@ -23,6 +23,7 @@ pub(crate) enum EndReason {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NewMissile {
     pub mid: u32,
+    pub caster: u32,
     pub skill_id: u16,
     pub start: Vec2,
     /// Scene px per tick.
@@ -31,11 +32,13 @@ pub(crate) struct NewMissile {
     /// Ticks before the flight starts, then ticks of flight.
     pub delay: f32,
     pub life: f32,
-    /// Id of the NPC to follow (`MOVE_FOLLOW`) or first height speed (`MOVE_PARABOLA`).
+    /// Id of the NPC to follow (`MOVE_FOLLOW`), orbit radius (`MOVE_CIRCLE`, `+` tracks live caster),
+    /// or first height speed (`MOVE_PARABOLA`).
     pub arg: i64,
 }
 
 /// `eMissleMoveKind` of the original, as in the gameserver.
+const MOVE_CIRCLE: i32 = 3;
 const MOVE_FOLLOW: i32 = 5;
 const MOVE_PARABOLA: i32 = 7;
 const MOVE_ROLL_BACK: i32 = 100;
@@ -64,6 +67,40 @@ impl NewMissile {
     fn heading(&self, ticks: f32) -> Vec2 {
         let back = self.move_kind == MOVE_ROLL_BACK && self.flown(ticks) > self.turn();
         if back { -self.vel } else { self.vel }
+    }
+
+    /// Scene position and tangent heading for a `MOVE_CIRCLE` (`MoveKind = 3`) missile
+    /// (`KMissle::OnFly` / `KMissle::GetRelativePos` `0x0808c030`, e.g. Ngũ Độc 384).
+    /// Positive `arg` encodes `orbit_radius` tracking the caster's live position (`RelativePosType == 2`);
+    /// negative `arg` encodes `-orbit_radius` orbiting around a fixed center.
+    fn orbit(&self, ticks: f32, caster_pos: Option<Vec2>) -> (Vec2, Vec2) {
+        let flown = self.flown(ticks);
+        let speed = self.vel.length();
+        let orbit_r = if self.arg != 0 {
+            self.arg.unsigned_abs() as f32
+        } else {
+            speed.max(16.0)
+        };
+        let init_angle = if speed > 1e-4 {
+            self.vel.y.atan2(self.vel.x)
+        } else {
+            0.0
+        };
+        let center = if self.arg > 0 {
+            caster_pos.unwrap_or(self.start)
+        } else {
+            self.start - Vec2::new(init_angle.cos(), init_angle.sin()) * orbit_r
+        };
+        let angular = if orbit_r > 1.0 {
+            (speed.max(1.0) / orbit_r).min(0.45)
+        } else {
+            0.20
+        };
+        let angle = init_angle + angular * flown;
+        let (sa, ca) = angle.sin_cos();
+        let at = center + Vec2::new(ca, sa) * orbit_r;
+        let heading = Vec2::new(-sa, ca) * speed.max(1.0);
+        (at, heading)
     }
 
     /// Frame of a sprite that plays once: its frames share the whole flight, whatever the
@@ -108,6 +145,7 @@ impl MissileOp {
         match *parts.first()? {
             "mnew" => Some(Self::New(NewMissile {
                 mid: parts.get(1)?.parse().ok()?,
+                caster: parts.get(2)?.parse().ok()?,
                 skill_id: parts.get(3)?.parse().ok()?,
                 start: Vec2::new(num(5)?, num(6)?),
                 vel: Vec2::new(num(7)?, num(8)?),
@@ -294,7 +332,23 @@ pub(crate) fn tick_server_missiles(
             return true;
         }
         let (mut at, mut heading) = (m.new.position(ticks), m.new.heading(ticks));
-        if m.new.move_kind == MOVE_FOLLOW {
+        if m.new.move_kind == MOVE_CIRCLE {
+            let caster_pos = if m.new.arg > 0 {
+                let cid = m.new.caster;
+                if cid == crate::fnv1a_acct(&form.account) {
+                    player_q.single().ok().map(|p| p.pos)
+                } else {
+                    remote
+                        .render_positions
+                        .get(&cid)
+                        .or_else(|| remote.positions.get(&cid))
+                        .copied()
+                }
+            } else {
+                None
+            };
+            (at, heading) = m.new.orbit(ticks, caster_pos);
+        } else if m.new.move_kind == MOVE_FOLLOW {
             let step = m.new.flown(ticks) - m.new.flown(ticks - dt * GAME_FPS);
             let id = m.new.arg;
             let target = if id > 0 {
@@ -492,5 +546,25 @@ mod tests {
             parse("mend 11 760 1040 hit"),
             Some(MissileOp::End { mid: 11, at: Vec2::new(760.0, 1040.0), reason: EndReason::Hit })
         );
+    }
+
+    #[test]
+    fn a_circle_missile_orbits_live_caster_and_fixed_center() {
+        // Ngũ Độc 384 (MoveKind=3, RelativePosType=2): arg = +16 tracks caster's live position.
+        let m = new("mnew 21 555 384 20 1000 1000 16.00 0.00 3 5 36 16");
+        assert_eq!((m.caster, m.move_kind, m.arg), (555, MOVE_CIRCLE, 16));
+        let (p0, _) = m.orbit(5.0, Some(Vec2::new(1000.0, 1000.0)));
+        assert!((p0 - Vec2::new(1016.0, 1000.0)).length() < 1e-3);
+        // Caster moves to (1200, 1100); after 4 ticks, missile must orbit around the new caster pos at r=16.
+        let moved = Vec2::new(1200.0, 1100.0);
+        let (p4, h4) = m.orbit(9.0, Some(moved));
+        assert!(((p4 - moved).length() - 16.0).abs() < 1e-3, "must stay on r=16 circle around live caster: {p4}");
+        assert!(p4.y > moved.y, "angle advances counter-clockwise");
+        assert!(h4.length() > 1.0);
+
+        // Fixed-center circle (arg < 0): stays around initial center regardless of caster movement.
+        let fixed = new("mnew 22 555 384 20 1048 1000 16.00 0.00 3 0 36 -48");
+        let (pf, _) = fixed.orbit(3.0, Some(Vec2::new(9999.0, 9999.0)));
+        assert!(((pf - Vec2::new(1000.0, 1000.0)).length() - 48.0).abs() < 1e-3);
     }
 }

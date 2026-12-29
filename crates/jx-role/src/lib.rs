@@ -327,6 +327,8 @@ mod tests {
             skill_id: 441,
             level: 1,
             remaining_frames: 64800,
+            state_type: 0,
+            keep_on_death: false,
         }];
         let back: RoleData = serde_json::from_str(&serde_json::to_string(&role).unwrap()).unwrap();
         assert_eq!(back.skill_states, role.skill_states);

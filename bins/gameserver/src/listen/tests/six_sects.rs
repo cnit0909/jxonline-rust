@@ -18,7 +18,7 @@ fn six_sects_admin_hides_blocks_120_and_preserves_saved_skills() {
             table.push_str(&format!("{id}\t20\n"));
         }
     }
-    for id in [336, 337, 713] { table.push_str(&format!("{id}\t20\n")); }
+    for id in [365, 368, 716] { table.push_str(&format!("{id}\t20\n")); }
     std::fs::write(path.join("settings/skills.txt"), table).unwrap();
     let world = world_with_role_from_root("issue321", DataRoot::open(&path).unwrap());
     crate::module::admin_card::set_admins(&world.modules, &["issue321"]);
@@ -62,7 +62,7 @@ fn six_sects_admin_hides_blocks_120_and_preserves_saved_skills() {
             }
             // Phát lại menu 120 cũ sau khi đổi phái phải bị chặn ở server.
             for choice in [2, 3] {
-                set("cuiyan", None);
+                set("", None);
                 run(&open); run("choose 0");
                 set(faction, None);
                 assert!(run(&format!("choose {choice}")).contains("chỉ mở kỹ năng đến cấp 90"));

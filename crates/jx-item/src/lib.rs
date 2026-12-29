@@ -2204,7 +2204,7 @@ impl ItemCatalog {
         }
     }
 
-    pub(crate) fn make_card_blue(&self, detail: u8, series: u8, uid: u32) -> Option<ItemInstance> {
+    pub fn make_card_blue(&self, detail: u8, series: u8, uid: u32) -> Option<ItemInstance> {
         let templates: Vec<_> = self.templates.iter()
             .filter(|tpl| tpl.detail == detail && tpl.level == 10)
             .collect();
@@ -2228,7 +2228,7 @@ impl ItemCatalog {
     }
 
     /// Huyền Tinh or an ore of the enchasing system; `attr` is the attribute ID that it carries.
-    pub(crate) fn make_ore(&self, detail: u16, particular: u16, level: i32, series: u8, attr: i16, uid: u32) -> Option<ItemInstance> {
+    pub fn make_ore(&self, detail: u16, particular: u16, level: i32, series: u8, attr: i16, uid: u32) -> Option<ItemInstance> {
         let mut item = self.make_lua_item(ITEM_GENRE_MAGIC, detail, particular, level, 0, uid)?;
         item.series = series.min(4);
         item.ma_levels[0] = attr;
@@ -2237,7 +2237,7 @@ impl ItemCatalog {
 
     /// The purple item that `src` becomes with `levels`. The original makes it again from the
     /// random seed of `src`, so the base values and the lines that were there stay the same.
-    pub(crate) fn enchase_from(&self, src: &ItemInstance, levels: [i16; 6], uid: u32) -> Option<ItemInstance> {
+    pub fn enchase_from(&self, src: &ItemInstance, levels: [i16; 6], uid: u32) -> Option<ItemInstance> {
         let tpl = self.find_equip_template(src.detail, src.particular, src.level)?;
         let mut item = self.build_purple(tpl, src.series, levels, splitmix(u64::from(uid) ^ 0x454E_4348), uid)?;
         item.min_dmg = src.min_dmg;
@@ -2315,7 +2315,7 @@ impl ItemCatalog {
     }
 
     /// Level-10 ores for the slots of any item of one kind, first slot first.
-    pub(crate) fn make_card_ores(&self, detail: u8, series: u8, mut next_uid: impl FnMut() -> u32) -> Vec<ItemInstance> {
+    pub fn make_card_ores(&self, detail: u8, series: u8, mut next_uid: impl FnMut() -> u32) -> Vec<ItemInstance> {
         let kinds: std::collections::BTreeSet<u8> =
             self.templates.iter().filter(|t| t.detail == detail).map(|t| t.particular).collect();
         let seed = splitmix(u64::from(next_uid()) ^ 0x4F52_4553);
@@ -2326,7 +2326,7 @@ impl ItemCatalog {
     /// A random level-10 purple item of one kind: six lines, or six empty slots.
     /// Kim and Mộc armour have only two hidden lines, so a full item takes the asked
     /// element when it can and another one when it cannot.
-    pub(crate) fn make_card_purple(&self, detail: u8, series: u8, filled: bool, uid: u32) -> Option<ItemInstance> {
+    pub fn make_card_purple(&self, detail: u8, series: u8, filled: bool, uid: u32) -> Option<ItemInstance> {
         let templates: Vec<_> =
             self.templates.iter().filter(|tpl| tpl.detail == detail && tpl.level == 10).collect();
         let seed = splitmix(u64::from(uid) ^ 0x5055_5250);

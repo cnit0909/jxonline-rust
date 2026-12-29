@@ -6,12 +6,12 @@
 //! - `KNpc::ProcessState` (`0x0809f6f0`): adds `m_CurrentLifeReplenish` every 10 frames, before it
 //!   counts the state time down, so a state of `n` frames takes part in `n + 1` checks.
 
-use crate::player::SkillDef;
+use crate::SkillDef;
 
 /// Map cell of 32 px: the missile stands on it, and acts only on a caster who is still there.
-pub(crate) type Cell = (i32, i32, i32);
+pub type Cell = (i32, i32, i32);
 
-pub(crate) fn cell_of(world: i32, x: i32, y: i32) -> Cell {
+pub fn cell_of(world: i32, x: i32, y: i32) -> Cell {
     (world, x.div_euclid(32), y.div_euclid(32))
 }
 
@@ -35,7 +35,7 @@ struct HealState {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct LifeReplenish {
+pub struct LifeReplenish {
     missiles: Vec<HealMissile>,
     states: Vec<HealState>,
 }

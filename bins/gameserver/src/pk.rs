@@ -20,129 +20,10 @@ use crate::player::{
 };
 use crate::team::{around, fnv1a, wire_name};
 
-/// `NPCCAMP` in `GameDataDef.h`.
-const CAMP_BEGIN: i32 = 0;
-const CAMP_FREE: i32 = 4;
-const CAMP_EVENT: i32 = 6;
-
-/// `MAX_DEATH_PUNISH_PK_VALUE`.
-pub const MAX_PK_VALUE: i32 = 10;
-/// `PK_ANMITY_TIME`: 10 seconds at 18 ticks per second.
-pub const REVENGE_COUNTDOWN: u64 = 180;
-/// `g_nEquipPower` in the slot order of this server (`EQUIP_SLOT_NAMES`); the horse never falls.
-const EQUIP_DROP_WEIGHT: [u64; crate::item::EQUIP_SLOT_COUNT] = [2, 1, 4, 4, 2, 1, 1, 1, 1, 1, 0];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Relation {
-    None,
-    Ally,
-    Enemy,
-}
-
-/// One row of `PKPunish.txt`. All columns are in 1/1000.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Punish {
-    pub exp: i32,
-    pub money: i32,
-    /// Chance of each bag item.
-    pub item: i32,
-    /// Chance that one worn item falls.
-    pub equip: i32,
-    /// `死亡掉落经验上限` (`0` = no cap).
-    pub max_exp_loss: i32,
-}
-
-/// `PKRate.ini` and `PKPunish.txt`.
-#[derive(Clone, Debug)]
-pub struct PkConfig {
-    /// `rate`: damage between players, in percent.
-    pub rate: i32,
-    pub faction_add: i32,
-    pub killer_add: i32,
-    pub enmity_add: i32,
-    pub be_killed_add: i32,
-    pub butcher_pk_exercise: i32,
-    pub not_sub_pk_exp_pct: i32,
-    pub not_enmity_exp_pct: i32,
-    pub not_fight_exp_pct: i32,
-    pub punish: [Punish; MAX_PK_VALUE as usize + 1],
-}
-
-impl PkConfig {
-    pub fn load(root: &DataRoot) -> Self {
-        let ini = IniFile::parse(&root.read_text(r"\settings\npc\PKRate.ini").unwrap_or_default());
-        let mut punish = [Punish::default(); MAX_PK_VALUE as usize + 1];
-        match root.read_text(r"\settings\npc\player\PKPunish.txt") {
-            Ok(txt) => {
-                let tab = TabFile::parse(&txt);
-                for (i, p) in punish.iter_mut().enumerate() {
-                    let col = |name| tab.get_int(i + 2, name, 0).clamp(0, 1000);
-                    *p = Punish {
-                        exp: col("升级经验"),
-                        money: col("携带金钱"),
-                        item: col("道具物品"),
-                        equip: col("身上装备"),
-                        max_exp_loss: tab.get_int(i + 2, "死亡掉落经验上限", 0).max(0),
-                    };
-                }
-            }
-            Err(err) => eprintln!("PKPunish.txt: {err}"),
-        }
-        Self {
-            rate: ini.get_int("PK", "rate", 20).max(0),
-            faction_add: ini.get_int("PK", "FactionPKFaction", 1),
-            killer_add: ini.get_int("PK", "KillerPKFaction", 1),
-            enmity_add: ini.get_int("PK", "EnmityPK", 2),
-            be_killed_add: ini.get_int("PK", "BeKilled", -1),
-            butcher_pk_exercise: ini.get_int("PK", "ButcherPKExercise", 1),
-            not_sub_pk_exp_pct: ini.get_int("PK", "NotSubPKExpPercent", -50),
-            not_enmity_exp_pct: ini.get_int("PK", "NotEnmityExpPercent", -50),
-            not_fight_exp_pct: ini.get_int("PK", "NotFightExpPercent", -80),
-            punish,
-        }
-    }
-
-    /// `KNpc::CalcDamage`: damage between players times `rate`. A hit takes at least 1.
-    pub fn scale(&self, dmg: i32) -> i32 {
-        ((dmg as i64 * self.rate as i64 / 100) as i32).max(1)
-    }
-}
-
-/// `KPlayerPK` revenge state of one person. The aim has a matching one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Revenge {
-    /// Account of the other person.
-    pub aim: String,
-    /// This person declared it.
-    pub launcher: bool,
-    pub start_tick: u64,
-    /// `enumPK_ENMITY_STATE_PKING`. The original has no working time limit after this.
-    pub active: bool,
-}
-
-/// Camp without the PK mode: the current camp, then the own camp, then the camp of the sect.
-pub fn base_camp(s: &CharacterStats) -> i32 {
-    if s.cur_camp != 0 {
-        s.cur_camp
-    } else if s.camp != 0 {
-        s.camp
-    } else {
-        faction_camp(&s.faction)
-    }
-}
+pub use jx_pk::*;
 
 /// `KNpcSet::GenOneRelation` for two players.
-pub fn camp_relation(a: i32, b: i32) -> Relation {
-    if a == CAMP_EVENT || b == CAMP_EVENT {
-        Relation::None
-    } else if a == CAMP_BEGIN || b == CAMP_BEGIN {
-        Relation::Ally
-    } else if a == CAMP_FREE || b == CAMP_FREE || a != b {
-        Relation::Enemy
-    } else {
-        Relation::Ally
-    }
-}
+
 
 /// Relation of attacker `a` to target `b` (account `b_acct`).
 ///
@@ -339,16 +220,6 @@ pub fn tick(accounts: &mut HashMap<String, Account>, now: u64) {
 
 // ---- damage ----
 
-/// One attack of a player on players, evaluated once and used on each person that it hits.
-pub struct Blow<'a> {
-    pub eval: &'a EvaluatedSkillDamage,
-    pub attack_rating: i32,
-    pub is_melee: bool,
-    pub uses_ar: bool,
-    pub now: u64,
-    pub seed: u64,
-}
-
 /// `KNpc::ReceiveDamage` and `KNpc::CalcDamage` between two players.
 /// Returns the damage, `None` for a miss. The caller settles the deaths.
 pub fn strike(tables: &PlayerTables, attacker: &mut Role, a_acct: &str, target: &mut Role, t_acct: &str, blow: &Blow) -> Option<i32> {
@@ -487,7 +358,10 @@ pub fn strike_detailed(
             (tb.melee_ret_pct + target.status.curse_melee_return_p(now)).max(0),
         )
     } else {
-        (tb.range_ret, tb.range_ret_pct)
+        (
+            tb.range_ret,
+            (tb.range_ret_pct + target.status.curse_range_return_p(now)).max(0),
+        )
     };
     let ret_channels = [phys, m_cold, m_fire, m_light, m_poison];
     let ab = attacker.stats.compute_equip_bonuses();
@@ -583,22 +457,6 @@ pub fn splash(
 }
 
 // ---- death ----
-
-fn roll(seed: u64, n: u64) -> u64 {
-    // splitmix64
-    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    (z ^ (z >> 31)) % n.max(1)
-}
-
-/// `KPlayer::GetExpPercent` (`0x080bf7f0`): percent in `-100..=100`.
-pub fn exp_percent(exp: i32, next_exp: i32) -> i32 {
-    if next_exp <= 0 {
-        return 0;
-    }
-    ((exp as i64 * 100) / next_exp as i64).clamp(-100, 100) as i32
-}
 
 /// `KNpc::DeathCalcPKValue` (`0x080948c0`): PK value that `killer` gets for the death of `victim`.
 fn killer_gain(cfg: &PkConfig, victim: &Role, killer: &Role, k_acct: &str) -> i32 {

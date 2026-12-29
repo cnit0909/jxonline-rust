@@ -4,7 +4,7 @@
 #[cfg(unix)]
 mod admin;
 mod aura;
-mod battle;
+use jx_events::battle;
 mod bishop_link;
 mod boot;
 mod combat;
@@ -28,7 +28,7 @@ mod killer_quest_tests;
 mod kunlun_data_tests;
 #[cfg(test)]
 mod mission_lua_tests;
-mod item;
+use jx_item as item;
 mod late_maps;
 mod listen;
 pub mod local;
@@ -36,14 +36,16 @@ mod lua_vm;
 mod map_names;
 mod map_rules;
 mod map_spawns;
-mod mission;
+use jx_events::mission;
 mod module;
 mod pak_overlay;
 mod pk;
-mod player;
+use jx_player as player;
+#[cfg(test)]
+mod player_combat_tests;
 #[cfg(test)]
 mod quest_walk;
-mod replenish;
+use jx_player::replenish;
 mod social;
 mod team;
 mod region;

@@ -1896,3 +1896,18 @@ Bản Rust lưu quan hệ kết nghĩa hai chiều vào `SocialData`, đồng b�
 | Đóng cừu sát | `KPlayerPK::EnmityPKClose` (`0x080da6b0`), `KPlayerPK::CloseAll` (`0x080da7a0`) gọi từ `KNpc::SetFightMode` (`0x08094317`), `KNpc::KilledByNpc` (`0x0809e658`), `KPlayerSet::PrepareExchange` (`0x080dcb57`), `PrepareRemove` (`0x080dcebc`) | Đóng cừu sát cho cả 2 phía khi chết, đổi trạng thái chiến đấu (kể cả Thổ Địa Phù `UseTownPortal`/`ReturnFromTownPortal`), chuyển map/server, hoặc thoát game. |
 | Chuỗi thông báo SHXT 2006 | `re/dump/game_y_unpacked.exe` (`0x14021c`, `0x140240`, `0x14025c`, `0x140284`) | Kết thúc: `"Nhiệm vụ cừu sát của bạn kết thúc!"`; Mở: `"%s cùng với bạn cừu sát!"` + `"Sau 10 giây bắt đầu tiến hành cừu sát!"`; Bắt đầu: `"Bây giờ bắt đầu tiến hành cừu sát!"`. |
 
+---
+
+## Phần 34 - Audit kỹ năng 10 phái SHXT: `CastSpeedV`, `RangeDamageReturnP`, `MISSLE_MMK_Circle`, `ParseString2MagicAttrib` (`#780`)
+
+Đối chiếu trực tiếp `re/dump/src/KNpcAttribModify.c`, `re/dump/src/KNpc_combat.c`, `re/dump/src/KMissle.c`, `re/dump/src/KSkill.c` từ `re/dump/jx_linux_y`:
+
+| Thành phần | Hàm / Địa chỉ gốc (`jx_linux_y`) | Hành vi xác minh & sửa trong Rust |
+|---|---|---|
+| Bùa giảm tốc độ xuất chiêu (`175` Khi Hàn Ngạo Tuyết) | `KNpcAttribModify::CastSpeedV` (`0x080ae680`) → `KNpc::DoMagic` (`0x08096e80`) | `CastSpeedV` cộng `pMagic->nValue[0]` (âm với bùa `175`) vào `m_CurrentCastSpeed_Yin`; `KNpc::DoMagic` tính `nTotalFrame = (m_CastFrame * 100) / (cast_speed + 100)` (>= 1). Nối `role.status.curse_cast_speed_v(now)` vào `CharacterStats::action_frames_with_curse` / `Role::action_frames` / `Role::commit_skill_timers` và toàn bộ điểm gọi `attack_interval_ms` trong `commands.rs`. |
+| Bùa giảm phản đòn tầm xa (`392` Thúc Phược Chú, `394` Túy Tiên Tá Cốt) | `KNpcAttribModify::RangeDamageReturnP` (`0x080adfb0`) → `KNpc::CalcDamage` (`0x0809e790`, `KNpc_combat.c:1153`) | `RangeDamageReturnP` cộng `pMagic->nValue[0]` vào `m_CurrentRangeDmgRetPercent`. Khi đòn đánh không phải cận chiến (`bIsMelee == 0`), phản đòn dùng `(dmg * m_CurrentRangeDmgRetPercent) / 100 + m_CurrentRangeDmgRet`. Nối `curse_range_return_p(now)` vào cả PvP (`pk.rs`) và PvE (`combat.rs`). |
+| Quỹ đạo đạn xoay trên client (`384` Bách Độc Xuyên Tâm) | `KMissle::OnFly` (`MISSLE_MMK_Circle`, `KMissle.c:1233`) & `KMissle::GetRelativePos` (`0x0808c030`) | Server gửi `mnew` với `move_kind = 3` và `arg = +orbit_r` (bám vị trí trực tiếp của người đánh khi `RelativePosType == 2`) hoặc `-orbit_r` (tâm cố định); client `server_missile.rs` bổ sung `MOVE_CIRCLE` quay đúng bán kính quanh người đánh. |
+| Khóa `skill_attackradiu` trong `skills.txt` (`105`, `119`) | `KSkill::ParseString2MagicAttrib` (`0x08102a70`) | Tra bảng `g_mapMagicName` bằng so khớp chính xác chuỗi; binary gốc chỉ có `"skill_attackradius"`, **không** có `"skill_attackradiu"`. Do đó giữ nguyên server bỏ qua `"skill_attackradiu"` (dùng `AttackRadius` tĩnh `300`/`240`) để khớp 100% `jx_linux_y`. |
+| Không có fallback hồi máu giả trong `cast` (`#306`) | `KSkill::CastInitiativeSkill` (`0x08107a10`) | Bỏ nhánh hardcode skill hậu SHXT `712` và nhánh fallback hồi `10%` sinh lực + đầy thể lực trong `commands.rs` khi buff không có thuộc tính Lua hoặc bị từ chối ghi đè cấp thấp hơn. |
+
+

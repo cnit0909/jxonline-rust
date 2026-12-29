@@ -306,3 +306,87 @@ fn scenario_pve_tianren_238_full() {
     sc.clear_combat_queues();
     report.assert_all_passed();
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_tianren_curse_391_drains_npc_and_player_655() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("Thiên Nhẫn: bùa 391 trừ sinh lực quái và người chơi (#655)");
+
+    let mob = sc.spawn_dummy(DummyCfg::new(9655, 1000, 1000, 1_000));
+    sc.spawn_player(PlayerCfg {
+        faction: "天忍教",
+        series: 3,
+        camp: 2,
+        fight_state: 1,
+        x: 1000,
+        y: 1000,
+        life: 1_000,
+        mana: 1_000,
+        ..PlayerCfg::new("victim391", "BiBua391")
+    });
+    sc.with_role_mut("victim391", |r| {
+        r.stats.life_max = 1_000;
+        r.stats.life = 1_000;
+    });
+
+    // Apply curse 391 (-15 life_replenish_v, duration 25 frames from frame 0 -> active at frames 10 and 20, expired by 30).
+    let now = sc.world.frames.load(Ordering::Relaxed);
+    {
+        let mut npcs = sc.world.npcs.lock().unwrap();
+        let n = npcs.iter_mut().find(|n| n.id == mob).unwrap();
+        n.life_replenish = 0;
+        n.status.apply_curse(
+            now,
+            &crate::player::EvaluatedCurse {
+                skill_id: 391,
+                duration_frames: 25,
+                life_replenish_v: -15,
+                ..Default::default()
+            },
+        );
+    }
+    sc.with_role_mut("victim391", |r| {
+        r.status.apply_curse(
+            now,
+            &crate::player::EvaluatedCurse {
+                skill_id: 391,
+                duration_frames: 25,
+                life_replenish_v: -15,
+                ..Default::default()
+            },
+        );
+    });
+
+    let mut fx = crate::listen::NpcFx::default();
+    let mut mob_snaps = Vec::new();
+    let mut ply_snaps = Vec::new();
+    for f in 1..=35 {
+        crate::listen::game_tick(&sc.world, &mut fx);
+        if matches!(f, 9 | 10 | 20 | 30) {
+            mob_snaps.push((f, sc.dummy_hp(mob)));
+            ply_snaps.push((f, sc.role_snapshot("victim391").0));
+        }
+    }
+    let mob_ok = mob_snaps == vec![(9, 1000), (10, 985), (20, 970), (30, 970)];
+    let ply_ok = ply_snaps == vec![(9, 1000), (10, 985), (20, 970), (30, 970)];
+    report.record(
+        "Quái trúng bùa 391 mất đúng -15 mỗi 10 frame và dừng khi hết hạn",
+        "[(9,1000),(10,985),(20,970),(30,970)]",
+        format!("{mob_snaps:?}"),
+        mob_ok,
+        String::new(),
+    );
+    report.record(
+        "Người chơi trúng bùa 391 mất đúng -15 mỗi 10 frame (không trừ 2 lần)",
+        "[(9,1000),(10,985),(20,970),(30,970)]",
+        format!("{ply_snaps:?}"),
+        ply_ok,
+        String::new(),
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}

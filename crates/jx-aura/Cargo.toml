@@ -1,0 +1,13 @@
+[package]
+name = "jx-aura"
+version = "0.1.0"
+edition = "2021"
+description = "Aura effect specification, resolution, and NPC aura helpers"
+license = "MIT"
+# Tells the tests which data folders are absent.
+build = "../../bins/gameserver/build.rs"
+
+[dependencies]
+jx-combat = { path = "../jx-combat" }
+jx-data = { path = "../jx-data" }
+jx-player = { path = "../jx-player" }

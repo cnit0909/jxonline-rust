@@ -731,21 +731,27 @@ pub fn sync_world_texts(
 }
 
 /// Cuts the empty columns at the sides, so that the middle of the image is the middle of the
-/// text. The size is even: a centred odd image would be between two pixels.
+/// text. Adds a 1 px transparent border and keeps even dimensions so `ImageSampler::linear()`
+/// glides smoothly without edge clamping while moving and maps 1:1 to exact texel centers when
+/// stationary.
 fn trim_sides(img: &Image) -> Image {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let src = img.data.as_deref().unwrap_or_default();
     let inked = |x: &usize| (0..h).any(|y| src[(y * w + x) * 4 + 3] != 0);
     let left = (0..w).find(inked).unwrap_or(0);
     let right = (0..w).rev().find(inked).map_or(left + 1, |x| x + 1);
-    let (tw, th) = ((right - left).next_multiple_of(2), h.next_multiple_of(2));
+    let span = right - left;
+    let (tw, th) = ((span + 2).next_multiple_of(2), (h + 2).next_multiple_of(2));
+    let pad_x = (tw - span) / 2;
+    let pad_y = (th - h) / 2;
     let mut out = vec![0u8; tw * th * 4];
     for y in 0..h {
         let from = (y * w + left) * 4;
-        out[y * tw * 4..][..(right - left) * 4].copy_from_slice(&src[from..from + (right - left) * 4]);
+        let to = ((y + pad_y) * tw + pad_x) * 4;
+        out[to..to + span * 4].copy_from_slice(&src[from..from + span * 4]);
     }
     let mut img = rgba_image(tw as u32, th as u32, out);
-    img.sampler = ImageSampler::nearest();
+    img.sampler = ImageSampler::linear();
     img
 }
 

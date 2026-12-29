@@ -1,0 +1,11 @@
+[package]
+name = "jx-item"
+version = "0.1.0"
+edition = "2021"
+description = "Item catalog, equipment generation, magic attributes, and drop tables"
+license = "MIT"
+# Tells the tests which data folders are absent.
+build = "../../bins/gameserver/build.rs"
+
+[dependencies]
+jx-data = { path = "../jx-data" }

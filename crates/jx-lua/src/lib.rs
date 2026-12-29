@@ -1,6 +1,8 @@
 //! Lua 5.4 as a static library. A program may have only one copy of it, so every crate that
 //! calls Lua links this one: `use jx_lua as _;`.
 
+pub mod compat;
+
 #[cfg(test)]
 mod tests {
     use std::ffi::{c_char, c_int, c_void};

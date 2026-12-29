@@ -1,0 +1,14 @@
+[package]
+name = "jx-combat"
+version = "0.1.0"
+edition = "2021"
+description = "Core combat formulas, NPC templates, projectiles, and NPC level script evaluation"
+license = "MIT"
+# Tells the tests which data folders are absent.
+build = "../../bins/gameserver/build.rs"
+
+[dependencies]
+jx-data = { path = "../jx-data" }
+jx-item = { path = "../jx-item" }
+jx-lua = { path = "../jx-lua" }
+jx-player = { path = "../jx-player" }

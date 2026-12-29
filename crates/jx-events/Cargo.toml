@@ -1,0 +1,11 @@
+[package]
+name = "jx-events"
+version = "0.1.0"
+edition = "2021"
+description = "Mission state, event timers, and battle ladder logic"
+license = "MIT"
+# Tells the tests which data folders are absent.
+build = "../../bins/gameserver/build.rs"
+
+[dependencies]
+jx-data = { path = "../jx-data" }

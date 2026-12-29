@@ -101,7 +101,10 @@ fn killer_quest_accept_and_complete_all_tiers_20_to_90() {
             out_kill.added_items
         );
         assert!(
-            out_kill.skill_states.iter().any(|&(sid, lv, frames)| sid == 541 && lv == 1 && frames == 54),
+            out_kill
+                .skill_states
+                .iter()
+                .any(|&(sid, lv, frames, st, keep)| sid == 541 && lv == 1 && frames == 54 && st == 0 && !keep),
             "tier {tier} must apply AddSkillState(541, 1, 0, 54)"
         );
         let expected_drop = format!(r"\settings\droprate\boss\bosstask_lev{tier}.ini");

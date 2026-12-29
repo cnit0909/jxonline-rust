@@ -1065,13 +1065,18 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                     jx_features::tick_player_buff_effects,
                     jx_features::tick_npc_curse_effects,
                 )
-                    .chain(),
-                animate_player,
-                tick_player_afterimages,
-                sync_player_hp_bar,
-                toggle_player_overhead_keys,
-                hud_ui::update_datetime_strip,
-                report,
+                    .chain()
+                    .after(walk),
+                (
+                    animate_player,
+                    tick_player_afterimages,
+                    sync_player_hp_bar,
+                    toggle_player_overhead_keys,
+                    hud_ui::update_datetime_strip,
+                    report,
+                )
+                    .chain()
+                    .after(walk),
                 (
                     show_npcs,
                     interpolate_npcs,
@@ -2283,11 +2288,11 @@ fn network(
     }
 }
 
-/// Snaps a world scene `(x, y)` coordinate to integer virtual-screen pixels `(x, -y / 2)`
-/// so nearest-neighbor sprites and `WorldText` labels always sample texel centers instead of
-/// landing on `*.5` texel boundaries when the camera or entity stops at a fractional offset.
+/// Maps a world scene `(x, y)` coordinate to isometric world-space `(x, -y / 2)` without
+/// integer quantization so the camera and sprites glide smoothly at 60Hz+ (`WorldText` labels
+/// are snapped to exact camera pixel centers in `pixel_snap::snap_world_to_pixels`).
 fn snap_world_xy(x: f32, y: f32) -> (f32, f32) {
-    (x.round(), (-y * 0.5).round())
+    (x, -y * 0.5)
 }
 
 /// Start streaming the spawn map.
@@ -6762,8 +6767,8 @@ fn animate_remote_players(
         }
 
         remote.render_positions.insert(m.id, m.render_pos);
-        let (rx, _) = snap_world_xy(m.render_pos.x, m.render_pos.y);
-        let ry = (-m.render_pos.y * 0.5 + jump_h).round();
+        let (rx, ry_base) = snap_world_xy(m.render_pos.x, m.render_pos.y);
+        let ry = ry_base + jump_h;
         tf.translation = Vec3::new(
             rx,
             ry,
@@ -7290,17 +7295,10 @@ mod tests {
     }
 
     #[test]
-    fn snap_world_xy_keeps_camera_and_entities_on_integer_pixels() {
-        // Odd world Y (`y = 3201`) gives `-1600.5` unrounded, which lands on a texel seam
-        // for nearest-neighbor `WorldText` sprites; snapping guarantees exact integer pixels.
+    fn snap_world_xy_preserves_smooth_subpixel_world_coords() {
         let (cam_x, cam_y) = snap_world_xy(51234.49, 102469.1);
-        let (npc_x, npc_y) = snap_world_xy(51400.0, 102501.0);
-        assert_eq!(cam_x.fract(), 0.0);
-        assert_eq!(cam_y.fract(), 0.0);
-        assert_eq!(npc_x.fract(), 0.0);
-        assert_eq!(npc_y.fract(), 0.0);
-        assert_eq!((npc_x - cam_x).fract(), 0.0);
-        assert_eq!((npc_y - cam_y).fract(), 0.0);
+        assert!((cam_x - 51234.49).abs() < 1e-4);
+        assert!((cam_y - (-51234.55)).abs() < 1e-4);
     }
 
     #[test]
