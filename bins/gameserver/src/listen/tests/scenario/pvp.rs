@@ -989,3 +989,220 @@ fn scenario_tong_kim_so_trung_cao_529() {
     report.assert_all_passed();
 }
 
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_pk_enemy_relation_and_revenge_end_806() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    for (acct, name) in [
+        ("acct_a", "HaoHuuA"),
+        ("acct_b", "HaoHuuB"),
+        ("acct_c", "NguoiLaC"),
+        ("acct_d", "NguoiLaD"),
+        ("acct_e", "TongKimE"),
+        ("acct_f", "TongKimF"),
+    ] {
+        sc.spawn_player(PlayerCfg {
+            camp: 1,
+            pk_mode: 1,
+            fight_state: 1,
+            x: 51200,
+            y: 102400,
+            ..PlayerCfg::new(acct, name)
+        });
+    }
+
+    let mut report = ScenarioReport::new("Quan hệ hảo hữu/cừu nhân khi PK & kết thúc cừu sát (#806)");
+
+    // 1. Hảo hữu cừu sát và giết nhau -> giữ nguyên hảo hữu, KHÔNG thêm vào cừu nhân, báo kết thúc cừu sát.
+    let _ = sc.exec("acct_a", "friend_invite HaoHuuB");
+    let _ = sc.exec("acct_b", "friend_accept HaoHuuA");
+    let pid_b = crate::team::fnv1a("acct_b");
+    let open_ab = sc.exec("acct_a", &format!("pk_revenge {pid_b}"));
+    sc.tick(180);
+    let (friend_kept, not_enemy, end_msg_a, end_msg_b) = {
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        accounts.get_mut("acct_a").unwrap().role.as_mut().unwrap().pending_msgs.clear();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_msgs.clear();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.life = 0;
+        let now = sc.world.frames.load(Ordering::Relaxed);
+        crate::pk::settle_death(&sc.world, &mut accounts, "acct_b", "acct_a", now);
+        let ra = accounts["acct_a"].role.as_ref().unwrap();
+        let rb = accounts["acct_b"].role.as_ref().unwrap();
+        (
+            crate::social::is_friend(&rb.stats.social, "HaoHuuA")
+                && crate::social::is_friend(&ra.stats.social, "HaoHuuB"),
+            !crate::social::is_enemy(&rb.stats.social, "HaoHuuA"),
+            ra.pending_msgs.iter().any(|m| m == "Nhiệm vụ cừu sát của bạn kết thúc!"),
+            rb.pending_msgs.iter().any(|m| m == "Nhiệm vụ cừu sát của bạn kết thúc!"),
+        )
+    };
+    let step1_ok = open_ab.contains("HaoHuuB cùng với bạn cừu sát!")
+        && friend_kept
+        && not_enemy
+        && end_msg_a
+        && end_msg_b;
+    report.record(
+        "Hảo hữu cừu sát và giết nhau: giữ hảo hữu, không vào cừu nhân, báo kết thúc chuẩn SHXT",
+        "friend_kept=true, not_enemy=true, cả 2 nhận \"Nhiệm vụ cừu sát của bạn kết thúc!\"",
+        format!("open_ok={}, friend_kept={friend_kept}, not_enemy={not_enemy}, end_msg=({end_msg_a},{end_msg_b})", open_ab.contains("cùng với bạn cừu sát!")),
+        step1_ok,
+        open_ab,
+    );
+
+    // 2. Thân nhân (brothers) & Phu thê (mate_name) bị giết PK -> không thêm vào cừu nhân.
+    let (brother_safe, mate_safe) = {
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        let now = sc.world.frames.load(Ordering::Relaxed);
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.life = 500;
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.social.brothers.push("NguoiLaC".into());
+        crate::pk::settle_death(&sc.world, &mut accounts, "acct_b", "acct_c", now);
+        let b_ok = !crate::social::is_enemy(&accounts["acct_b"].role.as_ref().unwrap().stats.social, "NguoiLaC");
+
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.life = 500;
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.set_mate_name("NguoiLaD");
+        crate::pk::settle_death(&sc.world, &mut accounts, "acct_b", "acct_d", now);
+        let m_ok = !crate::social::is_enemy(&accounts["acct_b"].role.as_ref().unwrap().stats.social, "NguoiLaD");
+        (b_ok, m_ok)
+    };
+    report.record(
+        "Thân nhân & Phu thê giết nhau trong PK không bị đưa vào Cừu nhân",
+        "brother_safe=true, mate_safe=true",
+        format!("brother_safe={brother_safe}, mate_safe={mate_safe}"),
+        brother_safe && mate_safe,
+        String::new(),
+    );
+
+    // 3. Người lạ C chủ động cừu sát D, nhưng D giết ngược C -> D pk_value=0 nhưng vẫn vào Cừu nhân của C.
+    let pid_d = crate::team::fnv1a("acct_d");
+    let _ = sc.exec("acct_c", &format!("pk_revenge {pid_d}"));
+    sc.tick(180);
+    let (d_pk, d_is_enemy_of_c, c_not_enemy_of_d, revenge_closed) = {
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        let now = sc.world.frames.load(Ordering::Relaxed);
+        accounts.get_mut("acct_c").unwrap().role.as_mut().unwrap().stats.life = 0;
+        crate::pk::settle_death(&sc.world, &mut accounts, "acct_c", "acct_d", now);
+        let rc = accounts["acct_c"].role.as_ref().unwrap();
+        let rd = accounts["acct_d"].role.as_ref().unwrap();
+        (
+            rd.stats.pk_value,
+            crate::social::is_enemy(&rc.stats.social, "NguoiLaD"),
+            !crate::social::is_enemy(&rd.stats.social, "NguoiLaC"),
+            rc.revenge.is_none() && rd.revenge.is_none(),
+        )
+    };
+    let step3_ok = d_pk == 0 && d_is_enemy_of_c && c_not_enemy_of_d && revenge_closed;
+    report.record(
+        "Người lạ C chủ động cừu sát bị D giết ngược -> D pk=0, D vào cừu nhân của C (1 chiều)",
+        "d_pk=0, d_in_c_enemies=true, c_not_in_d_enemies=true, revenge_closed=true",
+        format!("d_pk={d_pk}, d_in_c_enemies={d_is_enemy_of_c}, c_not_in_d_enemies={c_not_enemy_of_d}, closed={revenge_closed}"),
+        step3_ok,
+        String::new(),
+    );
+
+    // 4. Kết bạn lại với Cừu nhân -> tự xóa khỏi Cừu nhân và gửi `enemy_removed`.
+    let _ = sc.exec("acct_d", "friend_invite NguoiLaC");
+    let acc_cd = sc.exec("acct_c", "friend_accept NguoiLaD");
+    let (c_enemy_cleared, cd_friends) = {
+        let accounts = sc.world.accounts.lock().unwrap();
+        let rc = accounts["acct_c"].role.as_ref().unwrap();
+        let rd = accounts["acct_d"].role.as_ref().unwrap();
+        (
+            !crate::social::is_enemy(&rc.stats.social, "NguoiLaD"),
+            crate::social::is_friend(&rc.stats.social, "NguoiLaD")
+                && crate::social::is_friend(&rd.stats.social, "NguoiLaC"),
+        )
+    };
+    let step4_ok = acc_cd.contains("enemy_removed NguoiLaD") && c_enemy_cleared && cd_friends;
+    report.record(
+        "Kết bạn lại với Cừu nhân -> xóa khỏi Cừu nhân và phát enemy_removed",
+        "acc_cd chứa enemy_removed NguoiLaD, c_enemy_cleared=true, cd_friends=true",
+        format!("has_ev={}, cleared={c_enemy_cleared}, friends={cd_friends}", acc_cd.contains("enemy_removed NguoiLaD")),
+        step4_ok,
+        acc_cd,
+    );
+
+    // 5. Map không phạt chết (Tống Kim/Lôi Đài: death_punish=false) hoặc fight_state=0 -> KHÔNG ghi cừu nhân.
+    let (no_punish_no_enemy, safe_no_enemy) = {
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        let now = sc.world.frames.load(Ordering::Relaxed);
+        accounts.get_mut("acct_f").unwrap().role.as_mut().unwrap().stats.death_punish = false;
+        crate::pk::settle_death(&sc.world, &mut accounts, "acct_f", "acct_e", now);
+        let ok1 = !crate::social::is_enemy(&accounts["acct_f"].role.as_ref().unwrap().stats.social, "TongKimE");
+
+        accounts.get_mut("acct_f").unwrap().role.as_mut().unwrap().stats.death_punish = true;
+        accounts.get_mut("acct_f").unwrap().role.as_mut().unwrap().stats.fight_state = 0;
+        crate::pk::settle_death(&sc.world, &mut accounts, "acct_f", "acct_e", now);
+        let ok2 = !crate::social::is_enemy(&accounts["acct_f"].role.as_ref().unwrap().stats.social, "TongKimE");
+        (ok1, ok2)
+    };
+    report.record(
+        "Chết ở map không phạt chết (death_punish=false) hoặc phi chiến đấu không ghi Cừu nhân",
+        "no_punish_no_enemy=true, safe_no_enemy=true",
+        format!("no_punish_no_enemy={no_punish_no_enemy}, safe_no_enemy={safe_no_enemy}"),
+        no_punish_no_enemy && safe_no_enemy,
+        String::new(),
+    );
+
+    // 6. Dùng Thổ Địa Phù (`UseTownPortal`) hoặc chuyển map khác -> đóng cừu sát & báo kết thúc.
+    {
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        accounts.get_mut("acct_f").unwrap().role.as_mut().unwrap().stats.fight_state = 1;
+        accounts.get_mut("acct_f").unwrap().role.as_mut().unwrap().stats.life = 500;
+        accounts.get_mut("acct_e").unwrap().role.as_mut().unwrap().stats.life = 500;
+    }
+    let pid_f = crate::team::fnv1a("acct_f");
+    let _ = sc.exec("acct_e", &format!("pk_revenge {pid_f}"));
+    sc.tick(180);
+    // Simulate `UseTownPortal` (`set_fight_state(0)`).
+    let portal_closed = {
+        {
+            let mut accounts = sc.world.accounts.lock().unwrap();
+            accounts.get_mut("acct_e").unwrap().role.as_mut().unwrap().pending_msgs.clear();
+            accounts.get_mut("acct_f").unwrap().role.as_mut().unwrap().pending_msgs.clear();
+            accounts.get_mut("acct_f").unwrap().role.as_mut().unwrap().stats.set_fight_state(0);
+        }
+        sc.tick(1);
+        let accounts = sc.world.accounts.lock().unwrap();
+        let re = accounts["acct_e"].role.as_ref().unwrap();
+        let rf = accounts["acct_f"].role.as_ref().unwrap();
+        re.revenge.is_none()
+            && rf.revenge.is_none()
+            && re.pending_msgs.iter().any(|m| m == "Nhiệm vụ cừu sát của bạn kết thúc!")
+            && rf.pending_msgs.iter().any(|m| m == "Nhiệm vụ cừu sát của bạn kết thúc!")
+    };
+    // Re-open revenge then change subworld without changing fight_state.
+    {
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        accounts.get_mut("acct_f").unwrap().role.as_mut().unwrap().stats.set_fight_state(1);
+    }
+    let _ = sc.exec("acct_e", &format!("pk_revenge {pid_f}"));
+    sc.tick(180);
+    let warp_closed = {
+        {
+            let mut accounts = sc.world.accounts.lock().unwrap();
+            accounts.get_mut("acct_e").unwrap().role.as_mut().unwrap().pending_msgs.clear();
+            accounts.get_mut("acct_f").unwrap().role.as_mut().unwrap().pending_msgs.clear();
+            accounts.get_mut("acct_f").unwrap().role.as_mut().unwrap().world = 1;
+        }
+        sc.tick(1);
+        let accounts = sc.world.accounts.lock().unwrap();
+        let re = accounts["acct_e"].role.as_ref().unwrap();
+        let rf = accounts["acct_f"].role.as_ref().unwrap();
+        re.revenge.is_none()
+            && rf.revenge.is_none()
+            && re.pending_msgs.iter().any(|m| m == "Nhiệm vụ cừu sát của bạn kết thúc!")
+            && rf.pending_msgs.iter().any(|m| m == "Nhiệm vụ cừu sát của bạn kết thúc!")
+    };
+    report.record(
+        "Đóng cừu sát khi về thành (Thổ Địa Phù / SetFightState) hoặc chuyển map khác",
+        "portal_closed=true, warp_closed=true",
+        format!("portal_closed={portal_closed}, warp_closed={warp_closed}"),
+        portal_closed && warp_closed,
+        String::new(),
+    );
+
+    report.assert_all_passed();
+}
+

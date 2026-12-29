@@ -43,17 +43,22 @@ fn uk2n_action_frames_clamp_at_integer_limits() {
 }
 
 mod emei;
+mod emei_disciple;
 mod kunlun;
 mod kunlun_30_40;
 mod kunlun_50_departure;
+mod kunlun_90;
 mod kunlun_disciple;
 mod six_sects;
 mod tianren;
 mod tianren_30_50;
+mod tianren_90;
 mod tianren_disciple;
+mod tianren_graduation;
 mod tianwang;
 mod tianwang_30_40;
 mod tianwang_50_graduation;
+mod tianwang_90;
 mod tianwang_disciple;
 mod wudu_enrollment;
 

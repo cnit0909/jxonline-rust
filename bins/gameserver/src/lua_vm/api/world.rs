@@ -343,7 +343,7 @@ lua_cb!(cb_return_from_portal, |ctx, _lib, l| {
                 slot.view.world = p.world;
                 slot.view.x = p.x;
                 slot.view.y = p.y;
-                slot.view.stats.fight_state = 1;
+                slot.view.stats.set_fight_state(1);
                 slot.outcome.warped = Some((p.world, p.x, p.y));
             }
         }
@@ -361,7 +361,7 @@ lua_cb!(cb_use_town_portal, |ctx, _lib, l| {
                 y: slot.view.y,
                 remaining_frames: crate::player::TOWN_PORTAL_TIME_FRAMES,
             });
-            slot.view.stats.fight_state = 0;
+            slot.view.stats.set_fight_state(0);
             let rev_world = slot.view.stats.rev_pos.0;
             let rw = if rev_world > 0 { rev_world } else { 53 };
             slot.outcome.warped = Some((rw, 0, 0));

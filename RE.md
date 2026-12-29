@@ -1881,3 +1881,18 @@ Bảng nhãn 11 mục cố định `char[11][32]` tại `0x00539ea0` (bước nh
 Theo kết quả đối chiếu gốc từ `re/dump/jx_linux_y` đã ghi trong issue #728, `LuaSwearBrother` (`0x08142690`) kiểm tra tổ đội và quan hệ phu thê trước khi gọi `KPlayerChat::MakeBrother` (`0x081e0580`). Lua `MakeEnemy` (`0x081153e0`) là stub trả `0` và không thay đổi danh sách; hàm C++ `KPlayerChat::MakeEnemy` (`0x081de8e0`) vẫn được dùng riêng khi xử lý chết trong PK.
 
 Bản Rust lưu quan hệ kết nghĩa hai chiều vào `SocialData`, đồng bộ danh sách (`friend_entry brother <name> - 1`) cho người chơi và từ chối cả nhóm nếu có cặp phu thê.
+
+---
+
+## Phần 33 - Quan hệ Hảo hữu / Cừu nhân khi PK & Kết thúc cừu sát (`#806`)
+
+Đối chiếu trực tiếp `re/dump/jx_linux_y`, `s3relay_y` (phía S3Relay xử lý DB quan hệ bạn bè/cừu nhân) và client SHXT 2006 (`re/dump/game_y_unpacked.exe`):
+
+| Thành phần | Hàm / Địa chỉ gốc | Hành vi xác minh |
+|---|---|---|
+| Mở cừu sát | `KPlayerPK::EnmityPKOpen` (`0x080daee0`, `jx_linux_y`) | Không kiểm tra hảo hữu, không xóa hảo hữu và chưa thêm cừu nhân. |
+| Phạt chết PK & cừu sát bị giết ngược | `KNpc::DeathCalcPKValue` (`0x08094aa1..0x08094ae7`) → `KNpc::DeathPunish` (`0x08098305..0x0809833d`) → `KPlayer::PkPunish` (`0x080cd5f9`) → `KPlayerChat::MakeEnemy` (`0x081de8e0`) | Chỉ khi `nMode == 2` (`DEATH_MODE_PKBATTLE`, có phạt chết PK) mới chạy `PkPunish` và gửi gói `friend_c2s_associate` (`"PR_Enemy\n"`, nạn nhân → kẻ giết) sang S3Relay. Kể cả người chủ động cừu sát (`m_bIsEnmityPKLauncher == 1`) bị đối phương (`0`) giết ngược: đối phương không tăng điểm PK (`*pPKValue = 0`) nhưng vẫn trả `nMode == 2`, vẫn gọi `MakeEnemy(nạn_nhân, kẻ_giết)`. Khi `nMode == 1` (không phạt chết: Tống Kim / Lôi Đài / `SetDeathPunish(0)`) hoặc `nMode == 3` (Tỷ võ) thì không gọi `PkPunish` → không ghi cừu nhân. |
+| Ma trận chuyển đổi quan hệ | `CTongConnect::Proc1_Friend_Associate` (`0x081326f2`) → `KPlayerRelationMgr::AddARelation` (`0x080f482e`) → `KPlayerRelationMgr::RelationTransform` (`0x080efb06`, `s3relay_y`) | Mỗi cặp người chơi giữ 1 quan hệ duy nhất (`0`=none, `1`=Hảo hữu, `2`=Huynh đệ/`PR_Brother`, `3`=Phu thê/`PR_Mate`, `4`=Cừu nhân/`PR_Enemy`, `5`=chiều ngược của cừu nhân). Nếu `byNew == 4` (Cừu nhân) mà `byOld ∈ {1, 2, 3}` (Hảo hữu / Huynh đệ / Phu thê) → trả `FALSE` (giữ nguyên quan hệ cũ, **không** xóa hảo hữu và **không** thêm vào cừu nhân). Ngược lại, khi hai bên kết bạn (`byNew == 1`) mà `byOld ∈ {4, 5}` → trả `TRUE`, ghi đè Cừu nhân thành Hảo hữu (tự xóa khỏi Cừu nhân). |
+| Đóng cừu sát | `KPlayerPK::EnmityPKClose` (`0x080da6b0`), `KPlayerPK::CloseAll` (`0x080da7a0`) gọi từ `KNpc::SetFightMode` (`0x08094317`), `KNpc::KilledByNpc` (`0x0809e658`), `KPlayerSet::PrepareExchange` (`0x080dcb57`), `PrepareRemove` (`0x080dcebc`) | Đóng cừu sát cho cả 2 phía khi chết, đổi trạng thái chiến đấu (kể cả Thổ Địa Phù `UseTownPortal`/`ReturnFromTownPortal`), chuyển map/server, hoặc thoát game. |
+| Chuỗi thông báo SHXT 2006 | `re/dump/game_y_unpacked.exe` (`0x14021c`, `0x140240`, `0x14025c`, `0x140284`) | Kết thúc: `"Nhiệm vụ cừu sát của bạn kết thúc!"`; Mở: `"%s cùng với bạn cừu sát!"` + `"Sau 10 giây bắt đầu tiến hành cừu sát!"`; Bắt đầu: `"Bây giờ bắt đầu tiến hành cừu sát!"`. |
+

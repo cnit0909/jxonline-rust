@@ -3051,6 +3051,25 @@ fn can_continue_hold_walk(
         && !jumping
 }
 
+/// Releases chat input focus while preserving `chat.draft` intact whenever the player initiates
+/// an explicit world movement/interaction (world mouse click not consumed by UI, minimap target,
+/// or arrow keys). Returns `true` if focus was released.
+fn unfocus_chat_on_world_move(
+    chat: &mut chat_ui::ChatState,
+    world_click: bool,
+    minimap_move: bool,
+    arrow_move: bool,
+) -> bool {
+    if !chat.typing {
+        return false;
+    }
+    if world_click || minimap_move || arrow_move {
+        chat.unfocus_keep_draft();
+        return true;
+    }
+    false
+}
+
 /// Hold or click left mouse to walk (pathfinding around obstacles) or interact with NPCs/monsters; Right-click/Space leaps with Khinh Công; `R` toggles run/walk; `1/2/3` selects skills.
 fn walk(
     hotkeys: hotkeys::Hotkeys,
@@ -3077,7 +3096,7 @@ fn walk(
     net: Res<Net>,
 ) {
     nav.cursor.mode = cursor::CursorMode::Normal;
-    if !f.in_game || nav.chat.typing {
+    if !f.in_game {
         f.hold_walking = false;
         return;
     }
@@ -3092,26 +3111,59 @@ fn walk(
         f.hold_walking = false;
     }
 
+    let can_move_now = !nav.dialog.dead
+        && stats.hp > 0
+        && !nav.p0.box_open
+        && !nav.shop.open
+        && !nav.dialog.open
+        && ui_pointer.active_modal.is_none();
+    let world_left_click = !ui_pointer.pointer_over_ui
+        && !ui_pointer.left_consumed
+        && mouse.just_pressed(MouseButton::Left);
+    let world_right_click = !ui_pointer.pointer_over_ui
+        && !ui_pointer.right_consumed
+        && mouse.just_pressed(MouseButton::Right);
+    let arrow_pressed = keys.pressed(KeyCode::ArrowUp)
+        || keys.pressed(KeyCode::ArrowDown)
+        || keys.pressed(KeyCode::ArrowLeft)
+        || keys.pressed(KeyCode::ArrowRight);
+    let minimap_move = nav.minimap_state.pending_move_target.is_some()
+        || nav.minimap_state.pending_move_coord.is_some();
+    unfocus_chat_on_world_move(
+        &mut nav.chat,
+        can_move_now && (world_left_click || world_right_click),
+        can_move_now && minimap_move,
+        can_move_now
+            && !nav.minimap_state.blocks_keyboard()
+            && !nav.p0.blocks_keyboard()
+            && arrow_pressed,
+    );
+
     let (Ok((mut p, mut pt)), Ok(mut ct)) = (player.single_mut(), cam.single_mut()) else { return };
     let dt = time.delta_secs().min(0.05);
     p.hold_replan_cd = (p.hold_replan_cd - dt).max(0.0);
     p.jump_cd = (p.jump_cd - dt).max(0.0);
 
+    let allow_keys = !nav.chat.typing
+        && !nav.minimap_state.blocks_keyboard()
+        && !nav.p0.blocks_keyboard()
+        && ui_pointer.active_modal.is_none();
+
     // Manual world actions take control back from follow mode.
-    let manual = (!ui_pointer.pointer_over_ui
-        && (mouse.just_pressed(MouseButton::Left) || mouse.just_pressed(MouseButton::Right)))
+    let manual = world_left_click
+        || world_right_click
         || actions.cast_skill.is_some()
         || actions.trigger_jump
         || actions.toggle_sit
-        || nav.minimap_state.pending_move_target.is_some()
-        || nav.minimap_state.pending_move_coord.is_some()
-        || (keys.pressed(KeyCode::ArrowUp) || keys.pressed(KeyCode::ArrowDown)
-            || keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::ArrowRight)
-            || keys.just_pressed(KeyCode::Space)
-        || (!nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard()
-            && (hotkeys.pressed(hotkeys::HotkeyAction::ToggleSit)
-                || keys.just_pressed(KeyCode::KeyW) || keys.just_pressed(KeyCode::KeyA)
-                || keys.just_pressed(KeyCode::KeyS) || keys.just_pressed(KeyCode::KeyD))));
+        || minimap_move
+        || (allow_keys
+            && (arrow_pressed
+                || keys.just_pressed(KeyCode::Space)
+                || hotkeys.pressed(hotkeys::HotkeyAction::ToggleSit)
+                || keys.just_pressed(KeyCode::KeyW)
+                || keys.just_pressed(KeyCode::KeyA)
+                || keys.just_pressed(KeyCode::KeyS)
+                || keys.just_pressed(KeyCode::KeyD)));
     if manual && p.follow.cancel() {
         p.target = None;
         p.path.clear();
@@ -3168,8 +3220,6 @@ fn walk(
         }
         return;
     }
-
-    let allow_keys = !nav.minimap_state.blocks_keyboard() && !nav.p0.blocks_keyboard() && ui_pointer.active_modal.is_none();
 
     if (allow_keys && hotkeys.pressed(hotkeys::HotkeyAction::ToggleRun)) || std::mem::take(&mut actions.toggle_run) {
         if p.running {
@@ -3428,6 +3478,7 @@ fn walk(
         // With an item on the mouse the right button only lets go of it.
         // Ignore right-clicks on letterbox bars where `cursor_screen` is `None`.
         let right_click = !ui_pointer.pointer_over_ui
+            && !ui_pointer.right_consumed
             && cursor_screen.is_some()
             && nav.inv.held.is_none()
             && mouse.just_pressed(MouseButton::Right);
@@ -3783,6 +3834,7 @@ fn walk(
     }
 
     let can_start_world_click = !ui_pointer.pointer_over_ui
+        && !ui_pointer.left_consumed
         && f.mouse_armed
         && !nav.dialog.open
         && ui_pointer.active_modal.is_none()
@@ -7032,6 +7084,39 @@ mod tests {
         keys_mix.clear_just_pressed(KeyCode::KeyL);
         keys_mix.press(KeyCode::KeyB);
         assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, false, &mut opts), (false, true));
+    }
+
+    #[test]
+    fn unfocus_chat_on_world_move_keeps_draft_and_ignores_non_move_inputs_815() {
+        let mut chat = chat_ui::ChatState::default();
+        chat.typing = true;
+        chat.draft = "/Huy1 dang viet do".to_string();
+
+        // Typing normal text / UI-consumed clicks do not unfocus chat.
+        assert!(!unfocus_chat_on_world_move(&mut chat, false, false, false));
+        assert!(chat.typing);
+        assert_eq!(chat.draft, "/Huy1 dang viet do");
+
+        // World click unfocuses chat while preserving draft.
+        assert!(unfocus_chat_on_world_move(&mut chat, true, false, false));
+        assert!(!chat.typing);
+        assert_eq!(chat.draft, "/Huy1 dang viet do");
+
+        // Already unfocused: no-op, draft stays intact.
+        assert!(!unfocus_chat_on_world_move(&mut chat, true, true, true));
+        assert_eq!(chat.draft, "/Huy1 dang viet do");
+
+        // Minimap target unfocuses chat while keeping draft.
+        chat.typing = true;
+        assert!(unfocus_chat_on_world_move(&mut chat, false, true, false));
+        assert!(!chat.typing);
+        assert_eq!(chat.draft, "/Huy1 dang viet do");
+
+        // Arrow key movement unfocuses chat while keeping draft.
+        chat.typing = true;
+        assert!(unfocus_chat_on_world_move(&mut chat, false, false, true));
+        assert!(!chat.typing);
+        assert_eq!(chat.draft, "/Huy1 dang viet do");
     }
 
     #[test]

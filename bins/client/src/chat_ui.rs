@@ -306,6 +306,14 @@ impl ChatState {
         self.drag.is_some()
     }
 
+    /// Releases keyboard focus from the chat input and closes channel/emote popups while
+    /// keeping `draft` intact so the player can resume typing later.
+    pub fn unfocus_keep_draft(&mut self) {
+        self.typing = false;
+        self.menu = false;
+        self.face_picker = false;
+    }
+
     pub fn moved(&self) -> Vec2 {
         self.moved
     }

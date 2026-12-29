@@ -66,7 +66,9 @@ def patch_skills_table_tr(content: bytes) -> bytes:
 
 TRNPC01 = "script/中原北区/天忍教/天忍教室外/npc/trnpc01/trnpc01.lua"
 TRNPC03 = "script/中原北区/天忍教/天忍教室外/npc/trnpc03/trnpc03.lua"
+TRNPC05 = "script/中原北区/天忍教/天忍教室内3/npc/trnpc05/trnpc05.lua"
 TRNPC08 = "script/中原北区/天忍教/天忍教室内3/npc/trnpc08/trnpc08.lua"
+TRNPC09 = "script/中原北区/天忍教/天忍教室内3/npc/trnpc09/trnpc09.lua"
 
 
 def patch_trnpc08_bytes(content: bytes) -> bytes:
@@ -146,13 +148,109 @@ def patch_trnpc03_bytes(content: bytes) -> bytes:
     return bom + body
 
 
+def patch_trnpc05_bytes(content: bytes) -> bytes:
+    """Bỏ hook CheckIsCanGet150SkillTask và Include skillbook.lua hậu SHXT, giữ nhánh cấp 30 (#577)."""
+    bom = BOM if content.startswith(BOM) else b""
+    body = content.removeprefix(bom)
+    body = re.sub(
+        rb'(?m)^[ \t]*Include\("\\\\script\\\\item\\\\skillbook\.lua"\)[; \t]*(?:\r?\n|$)',
+        b"",
+        body,
+    )
+    body = re.sub(
+        rb"(?m)^[ \t]*CheckIsCanGet150SkillTask\(\)[; \t]*(?:--[^\r\n]*)?(?:\r?\n|$)",
+        b"",
+        body,
+    )
+    if b"CheckIsCanGet150SkillTask" in body:
+        raise SyncError(f"{TRNPC05}: còn tham chiếu CheckIsCanGet150SkillTask chưa xử lý; không ghi")
+    return bom + body
+
+
+def _unique_function_start(body: bytes, name: bytes, path: str) -> int:
+    declaration = re.compile(
+        rb"(?m)^[ \t]*function[ \t]+" + re.escape(name) + rb"[ \t]*\([ \t]*\)"
+    )
+    matches = list(declaration.finditer(body))
+    if len(matches) != 1:
+        raise SyncError(f"{path}: cần đúng một hàm {name.decode()}(); không ghi")
+    return matches[0].start()
+
+
+def patch_trnpc09_bytes(content: bytes) -> bytes:
+    """Gỡ lỗi nil tbVNG_LY2011 và hook vt06/120/daiyitoushi trên trnpc09.lua, đi thẳng vào common_talk()."""
+    bom = BOM if content.startswith(BOM) else b""
+    body = content.removeprefix(bom)
+    eol = b"\r\n" if b"\r\n" in body else b"\n"
+    starts = {
+        name: _unique_function_start(body, name, TRNPC09)
+        for name in (b"main", b"oldentence", b"common_talk", b"L60_prise", b"return_complete")
+    }
+    if not (starts[b"main"] < starts[b"oldentence"] < starts[b"common_talk"]):
+        raise SyncError(f"{TRNPC09}: thứ tự main/oldentence/common_talk không nhận diện; không ghi")
+
+    header = body[:starts[b"main"]]
+    entry = body[starts[b"main"]:starts[b"oldentence"]]
+    legacy = body[starts[b"oldentence"]:starts[b"common_talk"]]
+    quest_tail = body[starts[b"common_talk"]:]
+
+    includes = (b"teachersday06_v", b"lv120skill", b"daiyitoushi", b"mastergift")
+    literal = rb'''(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\[\[[^\r\n]*\]\])'''
+    include_line = re.compile(
+        rb"[ \t]*(?:--[^\r\n]*?)?Include[ \t]*\([ \t]*" + literal
+        + rb"[ \t]*\)[ \t]*;?[ \t]*(?:--[^\r\n]*)?(?:\r?\n|$)"
+    )
+    kept: list[bytes] = []
+    for line in header.splitlines(keepends=True):
+        if re.search(rb"\bInclude[ \t]*\(", line) and any(t in line for t in includes):
+            if include_line.fullmatch(line) is None:
+                raise SyncError(f"{TRNPC09}: Include kèm nội dung chưa nhận diện; không ghi")
+        elif b"dinhhq: new lunar year 2011" in line:
+            continue
+        else:
+            kept.append(line)
+    header = b"".join(kept)
+
+    clean_entry = (
+        b"function main()\n"
+        b"\t-- SHXT #574: giu sua du lieu cu, sau do di thang vao common_talk().\n"
+        b"\toldentence()\n"
+        b"end\n"
+    ).replace(b"\n", eol)
+    if entry != clean_entry:
+        allowed_entry = re.compile(
+            rb"(?ms)\Afunction[ \t]+main\(\)[ \t]*\r?\n.*?^end[ \t]*(?:\r?\n)*"
+            rb"(?:function[ \t]+oldMain\(\)[ \t]*\r?\n.*?^end[ \t]*;?[ \t]*(?:\r?\n)*)?\Z"
+        )
+        if allowed_entry.fullmatch(entry) is None:
+            raise SyncError(f"{TRNPC09}: khối main/oldMain chưa nhận diện; không ghi")
+        entry = clean_entry
+
+    menu = re.compile(
+        rb"(?m)^[ \t]*local[ \t]+tbDes[ \t]*=[ \t]*\{[^\r\n]*daiyitoushi_main\(7\)[^\r\n]*common_talk[^\r\n]*\};?[ \t]*\r?\n"
+        rb"(?:[ \t]*\r?\n)*[ \t]*Say\([^\r\n]*getn\(tbDes\)[^\r\n]*\);?[ \t]*(?:\r?\n|$)"
+    )
+    legacy, _ = menu.subn(b"\tcommon_talk()" + eol, legacy)
+    clean_end = re.search(rb"(?m)^[ \t]*common_talk\(\)[ \t]*\r?\nend[ \t]*(?:\r?\n)*\Z", legacy)
+    if clean_end is None:
+        raise SyncError(f"{TRNPC09}: không nhận diện menu common_talk trong oldentence(); không ghi")
+
+    body = header + entry + legacy + quest_tail
+    for token in includes + (b"vt06_", b"lvl120skill", b"tbVNG_LY2011", b"tbMasterGift", b"daiyitoushi_main"):
+        if token in body:
+            raise SyncError(f"{TRNPC09}: còn hook {token.decode()}; không ghi")
+    return bom + body
+
+
 def apply_local_patches(server_root: Path, check: bool = False) -> list[str]:
     targets = [
         (RECRUITER, patch_recruiter_bytes),
         (SKILLS_TABLE, patch_skills_table_tr),
         (TRNPC01, patch_trnpc01_bytes),
         (TRNPC03, patch_trnpc03_bytes),
+        (TRNPC05, patch_trnpc05_bytes),
         (TRNPC08, patch_trnpc08_bytes),
+        (TRNPC09, patch_trnpc09_bytes),
     ]
     writes: dict[Path, bytes] = {}
     expected: dict[Path, bytes] = {}

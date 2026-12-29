@@ -803,3 +803,32 @@ fn forbid_enmity_blocks_open_revenge_529() {
     assert!(open_revenge(&mut acc, "a", "b", 0).is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn revenge_shxt_messages_and_world_change_close_806() {
+    let dir = std::env::temp_dir().join(format!("jx_pk_revenge_806_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let root = jx_data::DataRoot::open(&dir).expect("temp root");
+    let t = PlayerTables::load(&root);
+    let mut acc = accounts(vec![("a", person(&t, "A", 1, 0)), ("b", person(&t, "B", 1, 0))]);
+
+    open_revenge(&mut acc, "a", "b", 100).unwrap();
+    assert!(r(&mut acc, "a").pending_msgs.iter().any(|m| m == "B cùng với bạn cừu sát!"));
+    assert!(r(&mut acc, "b").pending_msgs.iter().any(|m| m == "A cùng với bạn cừu sát!"));
+    assert!(r(&mut acc, "a").pending_msgs.iter().any(|m| m == "Sau 10 giây bắt đầu tiến hành cừu sát!"));
+
+    tick(&mut acc, 280);
+    assert!(r(&mut acc, "a").pending_msgs.iter().any(|m| m == "Bây giờ bắt đầu tiến hành cừu sát!"));
+    assert!(r(&mut acc, "b").pending_msgs.iter().any(|m| m == "Bây giờ bắt đầu tiến hành cừu sát!"));
+
+    // Switching map (`KPlayerSet::PrepareExchange` `0x080dcb57`) closes revenge for both with SHXT message.
+    r(&mut acc, "a").pending_msgs.clear();
+    r(&mut acc, "b").pending_msgs.clear();
+    r(&mut acc, "b").world = 53;
+    tick(&mut acc, 281);
+    assert!(r(&mut acc, "a").revenge.is_none());
+    assert!(r(&mut acc, "b").revenge.is_none());
+    assert!(r(&mut acc, "a").pending_msgs.iter().any(|m| m == "Nhiệm vụ cừu sát của bạn kết thúc!"));
+    assert!(r(&mut acc, "b").pending_msgs.iter().any(|m| m == "Nhiệm vụ cừu sát của bạn kết thúc!"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -23,14 +23,16 @@ TWNPC03 = "script/两湖区/天王帮/天王帮/npc/twnpc03/twnpc03.lua"
 TWNPC06 = "script/两湖区/天王帮/天王帮/npc/twnpc06/twnpc06.lua"
 TWNPC09 = "script/两湖区/天王帮/天王帮/npc/twnpc09/twnpc09.lua"
 TWNPC10 = "script/两湖区/天王帮/寝宫/npc/twnpc10/twnpc10.lua"
+HE_MUXUE = "script/西南南区/翠烟门/百花厅/npc/路人_何暮雪.lua"
+QIU_YING = "script/西北北区/昆仑派/昆仑派/npc/路人_丘英.lua"
 BOM = b"\xef\xbb\xbf"
 
 ALLBROTHER_INC_RE = re.compile(
     rb'(?mi)^[ \t]*Include[ \t]*\("\\\\script\\\\event\\\\springfestival08\\\\allbrother\\\\findnpctask\.lua"\)[ \t]*\r?\n'
 )
 ALLBROTHER_BLOCK_RE = re.compile(
-    rb"(?ms)^[ \t]*if[ \t]+allbrother_0801_CheckIsDialog\(205\)[ \t]*==[ \t]*1[ \t]+then[ \t]*\r?\n"
-    rb"[ \t]*allbrother_0801_FindNpcTaskDialog\(205\)[ \t]*\r?\n"
+    rb"(?ms)^[ \t]*if[ \t]+allbrother_0801_CheckIsDialog\((?:5|6|205)\)[ \t]*==[ \t]*1[ \t]+then[ \t]*\r?\n"
+    rb"[ \t]*allbrother_0801_FindNpcTaskDialog\((?:5|6|205)\)[ \t]*\r?\n"
     rb"[ \t]*return[ \t]+0;?[ \t]*\r?\n"
     rb"[ \t]*end[ \t]*\r?\n"
 )
@@ -119,18 +121,38 @@ def patch_twnpc03_bytes(content: bytes) -> bytes:
         body = body[:match.start()] + clean_main + body[match.end():]
     if b"EventSys" in body:
         raise SyncError(f"{TWNPC03}: còn tham chiếu EventSys chưa xử lý; không ghi")
+    garbled = "<<ẻ´ãưềở>>".encode("utf-8")
+    if garbled in body:
+        body, count = re.subn(re.escape(garbled), " điểm.".encode("utf-8"), body)
+        if count != 1:
+            raise SyncError(f"{TWNPC03}: tìm thấy {count} chỗ chuỗi lỗi mã hóa; không ghi")
     return bom + body
 
 
-def patch_twnpc06_bytes(content: bytes) -> bytes:
-    """Gỡ Include và hook sự kiện hậu SHXT allbrother_0801 khỏi twnpc06.lua (Hà Tẩu)."""
+def _patch_allbrother_bytes(content: bytes, rel: str) -> bytes:
+    """Gỡ Include và hook sự kiện hậu SHXT allbrother_0801, giữ nguyên nhánh nhiệm vụ."""
     bom = BOM if content.startswith(BOM) else b""
     body = content.removeprefix(bom)
     body = ALLBROTHER_INC_RE.sub(b"", body)
     body = ALLBROTHER_BLOCK_RE.sub(b"", body)
     if b"allbrother_0801" in body:
-        raise SyncError(f"{TWNPC06}: còn tham chiếu allbrother_0801 chưa xử lý; không ghi")
+        raise SyncError(f"{rel}: còn tham chiếu allbrother_0801 chưa xử lý; không ghi")
     return bom + body
+
+
+def patch_twnpc06_bytes(content: bytes) -> bytes:
+    """Gỡ Include và hook sự kiện hậu SHXT allbrother_0801 khỏi twnpc06.lua (Hà Tẩu)."""
+    return _patch_allbrother_bytes(content, TWNPC06)
+
+
+def patch_he_muxue_bytes(content: bytes) -> bytes:
+    """Gỡ allbrother_0801 khỏi 路人_何暮雪.lua, bảo toàn nhánh Thúy Yên cấp 30 (task 6)."""
+    return _patch_allbrother_bytes(content, HE_MUXUE)
+
+
+def patch_qiu_ying_bytes(content: bytes) -> bytes:
+    """Gỡ allbrother_0801 khỏi 路人_丘英.lua."""
+    return _patch_allbrother_bytes(content, QIU_YING)
 
 
 def unique_function_start(body: bytes, name: bytes, path: str) -> int:
@@ -216,6 +238,8 @@ def apply_local_patches(server_root: Path, check: bool = False) -> list[str]:
         (TWNPC06, patch_twnpc06_bytes),
         (TWNPC09, patch_twnpc09_bytes),
         (TWNPC10, patch_twnpc10_bytes),
+        (HE_MUXUE, patch_he_muxue_bytes),
+        (QIU_YING, patch_qiu_ying_bytes),
     ]
     writes: dict[Path, bytes] = {}
     expected: dict[Path, bytes] = {}
@@ -268,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         return rc
 
     server_root = known.output / "server"
-    if all((server_root / rel).is_file() for rel in (RECRUITER, SKILLS_TABLE, TWENEMY01, TWNPC03, TWNPC06, TWNPC09, TWNPC10)):
+    if all((server_root / rel).is_file() for rel in (RECRUITER, SKILLS_TABLE, TWENEMY01, TWNPC03, TWNPC06, TWNPC09, TWNPC10, HE_MUXUE, QIU_YING)):
         try:
             changed = apply_local_patches(server_root, check=known.check)
         except (OSError, ValueError, SyncError) as err:

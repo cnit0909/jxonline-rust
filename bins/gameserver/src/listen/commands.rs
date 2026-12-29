@@ -7709,6 +7709,24 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 .get(&name)
                 .and_then(|a| a.role.as_ref())
                 .is_some_and(|r| !r.stats.social.invisible);
+            let req_full = accounts
+                .get(&req_acct)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| {
+                    !crate::social::is_friend(&r.stats.social, &my_name)
+                        && r.stats.social.friends.len() >= crate::social::MAX_SOCIAL_ENTRIES
+                });
+            if req_full {
+                return format!("msg Danh sách hảo hữu của {req_name} đã đầy!\nfail friends_full\n");
+            }
+            let me_was_enemy = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| crate::social::is_enemy(&r.stats.social, &req_name));
+            let req_was_enemy = accounts
+                .get(&req_acct)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| crate::social::is_enemy(&r.stats.social, &my_name));
             let add_me = accounts
                 .get_mut(&name)
                 .and_then(|a| a.role.as_mut())
@@ -7758,6 +7776,10 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 if my_visible { 1 } else { 0 }
             );
             if let Some(req) = accounts.get_mut(&req_acct).and_then(|a| a.role.as_mut()) {
+                if req_was_enemy {
+                    req.pending_events
+                        .push(format!("enemy_removed {}", crate::social::wire_token(&my_name)));
+                }
                 req.pending_events.push(req_ev);
                 req.pending_msgs
                     .push(format!("Bạn đã {my_name} trở thành bằng hữu!"));
@@ -7767,7 +7789,17 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 crate::social::wire_token(&req_name),
                 if req_visible { 1 } else { 0 }
             );
-            format!("{my_ev}\nmsg Bạn đã {req_name} trở thành bằng hữu!\nok friend_accept\n")
+            let mut out = String::new();
+            if me_was_enemy {
+                out.push_str(&format!(
+                    "enemy_removed {}\n",
+                    crate::social::wire_token(&req_name)
+                ));
+            }
+            out.push_str(&format!(
+                "{my_ev}\nmsg Bạn đã {req_name} trở thành bằng hữu!\nok friend_accept\n"
+            ));
+            out
         }
         "friend_refuse" => {
             let Some(name) = account.clone() else {

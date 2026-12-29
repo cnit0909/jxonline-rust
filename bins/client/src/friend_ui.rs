@@ -472,6 +472,7 @@ impl FriendState {
                         .unwrap_or_else(|| DEFAULT_FRIEND_GROUP.to_string());
                     let online = parts.get(3).copied() == Some("1");
                     self.pending_invites.retain(|n| n != &name);
+                    self.enemies.retain(|e| e.name != name);
                     if let Some(existing) = self.friends.iter_mut().find(|f| f.name == name) {
                         existing.group = group;
                         existing.online = online;

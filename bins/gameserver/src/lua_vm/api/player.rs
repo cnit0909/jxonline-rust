@@ -481,6 +481,7 @@ lua_cb!(cb_swear_brother, |ctx, lib, l| {
         let slot = ctx.players.get_mut(id).unwrap();
         for (other, name) in &names {
             if other != id && !slot.view.stats.social.brothers.contains(name) {
+                crate::social::remove_enemy(&mut slot.view.stats.social, name);
                 slot.view.stats.social.brothers.push(name.clone());
                 slot.outcome.brothers_added.push(name.clone());
                 slot.dirty = true;
@@ -509,10 +510,12 @@ lua_cb!(cb_do_marry, |ctx, lib, l| {
     let cap_name = ctx.players[&cap_pid].view.name.clone();
     let mem_name = ctx.players[&mem_pid].view.name.clone();
     if let Some(cap) = ctx.players.get_mut(&cap_pid) {
+        crate::social::remove_enemy(&mut cap.view.stats.social, &mem_name);
         cap.view.stats.set_mate_name(&mem_name);
         cap.dirty = true;
     }
     if let Some(mem) = ctx.players.get_mut(&mem_pid) {
+        crate::social::remove_enemy(&mut mem.view.stats.social, &cap_name);
         mem.view.stats.set_mate_name(&cap_name);
         mem.dirty = true;
     }

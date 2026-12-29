@@ -187,8 +187,18 @@ pub fn blocks_communication(target_social: &SocialData, sender_name: &str) -> bo
     is_blacklisted(target_social, sender_name)
 }
 
+/// `KPlayerRelationMgr::RelationTransform` (`s3relay_y`, `0x080efb06`):
+/// Friend (`1`), Brother (`2`), and Mate (`3`) cannot transition to Enemy (`4`).
+pub fn is_close_relation(stats: &crate::player::CharacterStats, name: &str) -> bool {
+    is_friend(&stats.social, name)
+        || is_brother(&stats.social, name)
+        || (!stats.mate_name.is_empty() && stats.mate_name == name)
+}
+
 /// Adds `name` to `social.friends` in `group` (`KPlayerChat::AddFriendData` `0x081deee0`).
 /// Returns `Ok(true)` if inserted, `Ok(false)` if already present, `Err("friends_full")` if at cap.
+/// Matches `KPlayerRelationMgr::RelationTransform` (`0x080efb06`): becoming friends overwrites any
+/// prior Enemy relation (`remove_enemy`).
 pub fn add_friend(social: &mut SocialData, name: &str, group: &str) -> Result<bool, &'static str> {
     if is_friend(social, name) {
         return Ok(false);
@@ -201,6 +211,7 @@ pub fn add_friend(social: &mut SocialData, name: &str, group: &str) -> Result<bo
     } else {
         group
     };
+    remove_enemy(social, name);
     social.friends.push(FriendEntry {
         name: name.to_string(),
         group: grp.to_string(),
@@ -313,8 +324,10 @@ pub fn remove_blacklist(social: &mut SocialData, target: &str) -> bool {
 }
 
 /// Adds `target` to `social.enemies` (`KPlayerChat::MakeEnemy` `0x081de8e0`).
+/// Matches `KPlayerRelationMgr::RelationTransform` (`s3relay_y`, `0x080efb06`): refuses to
+/// downgrade an existing Friend or Brother into an Enemy.
 pub fn add_enemy(social: &mut SocialData, target: &str) -> bool {
-    if target.is_empty() || is_enemy(social, target) {
+    if target.is_empty() || is_enemy(social, target) || is_friend(social, target) || is_brother(social, target) {
         return false;
     }
     if social.enemies.len() >= MAX_SOCIAL_ENTRIES {
@@ -332,7 +345,9 @@ pub fn remove_enemy(social: &mut SocialData, target: &str) -> bool {
 }
 
 /// `KPlayer::PkPunish` (`0x080cd5f9`) -> `KPlayerChat::MakeEnemy(victim, killer)` (`0x081de8e0`):
-/// when `victim` is killed in PK by player `killer`, adds `killer` to `victim`'s enemy list.
+/// when `victim` is killed in PK by player `killer`, adds `killer` to `victim`'s enemy list
+/// unless `killer` is already a Friend, Brother, or Mate (`KPlayerRelationMgr::RelationTransform`
+/// `0x080efb06` in `s3relay_y`).
 pub(crate) fn make_enemy_on_pk_death(
     accounts: &mut HashMap<String, Account>,
     victim_acct: &str,
@@ -356,7 +371,7 @@ pub(crate) fn make_enemy_on_pk_death(
     else {
         return;
     };
-    if victim.name == killer_name {
+    if victim.name == killer_name || is_close_relation(&victim.stats, &killer_name) {
         return;
     }
     if add_enemy(&mut victim.stats.social, &killer_name) {
@@ -553,5 +568,27 @@ mod tests {
         assert!(is_enemy(&s, "Killer"));
         assert!(remove_enemy(&mut s, "Killer"));
         assert!(!is_enemy(&s, "Killer"));
+    }
+
+    #[test]
+    fn relation_transform_preserves_close_relations_and_upgrades_enemy_806() {
+        let mut s = SocialData::default();
+        assert_eq!(add_friend(&mut s, "BanBe", DEFAULT_FRIEND_GROUP), Ok(true));
+        s.brothers.push("HuynhDe".into());
+
+        // `KPlayerRelationMgr::RelationTransform` (`0x080efb06`): Friend/Brother cannot become Enemy.
+        assert!(!add_enemy(&mut s, "BanBe"));
+        assert!(!add_enemy(&mut s, "HuynhDe"));
+        assert!(is_friend(&s, "BanBe"));
+        assert!(is_brother(&s, "HuynhDe"));
+        assert!(!is_enemy(&s, "BanBe"));
+        assert!(!is_enemy(&s, "HuynhDe"));
+
+        // Stranger becomes Enemy; becoming friends later replaces Enemy with Friend.
+        assert!(add_enemy(&mut s, "NguoiLa"));
+        assert!(is_enemy(&s, "NguoiLa"));
+        assert_eq!(add_friend(&mut s, "NguoiLa", DEFAULT_FRIEND_GROUP), Ok(true));
+        assert!(is_friend(&s, "NguoiLa"));
+        assert!(!is_enemy(&s, "NguoiLa"));
     }
 }

@@ -4696,6 +4696,7 @@ fn social_friends_groups_blacklist_enemy_presence_relog_727() {
     // 4) PK death (`settle_death`) automatically records killer in victim's enemy list; `enemy_delete` removes.
     {
         let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().stats.fight_state = 1;
         crate::pk::settle_death(&world, &mut accounts, "acct_b", "acct_c", 500);
         let enemies = &accounts["acct_b"].role.as_ref().unwrap().stats.social.enemies;
         assert_eq!(enemies, &vec!["Charlie".to_string()]);
