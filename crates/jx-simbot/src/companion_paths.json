@@ -1,0 +1,605 @@
+[
+  {
+    "id": "shaolin_318",
+    "name": "Quyền",
+    "faction": "shaolin",
+    "role": "damage",
+    "main": 318,
+    "synergy": [
+      14,
+      271
+    ],
+    "weapon": [
+      8
+    ],
+    "buffs": [
+      21,
+      16,
+      273
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "shaolin_319",
+    "name": "Côn",
+    "faction": "shaolin",
+    "role": "tank",
+    "main": 319,
+    "synergy": [
+      10,
+      11
+    ],
+    "weapon": [
+      4
+    ],
+    "buffs": [
+      21,
+      16,
+      273
+    ],
+    "weights": [
+      2,
+      1,
+      7,
+      0
+    ]
+  },
+  {
+    "id": "shaolin_321",
+    "name": "Đao",
+    "faction": "shaolin",
+    "role": "damage",
+    "main": 321,
+    "synergy": [
+      10,
+      19
+    ],
+    "weapon": [
+      6
+    ],
+    "buffs": [
+      21,
+      16,
+      273
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "tianwang_322",
+    "name": "Đao",
+    "faction": "tianwang",
+    "role": "damage",
+    "main": 322,
+    "synergy": [
+      32,
+      34,
+      37
+    ],
+    "weapon": [
+      24
+    ],
+    "buffs": [
+      36,
+      33,
+      42
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "tianwang_323",
+    "name": "Thương",
+    "faction": "tianwang",
+    "role": "damage",
+    "main": 323,
+    "synergy": [
+      30,
+      35,
+      41
+    ],
+    "weapon": [
+      23
+    ],
+    "buffs": [
+      36,
+      33,
+      42
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "tianwang_325",
+    "name": "Chùy",
+    "faction": "tianwang",
+    "role": "tank",
+    "main": 325,
+    "synergy": [
+      29,
+      31,
+      324
+    ],
+    "weapon": [
+      26
+    ],
+    "buffs": [
+      36,
+      33,
+      42
+    ],
+    "weights": [
+      2,
+      1,
+      7,
+      0
+    ]
+  },
+  {
+    "id": "tangmen_302",
+    "name": "Bạo Vũ",
+    "faction": "tangmen",
+    "role": "damage",
+    "main": 302,
+    "synergy": [
+      45,
+      54,
+      58
+    ],
+    "weapon": [
+      43
+    ],
+    "buffs": [
+      48
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "tangmen_339",
+    "name": "Nhiếp Hồn",
+    "faction": "tangmen",
+    "role": "damage",
+    "main": 339,
+    "synergy": [
+      45,
+      50
+    ],
+    "weapon": [
+      43
+    ],
+    "buffs": [
+      48
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "tangmen_342",
+    "name": "Cửu Cung",
+    "faction": "tangmen",
+    "role": "damage",
+    "main": 342,
+    "synergy": [
+      45,
+      47,
+      341
+    ],
+    "weapon": [
+      43
+    ],
+    "buffs": [
+      48
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "wudu_353",
+    "name": "Chưởng",
+    "faction": "wudu",
+    "role": "damage",
+    "main": 353,
+    "synergy": [
+      63,
+      68
+    ],
+    "weapon": [
+      62
+    ],
+    "buffs": [
+      75,
+      69
+    ],
+    "weights": [
+      2,
+      1,
+      5,
+      2
+    ]
+  },
+  {
+    "id": "wudu_355",
+    "name": "Đao",
+    "faction": "wudu",
+    "role": "damage",
+    "main": 355,
+    "synergy": [
+      65,
+      74
+    ],
+    "weapon": [
+      60
+    ],
+    "buffs": [
+      75,
+      69
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "emei_328",
+    "name": "Kiếm",
+    "faction": "emei",
+    "role": "damage",
+    "main": 328,
+    "synergy": [
+      85,
+      88
+    ],
+    "weapon": [
+      77
+    ],
+    "buffs": [
+      252,
+      86,
+      89,
+      92,
+      282,
+      332
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "emei_380",
+    "name": "Chưởng",
+    "faction": "emei",
+    "role": "damage",
+    "main": 380,
+    "synergy": [
+      80,
+      91
+    ],
+    "weapon": [
+      79
+    ],
+    "buffs": [
+      252,
+      86,
+      89,
+      92,
+      282,
+      332
+    ],
+    "weights": [
+      2,
+      1,
+      5,
+      2
+    ]
+  },
+  {
+    "id": "emei_332",
+    "name": "Hỗ trợ",
+    "faction": "emei",
+    "role": "support",
+    "main": 332,
+    "synergy": [],
+    "weapon": [],
+    "buffs": [
+      93,
+      89,
+      92,
+      282,
+      86,
+      252
+    ],
+    "weights": [
+      1,
+      1,
+      5,
+      3
+    ]
+  },
+  {
+    "id": "cuiyan_336",
+    "name": "Đao",
+    "faction": "cuiyan",
+    "role": "damage",
+    "main": 336,
+    "synergy": [
+      99,
+      108
+    ],
+    "weapon": [
+      95
+    ],
+    "buffs": [
+      114,
+      109,
+      100
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "cuiyan_337",
+    "name": "Nội công",
+    "faction": "cuiyan",
+    "role": "damage",
+    "main": 337,
+    "synergy": [
+      102,
+      111
+    ],
+    "weapon": [
+      97
+    ],
+    "buffs": [
+      114,
+      109,
+      100
+    ],
+    "weights": [
+      2,
+      1,
+      5,
+      2
+    ]
+  },
+  {
+    "id": "gaibang_357",
+    "name": "Chưởng",
+    "faction": "gaibang",
+    "role": "damage",
+    "main": 357,
+    "synergy": [
+      122,
+      128
+    ],
+    "weapon": [
+      116
+    ],
+    "buffs": [
+      360,
+      130,
+      274,
+      124
+    ],
+    "weights": [
+      2,
+      1,
+      5,
+      2
+    ]
+  },
+  {
+    "id": "gaibang_359",
+    "name": "Côn",
+    "faction": "gaibang",
+    "role": "damage",
+    "main": 359,
+    "synergy": [
+      119,
+      125
+    ],
+    "weapon": [
+      115
+    ],
+    "buffs": [
+      360,
+      130,
+      124
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "tianren_361",
+    "name": "Thương",
+    "faction": "tianren",
+    "role": "damage",
+    "main": 361,
+    "synergy": [
+      135,
+      141,
+      142
+    ],
+    "weapon": [
+      132
+    ],
+    "buffs": [
+      150
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "tianren_362",
+    "name": "Nội công",
+    "faction": "tianren",
+    "role": "damage",
+    "main": 362,
+    "synergy": [
+      138,
+      145
+    ],
+    "weapon": [
+      131
+    ],
+    "buffs": [
+      150
+    ],
+    "weights": [
+      2,
+      1,
+      5,
+      2
+    ]
+  },
+  {
+    "id": "wudang_365",
+    "name": "Nội công",
+    "faction": "wudang",
+    "role": "damage",
+    "main": 365,
+    "synergy": [
+      153,
+      164,
+      165
+    ],
+    "weapon": [
+      152
+    ],
+    "buffs": [
+      166,
+      157,
+      159,
+      160
+    ],
+    "weights": [
+      2,
+      1,
+      5,
+      2
+    ]
+  },
+  {
+    "id": "wudang_368",
+    "name": "Kiếm",
+    "faction": "wudang",
+    "role": "damage",
+    "main": 368,
+    "synergy": [
+      155,
+      267
+    ],
+    "weapon": [
+      151
+    ],
+    "buffs": [
+      166,
+      157,
+      159,
+      160
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "kunlun_372",
+    "name": "Đao",
+    "faction": "kunlun",
+    "role": "damage",
+    "main": 372,
+    "synergy": [
+      169
+    ],
+    "weapon": [
+      167
+    ],
+    "buffs": [
+      275,
+      178,
+      171,
+      173
+    ],
+    "weights": [
+      4,
+      2,
+      4,
+      0
+    ]
+  },
+  {
+    "id": "kunlun_375",
+    "name": "Nội công",
+    "faction": "kunlun",
+    "role": "damage",
+    "main": 375,
+    "synergy": [
+      172,
+      179,
+      182
+    ],
+    "weapon": [
+      168
+    ],
+    "buffs": [
+      275,
+      171,
+      173
+    ],
+    "weights": [
+      2,
+      1,
+      5,
+      2
+    ]
+  }
+]

@@ -125,12 +125,12 @@ fn tianwang_level10_and_level20_quests_full_lua_vm_flow() {
     for _ in 0..5 {
         run_script(&root, &tables, &HashMap::new(), TWENEMY01, "OnDeath", &mut p).unwrap();
     }
-    assert_eq!(p.stats.event_items.get("91").copied(), Some(3), "twenemy01 phải giới hạn 3 viên item 91");
+    assert_eq!(p.stats.quest_item_count(91), 3, "twenemy01 phải giới hạn 3 viên item 91");
 
     // Trả Vương Tá.
     p.world = 60;
     run_script(&root, &tables, &HashMap::new(), TWNPC02, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("91").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(91), 0);
     assert_eq!(p.stats.tasks.get(&3).copied(), Some(20 * 256));
     assert_eq!(p.stats.rank, 44);
     for sid in [23, 24, 26] {
@@ -154,20 +154,20 @@ fn tianwang_level10_and_level20_quests_full_lua_vm_flow() {
         run_script(&root, &tables, &HashMap::new(), boss, "OnDeath", &mut p).unwrap();
         assert_eq!(p.stats.task_temps.get(&10).copied(), Some(bit_val));
     }
-    assert_eq!(p.stats.event_items.get("92").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(92), 1);
 
     // Mô phỏng thoát game mất TaskTemp(10) và mất item 92 -> đánh lại vẫn nhận lại được 92.
     p.stats.task_temps.remove(&10);
-    p.stats.event_items.remove("92");
+    p.stats.remove_test_quest_item(92);
     for boss in [TWENEMY02_1, TWENEMY02_2, TWENEMY02_3] {
         run_script(&root, &tables, &HashMap::new(), boss, "OnDeath", &mut p).unwrap();
     }
-    assert_eq!(p.stats.event_items.get("92").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(92), 1);
 
     // Trả Dương Hồ qua main(): xóa 92, lên 30*256, rank 45, cấp skill 33.
     p.world = 59;
     run_script(&root, &tables, &HashMap::new(), TWNPC03, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("92").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(92), 0);
     assert_eq!(p.stats.tasks.get(&3).copied(), Some(30 * 256));
     assert_eq!(p.stats.rank, 45);
     assert!(p.stats.have_magic(33) >= 0, "thiếu skill cấp 20 (33)");
@@ -176,7 +176,7 @@ fn tianwang_level10_and_level20_quests_full_lua_vm_flow() {
     let mut u121 = metal_player(&tables, 90, 59);
     u121.stats.faction = "gaibang".into();
     u121.stats.tasks.insert(121, 20);
-    u121.stats.event_items.insert("10".into(), 1);
+    u121.stats.add_test_quest_item(10, 1);
     let out = run_script(&root, &tables, &HashMap::new(), TWNPC03, "main", &mut u121).unwrap();
     assert!(matches!(out.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld121_yanghu"));
 }

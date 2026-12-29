@@ -86,6 +86,9 @@ impl Walk {
     }
 
     pub fn item(&self, id: &str) -> i32 {
+        if let Ok(detail) = id.parse::<u16>() {
+            return self.pv.stats.quest_item_count(detail);
+        }
         self.pv.stats.event_items.get(id).copied().unwrap_or(0)
     }
 

@@ -60,6 +60,8 @@ pub struct SimbotConfig {
     pub overload_ms: f64,
     /// A bot in a PK mode may attack a monster that fights another player.
     pub allow_ks_in_pk: bool,
+    /// Enable autonomous PvP in fight zones. Disabled by default.
+    pub pk_ai_enabled: bool,
     pub event_log: EventLogConfig,
     pub chat_events: ChatEventsConfig,
     pub quests: QuestsConfig,
@@ -84,6 +86,7 @@ impl Default for SimbotConfig {
             save_interval_ticks: 5400,
             overload_ms: 25.0,
             allow_ks_in_pk: false,
+            pk_ai_enabled: false,
             event_log: EventLogConfig::default(),
             chat_events: ChatEventsConfig::default(),
             quests: QuestsConfig::default(),
@@ -175,6 +178,8 @@ pub struct QuestsConfig {
     pub enabled: bool,
     /// Bots with a quest at the same time.
     pub max_concurrent: usize,
+    /// New bots that start without a faction and can join Thiên Vương.
+    pub factionless_count: usize,
     /// A bot without progress for this time is stuck.
     pub stuck_minutes: u64,
     /// A stuck bot leaves the quest alone for this time.
@@ -186,7 +191,7 @@ pub struct QuestsConfig {
 
 impl Default for QuestsConfig {
     fn default() -> Self {
-        Self { enabled: true, max_concurrent: 30, stuck_minutes: 10, wait_hours: 6, offline_minutes: 60, da_tau: DaTauConfig::default() }
+        Self { enabled: true, max_concurrent: 30, factionless_count: 10, stuck_minutes: 10, wait_hours: 6, offline_minutes: 60, da_tau: DaTauConfig::default() }
     }
 }
 

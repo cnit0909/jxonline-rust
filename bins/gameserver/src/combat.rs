@@ -1,11 +1,12 @@
 //! Monster template loading (`NpcS.txt`), Lua-driven level stat scaling, combat math, and 18 FPS AI.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use jx_data::{DataRoot, Obstacles, TabFile};
+use jx_data::{DataRoot, TabFile};
 
 use crate::item::{GroundItem, GroundKind};
+use crate::late_maps::{CellKey, Lookup, SafeCells};
 use crate::listen::Account;
 use crate::lua_vm::{NpcComputedStats, NpcFormulaParams, NpcLevelDataParams, NpcLevelScriptEvaluator};
 use crate::region::LoadedMap;
@@ -799,7 +800,7 @@ pub fn knockback_pos(
     atk_y: i32,
     dist: i32,
     world: i32,
-    obstacles: &HashMap<(i32, i32, i32), Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
 ) -> (i32, i32) {
     let dx = (src_x - atk_x) as f64;
     let dy = (src_y - atk_y) as f64;
@@ -2446,7 +2447,7 @@ mod skill_cell_tests {
     }
 }
 
-fn walkable(obstacles: &HashMap<(i32, i32, i32), Obstacles>, world: i32, x: i32, y: i32) -> bool {
+fn walkable(obstacles: &impl Lookup<CellKey, jx_data::Obstacles>, world: i32, x: i32, y: i32) -> bool {
     let ((rx, ry), cell, dx, dy) = jx_data::locate_with_offset(x, y);
     obstacles
         .get(&(world, rx, ry))
@@ -2460,7 +2461,7 @@ fn step_toward(
     gy: i32,
     speed: i32,
     world: i32,
-    obstacles: &HashMap<(i32, i32, i32), Obstacles>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     allow_unblock: bool,
 ) -> Option<(i32, i32)> {
     let dx = (gx - x) as f64;
@@ -2971,8 +2972,8 @@ pub fn tick_npcs(
     player_tables: &crate::player::PlayerTables,
     ground_items: &mut Vec<GroundItem>,
     next_uid: &AtomicU32,
-    obstacles: &HashMap<(i32, i32, i32), Obstacles>,
-    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    safe_zones: &impl Lookup<i32, SafeCells>,
     team_leaders: &HashMap<String, String>,
 ) -> Vec<NpcDeathEvent> {
     let mut local_projs = Vec::new();
@@ -3003,8 +3004,8 @@ pub fn tick_npcs_with_skills(
     player_tables: &crate::player::PlayerTables,
     ground_items: &mut Vec<GroundItem>,
     next_uid: &AtomicU32,
-    obstacles: &HashMap<(i32, i32, i32), Obstacles>,
-    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    safe_zones: &impl Lookup<i32, SafeCells>,
     team_leaders: &HashMap<String, String>,
 ) -> Vec<NpcDeathEvent> {
     tick_npcs_with_skill_casts(
@@ -3036,8 +3037,8 @@ pub fn tick_npcs_with_skill_casts(
     player_tables: &crate::player::PlayerTables,
     ground_items: &mut Vec<GroundItem>,
     next_uid: &AtomicU32,
-    obstacles: &HashMap<(i32, i32, i32), Obstacles>,
-    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    safe_zones: &impl Lookup<i32, SafeCells>,
     team_leaders: &HashMap<String, String>,
 ) -> Vec<NpcDeathEvent> {
     let mut poison_deaths = Vec::new();
@@ -3757,6 +3758,8 @@ pub fn tick_npcs_with_skill_casts(
 #[cfg(test)]
 mod tests {
     use crate::player::PlayerTables;
+    use std::collections::HashSet;
+    use jx_data::Obstacles;
     use super::*;
     use std::path::Path;
 
@@ -3971,6 +3974,7 @@ mod tests {
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
+            last_quest_hash: 0,
             team_id: 0,
             is_simbot: false,
         };
@@ -5123,6 +5127,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
+            last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
             }
@@ -5273,6 +5278,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
+            last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
             };
@@ -5808,6 +5814,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
+            last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
             }
@@ -5948,6 +5955,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
+            last_quest_hash: 0,
             team_id: 0,
             is_simbot: false,
         };
@@ -6113,6 +6121,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
+            last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
             };

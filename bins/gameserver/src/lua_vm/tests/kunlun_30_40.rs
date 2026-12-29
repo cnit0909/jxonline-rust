@@ -58,20 +58,20 @@ fn kunlun_level30_and_level40_quests_full_lua_vm_flow() {
     for _ in 0..80 {
         run_script(&root, &tables, &empty, SNOW_LEOPARD, "OnDeath", &mut p).unwrap();
     }
-    assert_eq!(p.stats.event_items.get("111").copied(), Some(3));
+    assert_eq!(p.stats.quest_item_count(111), 3);
 
     // Thiếu số lượng (2 viên) -> Chu Khuyết không hoàn thành nhiệm vụ.
     p.world = 131;
-    p.stats.event_items.insert("111".into(), 2);
+    p.stats.add_test_quest_item(111, 2);
     let out = run_script(&root, &tables, &empty, ZHU_QUE, "main", &mut p).unwrap();
     assert!(matches!(out.dialog, Some(LuaDialog::Talk { .. })));
     assert_eq!(p.stats.tasks.get(&9).copied(), Some(30 * 256 + 10));
-    assert_eq!(p.stats.event_items.get("111").copied(), Some(2));
+    assert_eq!(p.stats.quest_item_count(111), 2);
 
     // Đủ 3 viên -> xóa hết 111, task 9 = 40*256, rank = 22, cấp 172/173/178/393.
-    p.stats.event_items.insert("111".into(), 3);
+    p.stats.add_test_quest_item(111, 3);
     run_script(&root, &tables, &empty, ZHU_QUE, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("111").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(111), 0);
     assert_eq!(p.stats.tasks.get(&9).copied(), Some(40 * 256));
     assert_eq!(p.stats.rank, 22);
     for skill in [172, 173, 178, 393] {
@@ -79,10 +79,10 @@ fn kunlun_level30_and_level40_quests_full_lua_vm_flow() {
     }
 
     // Chặn trả lặp cấp 30.
-    p.stats.event_items.insert("111".into(), 3);
+    p.stats.add_test_quest_item(111, 3);
     run_script(&root, &tables, &empty, ZHU_QUE, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("111").copied(), Some(3));
-    p.stats.event_items.remove("111");
+    assert_eq!(p.stats.quest_item_count(111), 3);
+    p.stats.remove_test_quest_item(111);
 
     // --- Chặn sai cấp / sai bước ở cấp 40 ---
     p.world = 139;
@@ -102,12 +102,12 @@ fn kunlun_level30_and_level40_quests_full_lua_vm_flow() {
     for _ in 0..50 {
         run_script(&root, &tables, &empty, BANDIT_BOSS, "OnDeath", &mut p).unwrap();
     }
-    assert_eq!(p.stats.event_items.get("212").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(212), 0);
 
     // Mở rương khi chưa có chìa -> bị khóa.
     let out = run_script(&root, &tables, &empty, CHEST, "main", &mut p).unwrap();
     assert!(matches!(out.dialog, Some(LuaDialog::Talk { .. })));
-    assert_eq!(p.stats.event_items.get("9").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(9), 0);
 
     // Đánh tiểu đầu mục: 40*256+10 -> 40*256+20.
     run_script(&root, &tables, &empty, BANDIT_SUB, "OnDeath", &mut p).unwrap();
@@ -116,45 +116,45 @@ fn kunlun_level30_and_level40_quests_full_lua_vm_flow() {
     // Đánh thủ lĩnh (30% rơi chìa 212).
     for _ in 0..80 {
         run_script(&root, &tables, &empty, BANDIT_BOSS, "OnDeath", &mut p).unwrap();
-        if p.stats.event_items.get("212").copied().unwrap_or(0) == 1 {
+        if p.stats.quest_item_count(212) == 1 {
             break;
         }
     }
-    assert_eq!(p.stats.event_items.get("212").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(212), 1);
 
     // Giả lập mất chìa 212 -> đánh lại thủ lĩnh vẫn rơi lại được.
-    p.stats.event_items.remove("212");
+    p.stats.remove_test_quest_item(212);
     for _ in 0..80 {
         run_script(&root, &tables, &empty, BANDIT_BOSS, "OnDeath", &mut p).unwrap();
-        if p.stats.event_items.get("212").copied().unwrap_or(0) == 1 {
+        if p.stats.quest_item_count(212) == 1 {
             break;
         }
     }
-    assert_eq!(p.stats.event_items.get("212").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(212), 1);
 
     // Mở rương: xóa chìa 212, nhận Huyết Hồn Thần Kiếm (item 9).
     run_script(&root, &tables, &empty, CHEST, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("212").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("9").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(212), 0);
+    assert_eq!(p.stats.quest_item_count(9), 1);
 
     // Giả lập mất kiếm 9 -> đánh lại thủ lĩnh lấy chìa 212 rồi mở lại rương vẫn nhận lại được kiếm 9.
-    p.stats.event_items.remove("9");
+    p.stats.remove_test_quest_item(9);
     for _ in 0..80 {
         run_script(&root, &tables, &empty, BANDIT_BOSS, "OnDeath", &mut p).unwrap();
-        if p.stats.event_items.get("212").copied().unwrap_or(0) == 1 {
+        if p.stats.quest_item_count(212) == 1 {
             break;
         }
     }
-    assert_eq!(p.stats.event_items.get("212").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(212), 1);
     run_script(&root, &tables, &empty, CHEST, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("9").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(9), 1);
 
     // Trả Thanh Liên Tử: xóa 9, task 9 = 50*256, rank = 23, cấp 175/181.
     p.world = 139;
     let out = run_script(&root, &tables, &empty, QING_LIANZI, "main", &mut p).unwrap();
     assert!(matches!(out.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "L40_prise"));
     run_script(&root, &tables, &empty, QING_LIANZI, "L40_prise", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("9").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(9), 0);
     assert_eq!(p.stats.tasks.get(&9).copied(), Some(50 * 256));
     assert_eq!(p.stats.rank, 23);
     for skill in [175, 181] {
@@ -162,8 +162,8 @@ fn kunlun_level30_and_level40_quests_full_lua_vm_flow() {
     }
 
     // Chặn trả lặp cấp 40.
-    p.stats.event_items.insert("9".into(), 1);
+    p.stats.add_test_quest_item(9, 1);
     let out = run_script(&root, &tables, &empty, QING_LIANZI, "main", &mut p).unwrap();
     assert!(matches!(out.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback.is_empty()));
-    assert_eq!(p.stats.event_items.get("9").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(9), 1);
 }

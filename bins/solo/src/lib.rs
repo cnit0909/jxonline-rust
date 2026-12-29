@@ -3,7 +3,7 @@
 
 use std::error::Error;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
@@ -17,7 +17,8 @@ use jx_role::net::{wire, Wire};
 use jx_role::{BishopToGs, GoddessClient};
 
 const ACCOUNT: &str = "solo";
-const GATEWAY: &str = "gateway";
+/// The address of the gateway for [`Game::connect`].
+pub const GATEWAY: &str = "gateway";
 
 /// The gateway and the world of one player, with the saves in a folder.
 pub struct Game {
@@ -77,32 +78,17 @@ impl Game {
 
 /// Opens the window, and returns when the player closes it. `data` has the folders `client` and
 /// `server` of the original game.
-pub fn run(data: PathBuf, pack_dir: PathBuf) -> Result<(), Box<dyn Error>> {
-    let pack = Pack::open(&pack_dir)?;
-    let saves = saves_dir(&pack.id).ok_or("no folder for the saves: HOME is not set")?;
-    println!("saves {}", saves.display());
-    let game = Arc::new(Game::open(&data.join("server"), Pack::open(&pack_dir)?, &saves)?);
+pub fn run(data: &Path, pack: &Path, saves: &Path) -> Result<(), Box<dyn Error>> {
+    let game = Arc::new(Game::open(&data.join("server"), Pack::open(pack)?, saves)?);
     let closing = Arc::clone(&game);
     let local = LocalGame {
         gateway: GATEWAY.into(),
+        account: ACCOUNT.into(),
         connect: Box::new(move |address| game.connect(address).map(Link::from)),
         leave: Box::new(move || closing.close()),
     };
-    client::run_local(data.join("client"), pack, local);
+    client::run_local(data.join("client"), Pack::open(pack)?, local);
     Ok(())
-}
-
-/// The folder for the saves of a pack, in the user data folder of the system.
-fn saves_dir(pack: &str) -> Option<PathBuf> {
-    let dir = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let user_data = if cfg!(windows) {
-        dir("APPDATA")
-    } else if cfg!(target_os = "macos") {
-        dir("HOME").map(|home| home.join("Library/Application Support"))
-    } else {
-        dir("XDG_DATA_HOME").or_else(|| dir("HOME").map(|home| home.join(".local/share")))
-    };
-    user_data.map(|dir| dir.join("jxonline").join("saves").join(pack))
 }
 
 #[cfg(test)]

@@ -883,3 +883,15 @@ Kiểm thử chạy NPC/producer Lua thật, kiểm tiền dưới/đủ 500, 70
 50%, 25%), sáu thứ tự mở rương, bit `task 21`, mở/nộp lặp, kỹ năng/rank,
 nhánh Hoàng Kim Tà phái và hai nhánh thưởng Đường Môn. Kiểm thử ngưỡng rơi
 50/25 chỉ cố định RNG trong bản sao script tạm, không thay luật producer.
+
+### Đồng bộ nhập môn Nga My
+
+Sau khi chuẩn bị dữ liệu server, chạy `python3 scripts/sync_emei_join.py data/server`.
+Dùng thêm `--check` để kiểm tra. Script đổi lời gọi cấp kỹ năng nhập môn thành
+`add_em(10)` trong đối thoại tiếp dẫn Nga My.
+
+### Ngũ Độc (#649)
+
+`scripts/sync_wudu.py <client> <server> --output <data>` đồng bộ map và script theo `scripts/wudu_data_manifest.json`. Dùng `--check` để kiểm tra, `--patch-only data/server` để vá runtime đã có (nhớ chạy `python3 scripts/doi_ten_du_lieu.py data/client data/server --hoan-tac` trước và `--ghi` sau khi chạy công cụ `sync_*.py`). Công cụ chỉ vá lời nhập môn và menu Giáo Chủ, giữ phần nhiệm vụ Lua.
+
+Ưu tiên client SHXT 2006. Các script không có trong client đã trích xuất dùng nguồn server dự phòng. Danh sách từng đường dẫn và SHA-256 của bản runtime đối chiếu nằm trong `server_script_inventory` của manifest. Hai file được vá là `script/global/cac_phai_tiep_dan_de_tu/ngu_doc_tiep_dan_de_tu.lua` và `script/giang_nam_khu/ngu_doc_giao/tong_trai/npc/lo_nhan_giao_chu_hac_dien_lang_quan.lua`. Nguồn client hiện có không chứa hai file này. Hash ghi nhận bản runtime đã đối chiếu, có thể khác bản dịch khác.

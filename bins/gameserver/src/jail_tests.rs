@@ -279,7 +279,7 @@ fn map_208_loads_on_server_and_client() {
     assert!(root.dir("maps/trung_nguyen_nam_khu/dai_lao").is_some());
     assert!(DataRoot::open(client_dir()).unwrap().dir("maps/trung_nguyen_nam_khu/dai_lao").is_some());
 
-    let slots = crate::boot::boot(&root).worlds;
+    let slots = crate::boot::boot(&root, None).worlds;
     let slot_208 = slots.iter().find(|s| s.id == 208).expect("world 208 slot in boot");
     let maps = crate::region::load_all(&root, std::slice::from_ref(slot_208));
     assert_eq!(maps.len(), 1, "map 208 should load on server");

@@ -258,6 +258,8 @@ impl TongData {
 
 /// Default friend group name (`KPlayerChat::Release` `0x081de8c7`, SHXT `"Hảo hữu"`).
 pub const DEFAULT_FRIEND_GROUP: &str = "Hảo hữu";
+/// Maximum queued offline whisper messages per recipient (`#754`).
+pub const MAX_OFFLINE_WHISPERS: usize = 50;
 
 fn default_friend_group() -> String {
     DEFAULT_FRIEND_GROUP.to_string()
@@ -269,6 +271,13 @@ pub struct FriendEntry {
     pub name: String,
     #[serde(default = "default_friend_group")]
     pub group: String,
+}
+
+/// One queued private message sent while the recipient was offline (`#754`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OfflineWhisper {
+    pub from: String,
+    pub text: String,
 }
 
 /// Persistent social lists (`KPlayerChat`, `CChatFriendTeam`, `PR_Brother`, `PR_Enemy`, blacklist).
@@ -292,6 +301,9 @@ pub struct SocialData {
     /// Invisible status toggle (`Invisible` in `lieu_thien_chu_song_khau.ini`).
     #[serde(default)]
     pub invisible: bool,
+    /// Queued whisper messages received while offline; drained & delivered on next login.
+    #[serde(default)]
+    pub offline_whispers: Vec<OfflineWhisper>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

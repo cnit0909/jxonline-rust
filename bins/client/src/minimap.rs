@@ -410,7 +410,7 @@ pub fn display_map_name_str(raw: &str) -> String {
     }
 }
 
-fn display_map_name(dir: Option<&Path>) -> String {
+pub fn display_map_name(dir: Option<&Path>) -> String {
     let raw = dir
         .and_then(|d| d.file_name())
         .map(|n| n.to_string_lossy().to_string())

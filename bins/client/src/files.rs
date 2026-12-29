@@ -31,6 +31,8 @@ pub struct FilesInner {
     index: HashMap<String, PathBuf>,
     /// Files that an upper layer takes away from the lower ones, the `.pak` files included.
     hidden: HashSet<String>,
+    /// Tables of upper layers whose rows come after the rows of the lower ones, the highest first.
+    added: HashMap<String, Vec<PathBuf>>,
     pak_loose: HashMap<String, PathBuf>,
     paks: Vec<Mutex<PakFile>>,
     pak_id_map: HashMap<u32, usize>,
@@ -174,13 +176,19 @@ impl Files {
     fn mount(upper: &[Layer], root: &Path, pak_root: Option<&Path>) -> Self {
         let mut index = HashMap::new();
         let mut hidden = HashSet::new();
+        let mut added: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for layer in upper {
             let files = files_in(&layer.dir);
             // A `.spr` file of this layer also wins over a RON file of the lower layers.
             let covered: Vec<String> = files.iter().filter_map(|(key, _)| sheet_of(key)).collect();
             for (key, path) in files {
-                if !hidden.contains(&key) {
-                    index.entry(key).or_insert(path);
+                if hidden.contains(&key) || index.contains_key(&key) {
+                    continue;
+                }
+                if layer.add.contains(&key) {
+                    added.entry(key).or_default().push(path);
+                } else {
+                    index.insert(key, path);
                 }
             }
             hidden.extend(layer.hide.iter().cloned());
@@ -253,6 +261,7 @@ impl Files {
             root: root.to_path_buf(),
             index,
             hidden,
+            added,
             pak_loose,
             paks,
             pak_id_map,
@@ -288,9 +297,33 @@ impl FilesInner {
         self.read(&rel)
     }
 
+    /// The obstacles of a whole map, with the regions that upper layers replace, add or take away.
+    /// `dir` is below the root.
+    pub fn map_obstacles(&self, dir: &Path) -> jx_nav::ObstacleMap {
+        let mut map = jx_nav::ObstacleMap::load_dir(dir);
+        let Ok(rel) = dir.strip_prefix(&self.root) else { return map };
+        let prefix = format!("{}/", key(&rel.to_string_lossy()));
+        let region = |key: &str| {
+            let (row, file) = key.strip_prefix(&prefix)?.split_once('/')?;
+            let column = file.strip_suffix("_region_c.dat")?;
+            Some((column.parse::<i32>().ok()?, row.strip_prefix("v_")?.parse::<i32>().ok()?))
+        };
+        for at in self.hidden.iter().filter_map(|key| region(key)) {
+            map.regions.remove(&at);
+        }
+        for (key, path) in &self.index {
+            let Some(at) = region(key) else { continue };
+            map.regions.remove(&at);
+            if let Some(obstacles) = std::fs::read(path).ok().and_then(|bytes| jx_data::obstacles_of(&bytes)) {
+                map.regions.insert(at, obstacles);
+            }
+        }
+        map
+    }
+
     pub fn exists(&self, vpath: &str) -> bool {
         let k = key(vpath);
-        if self.index.contains_key(&k) || sheet_of(&k).is_some_and(|ron| self.index.contains_key(&ron)) {
+        if self.index.contains_key(&k) || self.added.contains_key(&k) || sheet_of(&k).is_some_and(|ron| self.index.contains_key(&ron)) {
             return true;
         }
         if self.hidden.contains(&k) {
@@ -317,6 +350,20 @@ impl FilesInner {
     }
 
     pub fn read(&self, vpath: &str) -> Option<Vec<u8>> {
+        let table = self.read_highest(vpath);
+        let Some(added) = self.added.get(&key(vpath)) else {
+            return table;
+        };
+        let mut added = added.iter().rev().filter_map(|path| std::fs::read(path).ok());
+        let table = table.or_else(|| added.next())?;
+        added
+            .try_fold(table, |table, rows| jx_data::add_rows(vpath, &table, &rows))
+            .map_err(|err| warn!("{err}"))
+            .ok()
+    }
+
+    /// The file of the highest layer that has it, without the rows of `added`.
+    fn read_highest(&self, vpath: &str) -> Option<Vec<u8>> {
         let k = key(vpath);
         if let Some(p) = self.index.get(&k) {
             if let Ok(b) = std::fs::read(p) {
@@ -466,7 +513,7 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let hide = ["settings/goods.txt", "maps/town/v_001/003_region_c.dat"].map(String::from).into();
-        let files = Files::mount(&[Layer { dir: dir.join("top"), hide }], &dir.join("low"), None);
+        let files = Files::mount(&[Layer { dir: dir.join("top"), hide, ..Default::default() }], &dir.join("low"), None);
         (dir, files)
     }
 
@@ -476,6 +523,28 @@ mod tests {
         assert!(files.text("settings/MapList.ini").unwrap().contains("Cave"));
         assert!(!files.exists(r"\settings\goods.txt"));
         assert!(files.read(r"\settings\goods.txt").is_none() && files.find("settings/goods.txt").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_layer_adds_rows_to_a_table_below_it() {
+        let dir = std::env::temp_dir().join(format!("jx-client-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in [
+            ("top/settings/a.txt", "Name\nB\n"),
+            ("top/settings/own.txt", "Name\nC\n"),
+            ("low/settings/A.txt", "Name\tLevel\nA\t1\n"),
+        ] {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let add = ["settings/a.txt", "settings/own.txt"].map(String::from).into();
+        let top = Layer { dir: dir.join("top"), add, ..Default::default() };
+        let files = Files::mount(&[top], &dir.join("low"), None);
+        assert_eq!(files.text(r"\settings\a.txt").unwrap(), "Name\tLevel\nA\t1\r\nB\t\r\n");
+        assert_eq!(files.text("settings/own.txt").unwrap(), "Name\nC\n");
+        assert!(files.exists("settings/own.txt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -510,7 +579,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, bytes).unwrap();
         }
-        let files = Files::mount(&[Layer { dir: dir.join("top"), hide: Default::default() }], &dir.join("low"), None);
+        let files = Files::mount(&[Layer { dir: dir.join("top"), ..Default::default() }], &dir.join("low"), None);
 
         let wolf = files.spr(r"\Spr\Wolf.spr").unwrap();
         assert_eq!((wolf.width, wolf.height, wolf.frames.len(), wolf.ref_spot()), (1, 1, 2, (1, 0)));
@@ -535,6 +604,34 @@ mod tests {
         assert_eq!(region(&town, 3), None);
         let cave = crate::world::map_dir(&files, 2).unwrap();
         assert_eq!(region(&cave, 1).unwrap(), b"cave");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_obstacles_of_a_map_come_from_all_layers() {
+        let (dir, files) = two_layers("obstacles");
+        // One section with the 16 x 32 cells, all of the same kind.
+        let region = |kind: i32| {
+            let cells = std::iter::repeat_n(kind, 16 * 32);
+            [1, 0, 16 * 32 * 4].into_iter().chain(cells).flat_map(i32::to_le_bytes).collect::<Vec<u8>>()
+        };
+        for (path, kind) in [
+            ("top/maps/town/v_001/002_Region_C.dat", 0x11),
+            ("top/maps/Cave/v_001/001_region_c.dat", 0x11),
+            ("low/maps/town/v_001/001_region_c.dat", 0x12),
+            ("low/maps/town/v_001/002_region_c.dat", 0),
+            ("low/maps/town/v_001/003_region_c.dat", 0x11),
+        ] {
+            std::fs::write(dir.join(path), region(kind)).unwrap();
+        }
+        let of = |world: i32| {
+            let map = files.map_obstacles(&crate::world::map_dir(&files, world).unwrap());
+            let mut cells: Vec<_> = map.regions.iter().map(|(at, cells)| (*at, cells[0])).collect();
+            cells.sort_unstable();
+            cells
+        };
+        assert_eq!(of(1), [((1, 1), 0x12), ((2, 1), 0x11)], "region 2 is replaced, and region 3 is hidden");
+        assert_eq!(of(2), [((1, 1), 0x11)], "only the upper layer has this map");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

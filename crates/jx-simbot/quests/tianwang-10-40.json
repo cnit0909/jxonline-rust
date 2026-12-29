@@ -1,0 +1,341 @@
+{
+  "faction": "tianwang",
+  "steps": [
+    {
+      "state": null,
+      "min_level": 10,
+      "subtask": null,
+      "has": [],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "thien_vuong_tiep_dan_de_tu.lua",
+        "choose": [
+          "label:Tán gẫu",
+          "select",
+          "go"
+        ]
+      }
+    },
+    {
+      "state": 2560,
+      "min_level": 10,
+      "subtask": null,
+      "has": [],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc02.lua",
+        "choose": [
+          "L10_get_yes"
+        ]
+      }
+    },
+    {
+      "state": 2580,
+      "min_level": 10,
+      "subtask": null,
+      "has": [
+        [
+          91,
+          3
+        ]
+      ],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc02.lua",
+        "choose": []
+      }
+    },
+    {
+      "state": 2580,
+      "min_level": 10,
+      "subtask": null,
+      "lacks": [],
+      "action": {
+        "kind": "kill_until_item",
+        "map": 65,
+        "scripts": [
+          "twenemy01.lua"
+        ]
+      }
+    },
+    {
+      "state": 5120,
+      "min_level": 20,
+      "subtask": null,
+      "has": [],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc03.lua",
+        "choose": [
+          "old_main",
+          "L20_get_yes"
+        ]
+      }
+    },
+    {
+      "state": 5170,
+      "min_level": 20,
+      "subtask": null,
+      "has": [
+        [
+          92,
+          1
+        ]
+      ],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc03.lua",
+        "choose": [
+          "old_main"
+        ]
+      }
+    },
+    {
+      "state": 5170,
+      "min_level": 20,
+      "subtask": null,
+      "lacks": [],
+      "action": {
+        "kind": "kill_until_item",
+        "map": 71,
+        "scripts": [
+          "twenemy02_1.lua",
+          "twenemy02_2.lua",
+          "twenemy02_3.lua"
+        ]
+      }
+    },
+    {
+      "state": 7680,
+      "min_level": 30,
+      "subtask": null,
+      "has": [],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc04.lua",
+        "choose": [
+          "L30_get_yes"
+        ]
+      }
+    },
+    {
+      "state": 7700,
+      "min_level": 30,
+      "subtask": null,
+      "has": [
+        [
+          145,
+          1
+        ]
+      ],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc04.lua",
+        "choose": []
+      }
+    },
+    {
+      "state": 7700,
+      "min_level": 30,
+      "subtask": null,
+      "lacks": [],
+      "action": {
+        "kind": "kill_until_item",
+        "map": 77,
+        "scripts": [
+          "twenemy03.lua"
+        ]
+      }
+    },
+    {
+      "state": 10240,
+      "min_level": 40,
+      "subtask": null,
+      "has": [],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc05.lua",
+        "choose": [
+          "L40_get",
+          "L40_get_yes"
+        ]
+      }
+    },
+    {
+      "state": 10260,
+      "min_level": 40,
+      "subtask": null,
+      "has": [],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "ba_lang_huyen_duoc_diem_lao_ban_doi_thoai.lua",
+        "choose": [
+          "L40_tw_talk2"
+        ]
+      }
+    },
+    {
+      "state": 10290,
+      "min_level": 40,
+      "subtask": null,
+      "has": [
+        [
+          93,
+          1
+        ],
+        [
+          94,
+          1
+        ]
+      ],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc05.lua",
+        "choose": []
+      }
+    },
+    {
+      "state": 10290,
+      "min_level": 40,
+      "subtask": null,
+      "lacks": [
+        [
+          93,
+          1
+        ]
+      ],
+      "action": {
+        "kind": "kill_until_item",
+        "map": 73,
+        "scripts": [
+          "twenemy04.lua"
+        ]
+      }
+    },
+    {
+      "state": 10290,
+      "min_level": 40,
+      "subtask": 0,
+      "has": [],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc08.lua",
+        "choose": []
+      }
+    },
+    {
+      "state": 10290,
+      "min_level": 40,
+      "subtask": 1,
+      "has": [],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc07.lua",
+        "choose": []
+      }
+    },
+    {
+      "state": 10290,
+      "min_level": 40,
+      "subtask": 3,
+      "has": [],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc06.lua",
+        "choose": []
+      }
+    },
+    {
+      "state": 10290,
+      "min_level": 40,
+      "subtask": 5,
+      "has": [],
+      "lacks": [
+        [
+          148,
+          1
+        ]
+      ],
+      "action": {
+        "kind": "goto_npc",
+        "script": "ba_lang_huyen_tap_hoa_diem_lao_ban_doi_thoai.lua",
+        "choose": [
+          "label:Có bán hạt sen không?",
+          "yes1",
+          "yes"
+        ]
+      }
+    },
+    {
+      "state": 10290,
+      "min_level": 40,
+      "subtask": 5,
+      "has": [
+        [
+          148,
+          1
+        ]
+      ],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc06.lua",
+        "choose": []
+      }
+    },
+    {
+      "state": 10290,
+      "min_level": 40,
+      "subtask": 7,
+      "has": [],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc07.lua",
+        "choose": []
+      }
+    },
+    {
+      "state": 10290,
+      "min_level": 40,
+      "subtask": 9,
+      "has": [],
+      "lacks": [],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc08.lua",
+        "choose": []
+      }
+    },
+    {
+      "state": 10290,
+      "min_level": 40,
+      "subtask": 10,
+      "has": [],
+      "lacks": [
+        [
+          94,
+          1
+        ]
+      ],
+      "action": {
+        "kind": "goto_npc",
+        "script": "twnpc08.lua",
+        "choose": []
+      }
+    }
+  ]
+}

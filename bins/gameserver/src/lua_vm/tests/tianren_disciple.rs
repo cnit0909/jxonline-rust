@@ -89,32 +89,32 @@ fn tianren_disciple_full_flow_byte_isolation_and_shops() {
         for _ in 0..30 {
             run_script(&root, &tables, &worlds, TRENEMY01_1, "OnDeath", &mut p).unwrap();
         }
-        assert_eq!(p.stats.event_items.get("50").copied().unwrap_or(0), 0);
+        assert_eq!(p.stats.quest_item_count(50), 0);
 
         // 4. Đánh trenemy01_2 (50% rơi item 50) tới khi rơi.
         for _ in 0..40 {
             run_script(&root, &tables, &worlds, TRENEMY01_2, "OnDeath", &mut p).unwrap();
-            if p.stats.event_items.get("50").copied().unwrap_or(0) == 1 {
+            if p.stats.quest_item_count(50) == 1 {
                 break;
             }
         }
-        assert_eq!(p.stats.event_items.get("50").copied(), Some(1));
+        assert_eq!(p.stats.quest_item_count(50), 1);
 
         // 5. Trả trnpc01.lua (main() gọi thẳng world30_prise()): xóa 50, +500 lượng, ReturnRepute(15,19,6), byte 1 = 127.
         p.world = 45;
         let cash_before = p.stats.cash;
         let repute_before = p.stats.repute();
         run_script(&root, &tables, &empty, TRNPC01, "main", &mut p).unwrap();
-        assert_eq!(p.stats.event_items.get("50").copied().unwrap_or(0), 0);
+        assert_eq!(p.stats.quest_item_count(50), 0);
         assert_eq!(p.stats.cash - cash_before, 500);
         assert_eq!(p.stats.repute() - repute_before, 15);
         let t30 = p.stats.tasks.get(&30).copied().unwrap_or(0);
         assert_eq!((byte1(t30), byte2(t30)), (127, gb_byte));
 
         // 6. Chặn trả lặp.
-        p.stats.event_items.insert("50".into(), 1);
+        p.stats.add_test_quest_item(50, 1);
         run_script(&root, &tables, &empty, TRNPC01, "main", &mut p).unwrap();
-        assert_eq!(p.stats.event_items.get("50").copied(), Some(1));
+        assert_eq!(p.stats.quest_item_count(50), 1);
         assert_eq!(p.stats.cash - cash_before, 500);
         assert_eq!(p.stats.repute() - repute_before, 15);
 

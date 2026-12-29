@@ -135,15 +135,15 @@ fn tianren_level10_and_level20_quests_full_lua_vm_flow() {
     p.world = 50;
     run_script(&root, &tables, &empty, TRENEMY02[0], "OnDeath", &mut p).unwrap();
     run_script(&root, &tables, &empty, TRENEMY02[1], "OnDeath", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("51").copied(), Some(1));
-    assert_eq!(p.stats.event_items.get("52").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(51), 1);
+    assert_eq!(p.stats.quest_item_count(52), 1);
 
     p.world = 49;
     let out = run_script(&root, &tables, &empty, TRNPC02, "main", &mut p).unwrap();
     assert!(matches!(out.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback.is_empty()));
     assert_eq!(p.stats.tasks.get(&4).copied(), Some(10 * 256 + 50));
-    assert_eq!(p.stats.event_items.get("51").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("52").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(51), 0);
+    assert_eq!(p.stats.quest_item_count(52), 0);
 
     // Đánh đủ 3 mảnh (53, 54, 55) rồi nộp.
     p.world = 50;
@@ -189,30 +189,30 @@ fn tianren_level10_and_level20_quests_full_lua_vm_flow() {
     // Nhặt 125 và 126 đổi lấy Nhật Nguyệt Song Luân (58).
     run_script(&root, &tables, &empty, TROBJ05, "main", &mut p).unwrap();
     run_script(&root, &tables, &empty, TROBJ06, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("125").copied(), Some(1));
-    assert_eq!(p.stats.event_items.get("126").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(125), 1);
+    assert_eq!(p.stats.quest_item_count(126), 1);
     run_script(&root, &tables, &empty, TRNPC04, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("125").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("126").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("58").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(125), 0);
+    assert_eq!(p.stats.quest_item_count(126), 0);
+    assert_eq!(p.stats.quest_item_count(58), 1);
     assert_eq!(p.stats.tasks.get(&4).copied(), Some(20 * 256 + 80));
 
     // Mất item 58 -> nói chuyện lại với Tiểu Nam Hài được cấp lại.
-    p.stats.event_items.remove("58");
+    p.stats.remove_test_quest_item(58);
     run_script(&root, &tables, &empty, TRNPC04, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("58").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(58), 1);
 
     // Trả Ô Hợp Tát.
     run_script(&root, &tables, &empty, TRNPC03, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("58").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(58), 0);
     assert_eq!(p.stats.tasks.get(&4).copied(), Some(30 * 256));
     assert_eq!(p.stats.rank, 57);
     assert!(p.stats.have_magic(137) >= 0);
 
     // Chặn trả lặp cấp 20.
-    p.stats.event_items.insert("58".into(), 1);
+    p.stats.add_test_quest_item(58, 1);
     run_script(&root, &tables, &empty, TRNPC03, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("58").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(58), 1);
 
     // Bảo toàn nhánh thế giới Uworld51 == 50 và 3 dịch chuyển có phí trên trnpc03.lua.
     p.stats.tasks.insert(51, 50);

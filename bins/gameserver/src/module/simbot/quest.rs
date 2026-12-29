@@ -53,6 +53,10 @@ pub enum Step {
     Visit(Vec<Talker>),
     /// Train and pick up, on this map or at the usual place.
     Hunt(Option<i32>),
+    /// Travel to a map coordinate.
+    GoTo(Place),
+    /// Hunt only monsters with these scripts.
+    HuntNamed(i32, Vec<String>),
     Buy(Want),
     /// Sell things to get free cells in the bag.
     Sell,
@@ -78,6 +82,7 @@ pub struct Run {
     no_way: u8,
     /// Where the bot trains for this quest.
     pub hunt_at: Option<Place>,
+    pub hunt_scripts: Vec<String>,
     /// The bot takes the quest back for this reason.
     pub cancel: Option<(Reason, String)>,
     pub cancel_seen: Option<(i32, i32)>,
@@ -117,6 +122,7 @@ impl Ctx<'_> {
 #[derive(Default)]
 pub struct Quests {
     da_tau: Option<DaTau>,
+    sect: Option<jx_simbot::sect::Plan>,
     runs: HashMap<u32, Run>,
     /// Number of bots with a quest at the start of this tick.
     active: usize,
@@ -127,6 +133,7 @@ pub struct Quests {
 impl Quests {
     pub fn prepare(&mut self, world: &World) {
         self.da_tau.get_or_insert_with(|| DaTau::load(world));
+        self.sect.get_or_insert_with(|| jx_simbot::sect::tianwang().expect("invalid built-in Thiên Vương route"));
     }
 
     pub fn start_tick(&mut self, active: usize) {
@@ -135,6 +142,10 @@ impl Quests {
 
     pub fn forget(&mut self, bot: u32) {
         self.runs.remove(&bot);
+    }
+
+    pub fn hunt_scripts(&self, bot: u32) -> &[String] {
+        self.runs.get(&bot).map_or(&[], |r| r.hunt_scripts.as_slice())
     }
 
     pub fn hunt_at(&self, bot: u32) -> Option<Place> {
@@ -163,7 +174,7 @@ impl Quests {
 
     /// Does the server have this quest?
     pub fn exists(&self, id: &str) -> bool {
-        id == da_tau::ID && self.da_tau.is_some()
+        (id == da_tau::ID && self.da_tau.is_some()) || (id == "tianwang_10_40" && self.sect.is_some())
     }
 }
 
@@ -207,13 +218,20 @@ impl Life {
         let now_unix = unix_now();
         if me.bot.quests.active.is_none() {
             let look = (scene.now + u64::from(id)) % (LOOK_SECONDS * 18) < me.pace;
-            if !look || !may_start(scene, me, da_tau::ID, self.quests.active, now_unix) {
+            let sect_ready = scene.cfg.quests.enabled && self.quests.active < scene.cfg.quests.max_concurrent
+                && me.bot.start_factionless && me.bot.faction == "tianwang" && super::sect::eligible(me.role)
+                && me.role.stats.level >= 10
+                && me.role.stats.level >= me.role.stats.tasks.get(&3).copied().unwrap_or(0) / 256
+                && me.role.stats.tasks.get(&3).copied().unwrap_or(0) < 50 * 256
+                && !me.bot.quests.wait_until.get("tianwang_10_40").is_some_and(|t| *t > now_unix);
+            let chosen = if sect_ready { "tianwang_10_40" } else { da_tau::ID };
+            if !look || (chosen == da_tau::ID && !may_start(scene, me, da_tau::ID, self.quests.active, now_unix)) {
                 return Act::Pass;
             }
             self.quests.active += 1;
-            me.bot.quests.active = Some(ActiveQuest { id: da_tau::ID.into(), step: ASK.into(), started_unix: now_unix });
+            me.bot.quests.active = Some(ActiveQuest { id: chosen.into(), step: ASK.into(), started_unix: now_unix });
         }
-        if stock(me.role, 0) == 0 {
+        if me.bot.quests.active.as_ref().is_some_and(|q| q.id == da_tau::ID) && stock(me.role, 0) == 0 {
             // Without medicine a long way is too dangerous.
             let act = self.go_shopping(scene, me);
             if act != Act::Pass {
@@ -225,8 +243,20 @@ impl Life {
         let ctx = Ctx { scene, role: me.role, bot: id, shops: self.shops(), now_unix };
         let step = match (run.failure.take(), self.quests.da_tau.as_ref()) {
             (Some((reason, detail)), _) => Step::Stuck(reason, detail),
+            (None, _) if active.id == "tianwang_10_40" => match self.quests.sect.as_ref() {
+                Some(plan) => super::sect::next(plan, scene, me.role),
+                None => Step::Stuck(Reason::ScriptError, "Thiếu dữ liệu nhiệm vụ".into()),
+            },
             (None, Some(rules)) if active.id == da_tau::ID => rules.next(&ctx, &mut run, &mut active, me.bot.quests.today.get(da_tau::ID).copied().unwrap_or(0)),
             _ => Step::Stuck(Reason::TypeOff, "không có nhiệm vụ này".into()),
+        };
+        let step = match step {
+            Step::HuntNamed(map, scripts) => {
+                if run.hunt_scripts != scripts { run.hunt_at = None; }
+                run.hunt_scripts = scripts;
+                Step::Hunt(Some(map))
+            }
+            other => { run.hunt_scripts.clear(); other }
         };
         me.bot.quests.active = Some(active);
         let step = match watch(scene, me, &mut run, &step) {
@@ -245,7 +275,17 @@ impl Life {
             run.hunt_at = None;
         }
         match step {
+            Step::HuntNamed(..) => unreachable!("normalized above"),
             Step::Cmd(cmd) => Act::Cmd(cmd),
+            Step::GoTo(place) => {
+                let act = self.go_to(scene, me, place);
+                if act == Act::Pass {
+                    self.quests.no_way(id);
+                    Act::Wait
+                } else {
+                    act
+                }
+            }
             Step::Visit(npcs) => self.visit(scene, me, &npcs),
             Step::Hunt(map) => {
                 if let Some(map) = map.filter(|m| run.hunt_at.is_none_or(|p| p.0 != *m)) {
@@ -367,7 +407,11 @@ fn watch(scene: &Scene, me: &Me, run: &mut Run, step: &Step) -> Option<Step> {
     let mut h = DefaultHasher::new();
     let mut tasks: Vec<_> = s.tasks.iter().collect();
     tasks.sort();
-    (tasks, s.bag.len(), s.cash, me.role.world).hash(&mut h);
+    let mut items: Vec<_> = s.event_items.iter().collect();
+    items.sort();
+    let mut temps: Vec<_> = s.task_temps.iter().collect();
+    temps.sort();
+    (tasks, items, temps, s.bag.len(), s.cash, me.role.world).hash(&mut h);
     if matches!(step, Step::Hunt(_)) {
         (s.exp, s.level).hash(&mut h);
     }

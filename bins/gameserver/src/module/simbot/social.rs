@@ -2,15 +2,24 @@
 //!
 //! Support bots prioritize healing/buffing real players in their party before other bots.
 
+#[cfg(test)]
 use crate::listen::World;
 
 /// Select the lowest-HP-ratio party member to heal/buff.
 /// Always prefers real players (`!role.is_simbot`) over simbots when both need healing.
+#[cfg(test)]
 pub fn pick_heal_target(world: &World, bot_acct: &str, team_id: u32) -> Option<String> {
     if team_id == 0 {
         return None;
     }
     let accounts = world.accounts.lock().expect("accounts");
+    pick_heal_target_in(&accounts, bot_acct, team_id)
+}
+
+/// Select from an already locked account snapshot.
+pub fn pick_heal_target_in(accounts: &std::collections::HashMap<String, crate::listen::Account>, bot_acct: &str, team_id: u32) -> Option<String> {
+    if team_id == 0 { return None; }
+    let bot_world = accounts.get(bot_acct).and_then(|a| a.role.as_ref()).map(|r| r.world);
     let mut best_real: Option<(String, f64)> = None;
     let mut best_bot: Option<(String, f64)> = None;
 
@@ -18,7 +27,7 @@ pub fn pick_heal_target(world: &World, bot_acct: &str, team_id: u32) -> Option<S
         let Some(role) = acc.role.as_ref() else {
             continue;
         };
-        if role.team_id != team_id || role.stats.is_dead() {
+        if acct == bot_acct || role.team_id != team_id || role.stats.is_dead() || bot_world.is_some_and(|w| w != role.world) {
             continue;
         }
         let max_hp = role.stats.life_max.max(1) as f64;
@@ -119,6 +128,7 @@ mod tests {
                 revenge: None,
                 dir: 0,
                 last_pushed_sflags: 0,
+                last_quest_hash: 0,
                 team_id: 7,
                 is_simbot: false,
             };

@@ -1,6 +1,6 @@
 use jx_data::{DataRoot, IniFile, TabFile};
 
-use crate::world::{load_worlds, WorldSlot, WorldState};
+use crate::world::{load_worlds, worlds_of, WorldSlot, WorldState};
 
 /// Files `g_InitCore` opens on the server, in that order.
 /// Gold item tables are omitted: `KLibOfBPT::Init` never loads them.
@@ -68,7 +68,8 @@ pub struct BootReport {
     pub timer_scripts_missing: Vec<String>,
 }
 
-pub fn boot(root: &DataRoot) -> BootReport {
+/// `maps` are the maps to open. Without them it takes all maps of `WorldSet.ini`.
+pub fn boot(root: &DataRoot, maps: Option<&[i32]>) -> BootReport {
     let mut loaded = Vec::new();
     let mut missing = Vec::new();
 
@@ -89,7 +90,7 @@ pub fn boot(root: &DataRoot) -> BootReport {
     BootReport {
         loaded,
         missing,
-        worlds: load_worlds(root),
+        worlds: maps.map_or_else(|| load_worlds(root), |maps| worlds_of(root, maps)),
         lua_files,
         timer_scripts_missing,
     }

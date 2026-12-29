@@ -43,7 +43,7 @@ fn kunlun_level50_departure_and_return_lua_flow() {
     p.world = 132;
     let boss = format!(r"{ICE}\npc\chien_dau_kll50_bang_huyet_quai_nhan.lua");
     run_script(&root, &tables, &worlds, &boss, "OnDeath", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("10").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(10), 0);
     for n in 1..=5 {
         let path = format!(r"{ICE}\npc\chien_dau_kll50_dai_tuyet_quai_{n:02}.lua");
         run_script(&root, &tables, &worlds, &path, "OnDeath", &mut p).unwrap();
@@ -54,15 +54,15 @@ fn kunlun_level50_departure_and_return_lua_flow() {
     assert_eq!(p.stats.tasks[&9], 50 * 256 + 127);
     run_script(&root, &tables, &worlds, &boss, "OnDeath", &mut p).unwrap();
     run_script(&root, &tables, &worlds, &boss, "OnDeath", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("10"), Some(&1));
-    p.stats.event_items.remove("10");
+    assert_eq!(p.stats.quest_item_count(10), 1);
+    p.stats.remove_test_quest_item(10);
     run_script(&root, &tables, &worlds, &boss, "OnDeath", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("10"), Some(&1));
+    assert_eq!(p.stats.quest_item_count(10), 1);
     p.world = 137;
     run_script(&root, &tables, &worlds, YUHENG, "main", &mut p).unwrap();
     assert_eq!(p.stats.tasks[&9], 60 * 256);
     assert_eq!(p.stats.rank, 24);
-    assert_eq!(p.stats.event_items.get("10").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(10), 0);
     for skill in [90, 176] {
         assert!(p.stats.have_magic(skill) >= 0);
     }
@@ -92,25 +92,18 @@ fn kunlun_level50_departure_and_return_lua_flow() {
         let key = (11 + i).to_string();
         for _ in 0..200 {
             run_script(&root, &tables, &worlds, &path, "OnDeath", &mut p).unwrap();
-            if p.stats.event_items.contains_key(&key) {
+            if p.stats.has_quest_item(key.parse::<u16>().unwrap()) {
                 break;
             }
         }
-        assert_eq!(p.stats.event_items.get(&key), Some(&1));
+        assert_eq!(p.stats.quest_item_count(key.parse::<u16>().unwrap()), 1);
     }
     p.world = 130;
     run_script(&root, &tables, &worlds, &chest, "main", &mut p).unwrap();
     for key in 11..=15 {
-        assert_eq!(
-            p.stats
-                .event_items
-                .get(&key.to_string())
-                .copied()
-                .unwrap_or(0),
-            0
-        );
+        assert_eq!(p.stats.quest_item_count(key as u16), 0);
     }
-    assert_eq!(p.stats.event_items.get("16"), Some(&1));
+    assert_eq!(p.stats.quest_item_count(16), 1);
     p.world = 138;
     let out = run_script(&root, &tables, &worlds, XUANJI, "main", &mut p).unwrap();
     assert!(
@@ -218,7 +211,7 @@ fn kunlun_departure_puzzles_require_keys_and_correct_answers() {
         .unwrap();
         let out = run_script(&root, &tables, &worlds, &path, &correct, &mut p).unwrap();
         assert!(out.warped.is_none(), "không có chìa {key}: {path}");
-        p.stats.event_items.insert(key.to_string(), 1);
+        p.stats.add_test_quest_item(key as u16, 1);
         let out = run_script(&root, &tables, &worlds, &path, &wrong, &mut p).unwrap();
         assert!(out.warped.is_none(), "đáp án sai: {path}");
         p.stats.faction = "wudang".into();

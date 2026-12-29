@@ -11,6 +11,7 @@ pub use jx_nav::{
     scene_to_cell, ObstacleMap, LONG_PATH_BUDGET, LONG_PATH_DIST, LONG_PATH_H_WEIGHT_X10, SHORT_PATH_BUDGET,
 };
 
+use crate::files::Files;
 use crate::world::MapView;
 use crate::Form;
 
@@ -62,7 +63,7 @@ impl PathGrid {
 }
 
 /// Async-load all `Region_C.dat` obstacle headers for the current map directory without blocking frames.
-pub fn sync_path_grid(f: Res<Form>, view: Res<MapView>, mut grid: ResMut<PathGrid>) {
+pub fn sync_path_grid(f: Res<Form>, view: Res<MapView>, files: Res<Files>, mut grid: ResMut<PathGrid>) {
     if !f.in_game {
         return;
     }
@@ -74,8 +75,9 @@ pub fn sync_path_grid(f: Res<Form>, view: Res<MapView>, mut grid: ResMut<PathGri
         if let Some(ref dir) = view.dir {
             let dir_bg = dir.clone();
             let dir_key = dir.clone();
+            let files = files.clone();
             let task = AsyncComputeTaskPool::get().spawn(async move {
-                let map = ObstacleMap::load_dir(&dir_bg);
+                let map = files.map_obstacles(&dir_bg);
                 info!("pathfind loaded {} region obstacle grids from {}", map.regions.len(), dir_bg.display());
                 map
             });

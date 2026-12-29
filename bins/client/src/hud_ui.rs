@@ -2581,7 +2581,7 @@ pub fn update_ui_input(
         return;
     }
 
-    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
+    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{is_action_pressed, HotkeyAction};
         if is_action_pressed(&keys, shortcut_set, HotkeyAction::OpenOptions)
             && ui_pointer.active_modal.is_none()
@@ -2778,7 +2778,7 @@ pub fn update_ui_input(
         KeyCode::AltLeft,
         KeyCode::AltRight,
     ]);
-    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() {
+    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{skill_hotkeys, skill_key_mode, SkillKeyMode};
         for (idx, &(kc, label)) in skill_hotkeys(shortcut_set).iter().enumerate() {
             if !keys.just_pressed(kc) {

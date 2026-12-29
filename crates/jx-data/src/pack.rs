@@ -2,6 +2,13 @@
 //!
 //! A pack lies on top of its base pack and replaces only the files that it has.
 //! The base is a folder beside the pack.
+//!
+//! - `hide`: files of the lower layers that the game does not have.
+//! - `add`: `.txt` and `.ini` tables whose rows come after the rows of the lower layers.
+//! - `maps`: the maps that the server opens, in place of all maps of `WorldSet.ini`.
+//!
+//! The server also reads two files that only a pack has: `settings/placed_npcs.txt` places people
+//! and bosses, and `main` of `script/enter_game.lua` runs when a character comes into the game.
 
 use std::collections::HashSet;
 use std::fs;
@@ -9,6 +16,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::table_add::can_add_to;
 use crate::vfs::normalize;
 
 /// The place where a new character begins. Without `at`, it is the middle of the map.
@@ -18,11 +26,13 @@ pub struct Start {
     pub at: Option<(i32, i32)>,
 }
 
-/// One data folder of a pack, and the files of lower layers that the pack takes away.
+/// One data folder of a pack, the files of lower layers that the pack takes away, and the tables
+/// that get its rows and keep their own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layer {
     pub dir: PathBuf,
     pub hide: HashSet<String>,
+    pub add: HashSet<String>,
 }
 
 /// A pack with everything that it takes over from its base packs.
@@ -31,6 +41,8 @@ pub struct Pack {
     pub id: String,
     pub name: String,
     pub start: Start,
+    /// The maps that the server opens. Without them it opens all maps of `WorldSet.ini`.
+    pub maps: Option<Vec<i32>>,
     pub modules: Vec<String>,
     /// Data folders, the highest layer first.
     pub server: Vec<Layer>,
@@ -54,6 +66,7 @@ struct Manifest {
     name: String,
     base: Option<String>,
     start: Start,
+    maps: Option<Vec<i32>>,
     modules: Option<Vec<String>>,
     server: Vec<Layer>,
     client: Vec<Layer>,
@@ -78,6 +91,7 @@ impl Pack {
             id: top.id,
             name: top.name,
             start: top.start,
+            maps: top.maps,
             modules: Vec::new(),
             server: top.server,
             client: top.client,
@@ -99,6 +113,7 @@ impl Pack {
             }
             pack.server.extend(lower.server);
             pack.client.extend(lower.client);
+            pack.maps = pack.maps.or(lower.maps);
             modules = modules.or(lower.modules);
             base = lower.base;
             seen.push(id);
@@ -123,12 +138,18 @@ impl Manifest {
     }
 
     fn parse(fields: &Map<String, Value>, dir: &Path) -> Result<Self, String> {
-        const KNOWN: [&str; 8] = ["id", "name", "base", "start", "modules", "server", "client", "hide"];
+        const KNOWN: [&str; 10] =
+            ["id", "name", "base", "start", "maps", "modules", "server", "client", "hide", "add"];
         if let Some(name) = fields.keys().find(|name| !KNOWN.contains(&name.as_str())) {
             return Err(format!("{name}: unknown field"));
         }
-        let hide: HashSet<String> =
-            texts(fields, "hide")?.unwrap_or_default().iter().map(|path| normalize(path)).collect();
+        let files = |name: &str| -> Result<HashSet<String>, String> {
+            Ok(texts(fields, name)?.unwrap_or_default().iter().map(|path| normalize(path)).collect())
+        };
+        let (hide, add) = (files("hide")?, files("add")?);
+        if let Some(path) = add.iter().find(|path| !can_add_to(path)) {
+            return Err(format!("add: {path} is not a .txt or .ini table"));
+        }
         let layers = |name: &str| -> Result<Vec<Layer>, String> {
             texts(fields, name)?
                 .unwrap_or_default()
@@ -141,7 +162,7 @@ impl Manifest {
                     if !dir.is_dir() {
                         return Err(format!("{name}: there is no folder {folder}"));
                     }
-                    Ok(Layer { dir, hide: hide.clone() })
+                    Ok(Layer { dir, hide: hide.clone(), add: add.clone() })
                 })
                 .collect()
         };
@@ -153,6 +174,7 @@ impl Manifest {
                 Some(_) => Some(pack_id("base", &text(fields, "base")?)?),
             },
             start: start(fields)?,
+            maps: numbers(fields, "maps")?,
             modules: texts(fields, "modules")?,
             server: layers("server")?,
             client: layers("client")?,
@@ -175,6 +197,15 @@ fn texts(fields: &Map<String, Value>, name: &str) -> Result<Option<Vec<String>>,
     let wrong = || format!("{name}: must be a list of texts");
     let list = value.as_array().ok_or_else(wrong)?;
     list.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(wrong)).collect::<Result<_, _>>().map(Some)
+}
+
+fn numbers(fields: &Map<String, Value>, name: &str) -> Result<Option<Vec<i32>>, String> {
+    let Some(value) = fields.get(name) else {
+        return Ok(None);
+    };
+    let number = |item: &Value| item.as_i64().and_then(|number| i32::try_from(number).ok());
+    let list = value.as_array().and_then(|list| list.iter().map(number).collect::<Option<Vec<_>>>());
+    list.map(Some).ok_or_else(|| format!("{name}: must be a list of whole numbers"))
 }
 
 fn start(fields: &Map<String, Value>) -> Result<Start, String> {
@@ -282,11 +313,23 @@ mod tests {
     }
 
     #[test]
+    fn maps_come_from_the_base_unless_the_pack_lists_its_own() {
+        let packs = Packs::new("maps");
+        packs
+            .add("base", r#"{"id": "base", "name": "Base", "start": {"map": 1}, "maps": [1, 2]}"#)
+            .add("same", r#"{"id": "same", "name": "Same", "base": "base", "start": {"map": 1}}"#)
+            .add("own", r#"{"id": "own", "name": "Own", "base": "base", "start": {"map": 3}, "maps": [3]}"#);
+        assert_eq!(packs.open("same").unwrap().maps, Some(vec![1, 2]));
+        assert_eq!(packs.open("own").unwrap().maps, Some(vec![3]));
+    }
+
+    #[test]
     fn the_original_game_is_a_pack() {
         let pack = Pack::open(original_pack_dir()).unwrap();
         assert_eq!(pack.id, "jx");
         assert_eq!(pack.start, Start { map: 53, at: None });
         assert_eq!(pack.server.len(), 1);
+        assert_eq!(pack.maps, None);
     }
 
     #[test]
@@ -310,6 +353,8 @@ mod tests {
             (r#"{"id": "a", "name": "A", "start": {"map": 1, "x": 5}}"#, "start: needs both"),
             (r#"{"id": "../a", "name": "A", "start": {"map": 1}}"#, "id: ../a may only"),
             (r#"{"id": "a", "name": "A", "start": {"map": 1}, "modules": "trade"}"#, "modules: must be a list"),
+            (r#"{"id": "a", "name": "A", "start": {"map": 1}, "maps": [1, "2"]}"#, "maps: must be a list"),
+            (r#"{"id": "a", "name": "A", "start": {"map": 1}, "add": ["a.lua"]}"#, "add: a.lua is not"),
             (r#"{"id": "a", "name": "A", "start": {"map": 1}, "server": ["none"]}"#, "server: there is no folder"),
             (r#"{"id": "a", "name": "A", "start": {"map": 1}, "sever": []}"#, "sever: unknown field"),
         ] {

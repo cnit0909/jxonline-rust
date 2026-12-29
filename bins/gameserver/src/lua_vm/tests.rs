@@ -55,6 +55,7 @@ mod tianwang;
 mod tianwang_30_40;
 mod tianwang_50_graduation;
 mod tianwang_disciple;
+mod wudu_enrollment;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
     use crate::player::PlayerSkill;
@@ -742,8 +743,8 @@ fn wudu_lv10_sangzhu_accept_and_complete() {
     assert!(pv.stats.notes.iter().any(|n| n.contains("Tang Châu")));
 
     // 3. Handing in 10 spiders ("86") + 10 arsenic ("220") advances via GetItemCount(86) & L10_prise
-    pv.stats.event_items.insert("86".into(), 10);
-    pv.stats.event_items.insert("220".into(), 1);
+    pv.stats.add_test_quest_item(86, 10);
+    pv.stats.add_test_quest_item(220, 1);
     let out_check = run_script(&root, &tables, &loaded_worlds, script, "main", &mut pv)
         .expect("Sangzhu hand-in check should not fail");
     assert!(
@@ -794,24 +795,25 @@ fn wudu_lv20_la_tieu_that_quy_ondeath_and_handin() {
         if out.notes_changed {
             got_note = true;
         }
-        if pv.stats.event_items.get("85").copied() == Some(7) {
+        if pv.stats.quest_item_count(85) == 7 {
             break;
         }
     }
-    assert_eq!(pv.stats.event_items.get("85").copied(), Some(7));
+    assert_eq!(pv.stats.quest_item_count(85), 7);
     assert!(got_note, "reaching 7th kill should call AddNote");
 
     // 8th kill must not exceed 7 heads
     let out_extra = run_script(&root, &tables, &loaded_worlds, boss_script, "OnDeath", &mut pv)
         .expect("8th OnDeath should succeed");
-    assert_eq!(pv.stats.event_items.get("85").copied(), Some(7));
+    assert_eq!(pv.stats.quest_item_count(85), 7);
     assert!(out_extra.messages.is_empty());
 
     // Returning to Bạch Doanh Doanh with 7/7 heads completes Lv.20 quest
     let out_handin = run_script(&root, &tables, &loaded_worlds, npc_script, "L20_prise", &mut pv)
         .expect("Bai Yingying L20_prise should succeed");
     assert_eq!(pv.stats.tasks.get(&10).copied(), Some(30 * 256));
-    assert_eq!(pv.stats.event_items.get("85").copied().unwrap_or(0), 0);
+    assert_eq!(pv.stats.quest_item_count(85), 0);
+    assert!(out_handin.bag_changed);
     assert!(out_handin.skills_changed);
 }
 
@@ -2133,6 +2135,7 @@ fn player_timer_mission_and_missing_lua_apis_work() {
         world_mission_values: HashMap::new(),
         world_mission_strings: HashMap::new(),
         revive_positions: HashMap::new(),
+        ..LuaWorldSnapshot::default()
     };
     let _guard = push_world_snapshot(snap);
 
@@ -2262,6 +2265,9 @@ fn set_punish_forbid_change_pk_and_set_create_team_lua_api() {
             world_broadcasts: Vec::new(),
             world_mission_ops: Vec::new(),
             world_npc_ops: Vec::new(),
+            world_battle_ops: Vec::new(),
+            world_map_ops: Vec::new(),
+            next_pending_npc_id: 0x7000_0001,
             return_int: None,
             str_stack: Vec::new(),
             rand_seed: 1,
@@ -3442,6 +3448,320 @@ fn yuelao_real_script_marry_divorce_and_ring_362() {
 }
 
 #[test]
+fn battle_and_map_lua_apis_529() {
+    let dir = std::env::temp_dir().join(format!("jx_battle_api_529_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let root = DataRoot::open(&dir).expect("temp root");
+    let tables = PlayerTables::load(&root);
+    let loaded_worlds = HashMap::from([(323, (48928, 102272)), (378, (40000, 90000))]);
+
+    let mut snap = LuaWorldSnapshot {
+        self_player_id: 10,
+        map_info_files: HashMap::from([(378, r"\settings\battles\maps\narrow\mapinfo.txt".into())]),
+        npc_positions: HashMap::from([(55, (41000, 91000, 378))]),
+        ..LuaWorldSnapshot::default()
+    };
+    snap.glb_values.insert(31, 0);
+    let _guard = push_world_snapshot(snap);
+
+    let mut p1 = ScriptPlayerView {
+        name: "SongHero".into(),
+        team: Default::default(),
+        world: 378,
+        x: 40000,
+        y: 90000,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    p1.stats.life = 800;
+    p1.stats.life_max = 1200;
+    p1.stats.apply_skill_state(314, 5, 600);
+    p1.stats.cur_camp = 1;
+
+    let mut p2 = ScriptPlayerView {
+        name: "JinHero".into(),
+        team: Default::default(),
+        world: 378,
+        x: 40200,
+        y: 90000,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    p2.stats.life = 1000;
+    p2.stats.life_max = 1000;
+    p2.stats.cur_camp = 2;
+
+    let code = r#"
+function helper_add(a, b)
+    return GetName(), a + b
+end
+
+function main()
+    -- GlbValue 0..=5000
+    assert(GetGlbValue(30) == 0)
+    SetGlbValue(30, 1)
+    assert(GetGlbValue(30) == 1)
+
+    -- TripMode is always 0 (SHXT local server)
+    assert(GetTripMode() == 0)
+
+    -- Type2Task + BT_GetData / BT_SetData + BT_ClearPlayerData preserving 40..=49
+    BT_SetType2Task(1, 751)
+    for i = 2, 50 do
+        BT_SetType2Task(i, 700 + i)
+    end
+    BT_SetData(1, 500)   -- PL_TOTALPOINT -> task 751
+    BT_SetData(2, 3)     -- PL_KILLPLAYER -> task 702
+    BT_SetData(41, 1)    -- PL_BATTLEID -> task 741 (preserved)
+    BT_SetData(47, 9999) -- PL_BATTLEPOINT -> task 747 (preserved)
+    BT_SetData(48, 2)    -- PL_ROUND -> task 748 (preserved)
+    assert(BT_GetData(1) == 500)
+    assert(GetTask(751) == 500)
+    assert(GetTask(702) == 3)
+    BT_ClearPlayerData()
+    assert(BT_GetData(1) == 0)
+    assert(BT_GetData(2) == 0)
+    assert(BT_GetData(41) == 1)
+    assert(BT_GetData(47) == 9999)
+    assert(BT_GetData(48) == 2)
+
+    -- GameData isolated per SubWorld (323 vs 378)
+    SubWorld = 323
+    BT_SetGameData(4, 378)
+    BT_SetGameData(9, 1)
+    SubWorld = 378
+    BT_SetGameData(4, 378)
+    BT_SetGameData(9, 1)
+    assert(BT_GetGameData(4) == 378)
+    assert(BT_GetGameData(9) == 1)
+
+    -- TypeBonus, BattleName, View, SortLadder, TopTenInfo
+    BT_SetTypeBonus(2, 1, 75)
+    BT_SetTypeBonus(2, 2, 80)
+    assert(BT_GetTypeBonus(2, 1) == 75)
+    assert(BT_GetTypeBonus(2, 2) == 80)
+    BT_SetBattleName("TongKimSo")
+    assert(BT_GetBattleName() == "TongKimSo")
+    BT_SetView(1)
+    BT_SetView(2)
+    BT_SetData(1, 1200)
+    BT_SetData(2, 4)
+    assert(BT_SortLadder() == 1)
+    local top_name, top_pt = BT_GetTopTenInfo(1, 1)
+    assert(top_name == "SongHero" and top_pt == 1200)
+    local top_name2, top_kills = BT_GetTopTenInfo(1, 2)
+    assert(top_name2 == "SongHero" and top_kills == 4)
+
+    -- SetPKFlag forces pk_mode even when ForbidChangePK(1) is set; ForbidEnmity sets flag
+    ForbidChangePK(1)
+    SetPKFlag(1)
+    ForbidEnmity(1)
+
+    -- GetLife(0/1/2), GetSkillState, RemoveSkillState
+    assert(GetLife(0) == 800)
+    assert(GetLife(1) == 1200)
+    assert(GetLife(2) == 1200)
+    assert(GetSkillState(314) == 5)
+    RemoveSkillState(314)
+    assert(GetSkillState(314) == -1)
+
+    -- CallPlayerFunction switches PlayerIndex and restores it
+    local n2, sum = CallPlayerFunction(20, "helper_add", 10, 32)
+    assert(n2 == "JinHero" and sum == 42)
+    assert(GetName() == "SongHero")
+
+    -- Map info, FileName2Id, AddMapTrap, ClearMap*, AddNpcEx, SetNpcDeathScript, GetNpcPos
+    assert(GetMapInfoFile(378) == "\\settings\\battles\\maps\\narrow\\mapinfo.txt")
+    assert(GetMapInfoFile(9999) == "")
+    assert(FileName2Id("\\script\\battles\\butcher\\hometrap1.lua") ~= 0)
+    assert(AddMapTrap(378, 40000, 90000, "\\script\\battles\\butcher\\hometrap1.lua") == 1)
+    assert(AddMapTrap(9999, 40000, 90000, "\\script\\battles\\butcher\\hometrap1.lua") == 0)
+    ClearMapNpc(378)
+    ClearMapTrap(378)
+    ClearMapObj(378)
+    local nidx = AddNpcEx(511, 95, 4, 378, 40100, 90100, 1, "BossTest", 1)
+    assert(nidx > 0)
+    SetNpcDeathScript(nidx, "\\script\\battles\\bossdeath.lua")
+    local nx, ny, nw = GetNpcPos(55)
+    assert(nx == 41000 and ny == 91000 and nw == 378)
+end
+"#;
+
+    let st = LuaState::new().expect("lua state");
+    register_jx_api(&st);
+    let res = run_loaded_script_multi(
+        &st,
+        &root,
+        &tables,
+        &loaded_worlds,
+        "battle_api_test.lua",
+        code,
+        "main",
+        0,
+        10,
+        &mut p1,
+        HashMap::from([(20, p2)]),
+        true,
+        Some(378),
+    )
+    .expect("battle_api_test must succeed");
+
+    assert_eq!(p1.stats.pk_mode, 1);
+    assert!(p1.stats.forbid_change_pk);
+    assert!(p1.stats.forbid_enmity);
+    assert!(p1.stats.skill_states.is_empty());
+    assert_eq!(p1.stats.tasks.get(&751).copied(), Some(1200));
+    assert_eq!(p1.stats.tasks.get(&747).copied(), Some(9999));
+    assert!(res.caller.map_ops.iter().any(|op| matches!(op, MapOp::AddTrap { world_id: 378, .. })));
+    assert!(res.caller.map_ops.iter().any(|op| matches!(op, MapOp::ClearTraps { world_id: 378 })));
+    assert!(res.caller.map_ops.iter().any(|op| matches!(op, MapOp::ClearNpcs { world_id: 378 })));
+    assert!(res.caller.map_ops.iter().any(|op| matches!(op, MapOp::ClearObjs { world_id: 378 })));
+    assert!(res.caller.npc_ops.iter().any(|op| matches!(op, NpcOp::Add { template_id: 511, series: 4, is_boss: 1, .. })));
+    assert!(res.caller.npc_ops.iter().any(|op| matches!(op, NpcOp::SetDeathScript { .. })));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn add_event_item_puts_questkey_in_bag_and_syncs_636() {
+    let dir = std::env::temp_dir().join(format!("jx_evt_bag_636_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("settings/item")).unwrap();
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    // Copy real questkey.txt from data/server so we exercise actual 1x1 & 1x2 templates.
+    let Some(real_root) = server_data() else { return };
+    let qk = real_root.read_text(r"\settings\item\questkey.txt").expect("questkey.txt");
+    std::fs::write(dir.join("settings/item/questkey.txt"), qk).unwrap();
+    std::fs::write(
+        dir.join("script/test_evt.lua"),
+        "function grant()\n\
+         \tSetTask(1, AddEventItem(5))\n\
+         \tSetTask(2, HaveItem(5))\n\
+         \tSetTask(3, GetItemCount(5))\n\
+         \tSetTask(4, AddEventItem(5))\n\
+         \tSetTask(5, HaveItem(5))\n\
+         \tSetTask(6, GetItemCount(5))\n\
+         \tSetTask(7, GetItemCountEx(5))\n\
+         \tSetTask(8, AddItem(85))\n\
+         \tSetTask(9, GetItemCount(85))\n\
+         end\n\
+         function remove_one()\n\
+         \tSetTask(10, DelItem(5))\n\
+         \tSetTask(11, GetItemCount(5))\n\
+         end\n\
+         function remove_ex()\n\
+         \tSetTask(12, DelItemEx(5))\n\
+         \tSetTask(13, HaveItem(5))\n\
+         end\n\
+         function by_name()\n\
+         \tSetTask(14, AddEventItem(\"Vũ Đồng Quan âm\"))\n\
+         \tSetTask(15, HaveItem(\"Vũ Đồng Quan âm\"))\n\
+         \tSetTask(16, DelItem(\"Vũ Đồng Quan âm\"))\n\
+         end\n",
+    )
+    .unwrap();
+
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&real_root);
+    let loaded = HashMap::new();
+    let mut pv = ScriptPlayerView {
+        name: "Test".into(),
+        team: Default::default(),
+        world: 53,
+        x: 1000,
+        y: 1000,
+        stats: CharacterStats::new_wood(&tables),
+    };
+
+    // 1. AddEventItem(5) (1x2 Vũ Đồng Quan âm) & AddItem(85) (1x1 Đầu người) go straight into bag.
+    let out = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "grant", &mut pv)
+        .expect("grant");
+    assert!(out.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&1).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&2).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&3).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&4).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&5).copied(), Some(1), "HaveItem must return 1, never count");
+    assert_eq!(pv.stats.tasks.get(&6).copied(), Some(2));
+    assert_eq!(pv.stats.tasks.get(&7).copied(), Some(2));
+    assert_eq!(pv.stats.tasks.get(&8).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&9).copied(), Some(1));
+    assert!(pv.stats.event_items.is_empty(), "numeric quest items must not stay in event_items");
+
+    let q5 = pv.stats.bag.iter().find(|it| it.genre == 4 && it.detail == 5).expect("detail 5");
+    assert_eq!((q5.width, q5.height), (1, 2));
+    assert_eq!(q5.icon, r"\spr\item\questkey\taskobj006.spr");
+    assert_eq!(q5.durability, -1);
+    assert!(q5.uid >= SCRIPT_TEMP_UID_BASE);
+    let q85 = pv
+        .stats
+        .bag
+        .iter()
+        .find(|it| it.genre == 4 && it.detail == 85)
+        .expect("detail 85")
+        .clone();
+    assert_eq!((q85.width, q85.height), (1, 1));
+    assert_eq!(q85.icon, r"\spr\item\questkey\taskobj079.spr");
+
+    // inv_lines() includes both quest items.
+    let inv = pv.stats.inv_lines();
+    assert!(inv.contains("taskobj006.spr"), "inv={inv}");
+    assert!(inv.contains("taskobj079.spr"), "inv={inv}");
+
+    // 2. DelItem & DelItemEx remove from bag and mark bag_changed.
+    let out_del = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "remove_one", &mut pv)
+        .expect("remove_one");
+    assert!(out_del.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&10).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&11).copied(), Some(1));
+
+    let out_del_ex = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "remove_ex", &mut pv)
+        .expect("remove_ex");
+    assert!(out_del_ex.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&12).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&13).copied(), Some(0));
+    assert_eq!(pv.stats.quest_item_count(5), 0);
+    assert!(!pv.stats.inv_lines().contains("taskobj006.spr"));
+
+    // 3. Name arg resolves via questkey.txt `名称` -> DetailType 5.
+    let out_name = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "by_name", &mut pv)
+        .expect("by_name");
+    assert!(out_name.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&14).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&15).copied(), Some(1));
+    assert_eq!(pv.stats.tasks.get(&16).copied(), Some(1));
+    assert!(pv.stats.event_items.is_empty());
+
+    // 4. Full bag: AddEventItem returns 0, emits warning message, leaves bag & event_items untouched.
+    pv.stats.bag.clear();
+    let mut uid = 1u32;
+    for tab in 0..crate::item::BAG_TABS as u8 {
+        for y in 0..crate::item::BAG_GRID_H as u8 {
+            for x in 0..crate::item::BAG_GRID_W as u8 {
+                let mut filler = q85.clone();
+                filler.uid = uid;
+                filler.detail = 999; // unrelated filler
+                filler.grid_tab = tab;
+                filler.grid_x = x;
+                filler.grid_y = y;
+                pv.stats.bag.push(filler);
+                uid += 1;
+            }
+        }
+    }
+    let out_full = run_script(&root, &tables, &loaded, r"\script\test_evt.lua", "grant", &mut pv)
+        .expect("grant full");
+    assert!(!out_full.bag_changed);
+    assert_eq!(pv.stats.tasks.get(&1).copied(), Some(0));
+    assert_eq!(pv.stats.tasks.get(&8).copied(), Some(0));
+    assert!(out_full.messages.iter().any(|m| m.contains("Hành trang đã đầy")));
+    assert_eq!(pv.stats.quest_item_count(5), 0);
+    assert_eq!(pv.stats.quest_item_count(85), 0);
+    assert!(pv.stats.event_items.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn set_chat_flag_toggles_forbidden_bit_and_noop_without_args_726() {
     let dir = std::env::temp_dir().join(format!(
         "jx_set_chat_flag_726_{}_{}",
@@ -3514,4 +3834,85 @@ end
     assert!(!alice.stats.chat_forbidden);
     assert!(multi.others[&20].0.stats.chat_forbidden, "PlayerIndex switch SetChatFlag(1) must mute target");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn swear_brother_validates_all_members_and_lua_make_enemy_is_a_stub_728() {
+    let dir = std::env::temp_dir().join(format!("jx_brother_728_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    std::fs::write(dir.join("script/brother.lua"), r#"
+function run(id)
+    local a = SwearBrother(id)
+    local b = MakeEnemy("x", "y")
+    Msg2Player(a.."|"..b)
+end
+"#).unwrap();
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let view = |name: &str| ScriptPlayerView {
+        name: name.into(), world: 1, x: 0, y: 0,
+        team: ScriptTeamView { id: 9, is_leader: name == "A", members: vec![101, 202, 303] },
+        stats: CharacterStats::new_wood(&tables),
+    };
+    let mut a = view("A");
+    let mut b = view("B");
+    b.stats.set_mate_name("C");
+    let run = |a: &mut ScriptPlayerView, b: ScriptPlayerView, c: ScriptPlayerView, id: i64| {
+        run_script_multi(&root, &tables, &HashMap::new(), r"\script\brother.lua", "run", id, 101, a,
+            HashMap::from([(202, b), (303, c)])).unwrap()
+    };
+    let mut c = view("C");
+    c.stats.set_mate_name("B");
+    let refused = run(&mut a, b.clone(), c, 9);
+    assert_eq!(refused.caller.messages, ["0|0"]);
+    assert!(a.stats.social.brothers.is_empty() && refused.others.is_empty());
+    let invalid = run(&mut a, view("B"), view("C"), 0);
+    assert_eq!(invalid.caller.messages, ["0|0"]);
+    let accepted = run(&mut a, view("B"), view("C"), 9);
+    assert_eq!(accepted.caller.messages, ["1|0"]);
+    assert_eq!(a.stats.social.brothers.len(), 2);
+    for id in [202, 303] {
+        assert_eq!(accepted.others[&id].0.stats.social.brothers.len(), 2);
+        assert_eq!(accepted.others[&id].1.brothers_added.len(), 2);
+    }
+    let saved = serde_json::to_string(&a.stats.social).unwrap();
+    let loaded: jx_role::SocialData = serde_json::from_str(&saved).unwrap();
+    assert_eq!(loaded, a.stats.social);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn swear_brother_real_monk_script_728() {
+    let root = DataRoot::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let view = |name: &str| ScriptPlayerView {
+        name: name.into(), world: 1, x: 0, y: 0,
+        team: ScriptTeamView { id: 9, is_leader: name == "A", members: vec![101, 202] },
+        stats: {
+            let mut s = CharacterStats::new_wood(&tables);
+            s.cash = 4000;
+            s
+        },
+    };
+    let mut a = view("A");
+    let b = view("B");
+    let script = r"\script\luong_ho_khu\nam_nhac_tran\npc\nam_nhac_tran_ket_bai_dich_hoa_thuong.lua";
+    for entry in ["main", "Wswear_select"] {
+        let out = run_script_multi(&root, &tables, &HashMap::new(), script, entry, 0, 101, &mut a,
+            HashMap::from([(202, b.clone())])).unwrap();
+        assert!(out.caller.dialog.is_some());
+    }
+    let out = run_script_multi(&root, &tables, &HashMap::new(), script, "Wswear_yes", 0, 101, &mut a,
+        HashMap::from([(202, b)])).unwrap();
+    assert_eq!(a.stats.cash, 1000);
+    assert_eq!(a.stats.social.brothers, ["B"]);
+    assert_eq!(out.others[&202].0.stats.social.brothers, ["A"]);
+    assert!(out.caller.messages.iter().any(|m| m.contains("kết nghĩa")));
+    assert!(out.others[&202].1.messages.iter().any(|m| m.contains("kết nghĩa")));
+    let mut saved = jx_role::starter_role_data("account", "A", 0, 0, 1);
+    saved.social = a.stats.social.clone();
+    let reloaded: jx_role::RoleData = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    assert_eq!(reloaded.social.brothers, ["B"]);
 }

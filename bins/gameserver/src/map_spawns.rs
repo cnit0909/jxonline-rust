@@ -1,12 +1,15 @@
 //! People and bosses that the pack places on maps.
 
+use std::collections::HashMap;
+
 use jx_data::{DataRoot, TabFile};
 
 use crate::region::{LoadedMap, NpcSpawn};
 
 const PLACED_NPCS: &str = r"\settings\placed_npcs.txt";
 
-/// One row of `placed_npcs.txt`. A cell has 32 units.
+/// One row of `placed_npcs.txt`. A cell has 32 units. `Template` is the number of a row in
+/// `NpcS.txt`, or the name in the last row with that name. The column `Param` can be absent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PlacedNpc {
     map: i32,
@@ -17,6 +20,7 @@ struct PlacedNpc {
     cell_y: i32,
     name: String,
     script: String,
+    param: i32,
 }
 
 /// The people and bosses that a pack adds to the ones in the map files.
@@ -31,9 +35,10 @@ impl PlacedNpcs {
             return Self::default();
         };
         let table = TabFile::parse(&text);
+        let names = template_names(root);
         let mut placed = Vec::with_capacity(table.data_rows());
         for row in 2..=table.height() {
-            match read_row(&table, row) {
+            match read_row(&table, row, &names) {
                 Some(npc) => placed.push(npc),
                 None => eprintln!("  {PLACED_NPCS}: row {row} is wrong and is left out"),
             }
@@ -66,6 +71,7 @@ impl PlacedNpcs {
                     cur_frame: 0,
                     kind: spec.kind,
                     script: spec.script.clone(),
+                    param: spec.param,
                 });
             }
         }
@@ -79,17 +85,25 @@ impl PlacedNpcs {
     }
 }
 
-fn read_row(table: &TabFile, row: usize) -> Option<PlacedNpc> {
+/// The number of the row for each name in `NpcS.txt`.
+fn template_names(root: &DataRoot) -> HashMap<String, i32> {
+    let table = root.read_text(r"\settings\NpcS.txt").map(|text| TabFile::parse(&text)).unwrap_or_default();
+    let rows = (2..=table.height()).zip(0..);
+    rows.filter_map(|(row, number)| Some((table.get(row, "Name")?.trim().to_string(), number))).collect()
+}
+
+fn read_row(table: &TabFile, row: usize, names: &HashMap<String, i32>) -> Option<PlacedNpc> {
     let text = |column| table.get(row, column).map(str::trim);
     Some(PlacedNpc {
         map: text("Map")?.parse().ok()?,
-        template: text("Template")?.parse().ok()?,
+        template: text("Template").and_then(|cell| cell.parse().ok().or_else(|| names.get(cell).copied()))?,
         level: text("Level")?.parse().ok()?,
         kind: text("Kind")?.parse().ok()?,
         cell_x: text("CellX")?.parse().ok()?,
         cell_y: text("CellY")?.parse().ok()?,
         name: text("Name")?.to_string(),
         script: jx_data::ten_file::to_new(text("Script")?).into_owned(),
+        param: text("Param").filter(|cell| !cell.is_empty()).map_or(Some(0), |cell| cell.parse().ok())?,
     })
 }
 
@@ -139,5 +153,22 @@ mod tests {
         let placed = PlacedNpcs::load(&DataRoot::open(&dir).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(placed.0.iter().map(|npc| npc.name.as_str()).collect::<Vec<_>>(), ["B"]);
+    }
+
+    #[test]
+    fn a_row_can_name_its_template_and_have_a_number_for_its_script() {
+        let dir = std::env::temp_dir().join(format!("jx-placed-param-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("settings")).unwrap();
+        std::fs::write(dir.join("settings/NpcS.txt"), "Name\tKind\nHeo rừng\t0\nTrưởng làng\t3\n").unwrap();
+        let rows = "Map\tTemplate\tLevel\tKind\tCellX\tCellY\tName\tScript\tParam\n\
+                    9\tTrưởng làng\t1\t3\t1\t1\tA\t\t\n9\t0\t1\t0\t9\t9\tB\t\t141\n\
+                    9\tMa\t1\t0\t1\t1\tC\t\t\n9\t0\t1\t0\t1\t1\tD\t\tx\n";
+        std::fs::write(dir.join("settings/placed_npcs.txt"), rows).unwrap();
+        let placed = PlacedNpcs::load(&DataRoot::open(&dir).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut maps = [map(9)];
+        placed.place(&mut maps);
+        let npcs: Vec<_> = maps[0].npcs.iter().map(|npc| (npc.name.as_str(), npc.template, npc.param)).collect();
+        assert_eq!(npcs, [("A", 1, 0), ("B", 0, 141)]);
     }
 }

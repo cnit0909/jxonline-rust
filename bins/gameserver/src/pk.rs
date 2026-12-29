@@ -254,6 +254,9 @@ pub fn open_revenge(
     if other.stats.fight_state == 0 {
         return Err("Đối phương đang ở trạng thái phi chiến đấu!");
     }
+    if me.stats.forbid_enmity || other.stats.forbid_enmity {
+        return Err("Khu vực này cấm cừu sát!");
+    }
     // `m_Camp`: the own camp, not the camp of the party.
     let own_camp = |s: &CharacterStats| if s.camp != 0 { s.camp } else { faction_camp(&s.faction) };
     if own_camp(&me.stats) == CAMP_BEGIN {

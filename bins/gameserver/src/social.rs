@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use jx_role::{FriendEntry, SocialData, DEFAULT_FRIEND_GROUP};
+use jx_role::{FriendEntry, OfflineWhisper, SocialData, DEFAULT_FRIEND_GROUP, MAX_OFFLINE_WHISPERS};
 
 use crate::listen::{Account, Role};
 
@@ -27,6 +27,11 @@ pub(crate) struct SocialRuntime {
     /// Offline mutual-delete queue: `target_role_name -> Vec<remover_role_name>`.
     /// Applied when `target_role_name` next logs in.
     pub pending_deletes: HashMap<String, Vec<String>>,
+    /// Known non-simbot role names (with their last known blacklist) for in-memory offline whispers
+    /// when running without Goddess (`#754`).
+    pub known_roles: HashMap<String, Vec<String>>,
+    /// In-memory offline whisper queue fallback (`recipient_role_name -> FIFO messages`).
+    pub pending_whispers: HashMap<String, VecDeque<OfflineWhisper>>,
 }
 
 impl SocialRuntime {
@@ -108,6 +113,45 @@ impl SocialRuntime {
                 self.pending_deletes.remove(b);
             }
         }
+    }
+
+    /// Remembers a known non-simbot role name and its current blacklist for offline whisper lookup.
+    pub fn record_known_role(&mut self, role_name: &str, blacklist: &[String]) {
+        if !role_name.is_empty() {
+            self.known_roles.insert(role_name.to_string(), blacklist.to_vec());
+        }
+    }
+
+    /// Resolves a target query (exact or space-decoded) against known offline roles.
+    pub fn resolve_known_role(&self, query: &str) -> Option<(String, &[String])> {
+        let q = query.trim();
+        if let Some(bl) = self.known_roles.get(q) {
+            return Some((q.to_string(), bl.as_slice()));
+        }
+        let decoded = decode_wire_token(q);
+        self.known_roles
+            .get(&decoded)
+            .map(|bl| (decoded, bl.as_slice()))
+    }
+
+    /// Queues an offline whisper in memory (FIFO, capped at `MAX_OFFLINE_WHISPERS`).
+    pub fn queue_offline_whisper(&mut self, to: &str, from: &str, text: &str) {
+        let q = self.pending_whispers.entry(to.to_string()).or_default();
+        while q.len() >= MAX_OFFLINE_WHISPERS {
+            q.pop_front();
+        }
+        q.push_back(OfflineWhisper {
+            from: from.to_string(),
+            text: text.to_string(),
+        });
+    }
+
+    /// Drains all in-memory queued offline whispers for `role_name`.
+    pub fn take_offline_whispers(&mut self, role_name: &str) -> Vec<OfflineWhisper> {
+        self.pending_whispers
+            .remove(role_name)
+            .map(|q| q.into_iter().collect())
+            .unwrap_or_default()
     }
 }
 

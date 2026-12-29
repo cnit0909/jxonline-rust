@@ -168,6 +168,9 @@ impl ScenarioWorld {
                 obstacles.insert((world_id, rx + dx, ry + dy), Box::new([0u8; 512]));
             }
         }
+        let map_info_files = crate::battle::load_map_info_files(&root);
+        let mut root = root;
+        let mission_mgr = crate::mission::MissionManager::load(&mut root);
         let world = World {
             accounts: Default::default(),
             spawn_world: world_id,
@@ -177,6 +180,7 @@ impl ScenarioWorld {
             next_session: Default::default(),
             push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+            quest_tp_last_tick: Mutex::new(HashMap::new()),
             goddess: None,
             save_tx: None,
             tickets: Default::default(),
@@ -189,18 +193,26 @@ impl ScenarioWorld {
             root: Mutex::new(root),
             loaded_worlds: Default::default(),
             indoor_worlds: Default::default(),
+            real_regions: Default::default(),
+            playable_cache: Default::default(),
             revive_positions: Default::default(),
             default_revive: Default::default(),
             npcs: Default::default(),
             map_objs: Default::default(),
+            late_maps: None,
             gold_templates: Default::default(),
             npc_templates: Default::default(),
             repair_params: Default::default(),
             ground_items: Default::default(),
             next_uid: AtomicU32::new(1),
-            obstacles,
+            obstacles: obstacles.into(),
             teams: Default::default(),
-            missions: Default::default(),
+            missions: Mutex::new(mission_mgr),
+            battles: Default::default(),
+            map_info_files,
+            dynamic_traps: Default::default(),
+            dynamic_trap_scripts: Default::default(),
+            cleared_trap_worlds: Default::default(),
             npc_script_params: Default::default(),
             projectiles: Default::default(),
             missiles: Default::default(),
@@ -282,6 +294,7 @@ impl ScenarioWorld {
             revenge: None,
             dir: 0,
             last_pushed_sflags: 0,
+            last_quest_hash: 0,
             team_id: cfg.team_id,
             is_simbot: false,
         };
@@ -693,7 +706,7 @@ fn scenario_boss_ha_nhan_nga_server_missiles() {
             obs.insert((53, rx, ry), Box::new([0u8; 16 * 32]));
         }
     }
-    sc.world.obstacles.extend(obs.clone());
+    sc.world.obstacles.ready.extend(obs.clone());
     let safe = HashMap::new();
     let leaders = HashMap::new();
     let next_uid = AtomicU32::new(1);
@@ -1275,7 +1288,125 @@ fn scenario_friend_social_system_727() {
     report.assert_all_passed();
 }
 
+/// Headless scenario test for `#754`:
+/// - Whisper to existing offline character queues and returns authentic SHXT `0x53b854` notice + echo.
+/// - Whisper to non-existent character returns authentic SHXT `0x53b80c` notice + `fail target_offline` without burning cooldown.
+/// - Blacklisted sender cannot queue offline whisper (`fail blacklisted`).
+/// - Recipient receives queued offline whispers in FIFO order right after `friend_sync_*` upon relog,
+///   and does not receive duplicates on a second relog.
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_offline_whisper_queue_relog_and_blacklist_754() {
+    let Some(mut sim) = ScenarioWorld::from_server_data(53) else { return };
+    sim.spawn_player(PlayerCfg::new("acct_a", "Alice"));
+    sim.spawn_player(PlayerCfg::new("acct_b", "Bob"));
+    sim.spawn_player(PlayerCfg::new("acct_c", "Charlie"));
+
+    let mut report = ScenarioReport::new("Mật ngữ offline SHXT (#754)");
+
+    // Bob blacklists Charlie, then logs off.
+    let bl_out = sim.exec("acct_b", "blacklist_add Charlie");
+    let bob_sid = sim
+        .world
+        .accounts
+        .lock()
+        .unwrap()
+        .get("acct_b")
+        .and_then(|a| a.active_session)
+        .unwrap_or(2);
+    disconnect_session(&sim.world, Some("acct_b"), bob_sid);
+
+    // Step 1: Alice whispers offline Bob twice (20 ticks apart).
+    let w1 = sim.exec("acct_a", "say whisper Bob Hen gap toi nay");
+    sim.tick(20);
+    let w2 = sim.exec("acct_a", "say whisper Bob Nho mang thuoc");
+    let step1_ok = bl_out.contains("ok blacklist_add")
+        && w1.contains("chat whisper ->Bob Hen gap toi nay")
+        && w1.contains("Bob hiện không có trên mạng, lần sau lên mạng anh ấy (/ cô ấy) mới nhận được tin tức Bạn vừa phát ra.")
+        && w1.contains("ok say")
+        && w2.contains("chat whisper ->Bob Nho mang thuoc")
+        && w2.contains("ok say");
+    report.record(
+        "Gửi mật ngữ cho nhân vật tồn tại đang offline (0x53b854)",
+        "Echo vàng cho người gửi + thông báo gốc 0x53b854 + ok say",
+        format!("w1_ok={}, w2_ok={}", w1.contains("ok say"), w2.contains("ok say")),
+        step1_ok,
+        format!("{w1}{w2}"),
+    );
+
+    // Step 2: Whisper to non-existent character fails (`0x53b80c`) and does NOT burn cooldown.
+    sim.tick(20);
+    let ghost = sim.exec("acct_a", "say whisper KhongTonTai Alo");
+    let after_ghost = sim.exec("acct_a", "say whisper Bob Tin thu ba");
+    let step2_ok = ghost.contains("Xin thông cảm, KhongTonTai không ở trong VLTK, tin tức không thể chuyển đến!")
+        && ghost.contains("fail target_offline")
+        && after_ghost.contains("ok say");
+    report.record(
+        "Mật ngữ tới nhân vật không tồn tại (0x53b80c) không đốt cooldown",
+        "Trả fail target_offline + chuỗi 0x53b80c; tin kế tiếp gửi được ngay",
+        format!("ghost_fail={}, next_ok={}", ghost.contains("fail target_offline"), after_ghost.contains("ok say")),
+        step2_ok,
+        format!("{ghost}{after_ghost}"),
+    );
+
+    // Step 3: Blacklisted Charlie cannot send offline whisper to Bob.
+    let bl_wh = sim.exec("acct_c", "say whisper Bob Spam offline");
+    report.record(
+        "Sổ bìa đen chặn cả mật ngữ offline",
+        "Charlie gửi cho Bob đang offline bị chặn với fail blacklisted",
+        format!("blocked={}", bl_wh.contains("fail blacklisted")),
+        bl_wh.contains("fail blacklisted"),
+        bl_wh,
+    );
+
+    // Step 4: Bob logs back in via `enter_role` -> receives all 3 queued whispers in FIFO order after `friend_sync_end`.
+    let enter1 = super::super::commands::enter_role(&sim.world, "acct_b", "Bob", 99);
+    let ev1 = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let sync_end_idx = ev1.iter().position(|e| e == "friend_sync_end");
+    let whisper_lines: Vec<&String> = ev1.iter().filter(|e| e.starts_with("chat whisper ")).collect();
+    let first_whisper_idx = ev1.iter().position(|e| e.starts_with("chat whisper "));
+    let ordered_after_sync = sync_end_idx.is_some()
+        && first_whisper_idx.is_some()
+        && first_whisper_idx > sync_end_idx;
+
+    // Relogging a second time must NOT duplicate already-delivered whispers.
+    disconnect_session(&sim.world, Some("acct_b"), 99);
+    let _enter2 = super::super::commands::enter_role(&sim.world, "acct_b", "Bob", 100);
+    let ev2 = {
+        let mut accounts = sim.world.accounts.lock().unwrap();
+        std::mem::take(&mut accounts.get_mut("acct_b").unwrap().role.as_mut().unwrap().pending_events)
+    };
+    let dup_whispers = ev2.iter().filter(|e| e.starts_with("chat whisper ")).count();
+
+    let step4_ok = enter1.starts_with("ok Bob ")
+        && ordered_after_sync
+        && whisper_lines
+            == vec![
+                "chat whisper Alice Hen gap toi nay",
+                "chat whisper Alice Nho mang thuoc",
+                "chat whisper Alice Tin thu ba",
+            ]
+        && dup_whispers == 0;
+    report.record(
+        "Đăng nhập lại nhận đủ tin offline theo thứ tự sau friend_sync, không lặp khi relog",
+        "Nhận 3 tin FIFO sau friend_sync_end; lần relog tiếp theo nhận 0 tin trùng",
+        format!("after_sync={ordered_after_sync}, got={whisper_lines:?}, relog_dups={dup_whispers}"),
+        step4_ok,
+        enter1,
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
+
+mod auto;
 mod cuiyan;
+mod emei;
+mod late_maps;
+mod pack_scripts;
 mod pvp;
 #[cfg(feature = "simbot")]
 mod simbot;

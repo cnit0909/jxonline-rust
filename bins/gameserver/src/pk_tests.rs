@@ -45,6 +45,7 @@ fn person(tables: &PlayerTables, name: &str, camp: i32, pk_mode: u8) -> Role {
         revenge: None,
         dir: 0,
         last_pushed_sflags: 0,
+        last_quest_hash: 0,
         team_id: 0,
         is_simbot: false,
     }
@@ -783,4 +784,22 @@ fn tianren_six_curse_helpers_wired_into_pvp_and_combat_284() {
     assert_eq!(crate::listen::apply_curse_phys_dmg(1000, &st, 100), 1000);
     st.apply_curse(100, &EvaluatedCurse { skill_id: 143, duration_frames: 200, phys_dmg_p: -30, ..Default::default() });
     assert_eq!(crate::listen::apply_curse_phys_dmg(1000, &st, 100), 700);
+}
+
+#[test]
+fn forbid_enmity_blocks_open_revenge_529() {
+    let dir = std::env::temp_dir().join(format!("jx_pk_enmity_529_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let root = jx_data::DataRoot::open(&dir).expect("temp root");
+    let t = PlayerTables::load(&root);
+    let mut a = person(&t, "A", 1, 1);
+    let b = person(&t, "B", 2, 1);
+    a.stats.forbid_enmity = true;
+    let mut acc = HashMap::new();
+    acc.insert("a".into(), Account { password: String::new(), role: Some(a), active_session: Some(1) });
+    acc.insert("b".into(), Account { password: String::new(), role: Some(b), active_session: Some(2) });
+    assert_eq!(open_revenge(&mut acc, "a", "b", 0), Err("Khu vực này cấm cừu sát!"));
+    acc.get_mut("a").unwrap().role.as_mut().unwrap().stats.forbid_enmity = false;
+    assert!(open_revenge(&mut acc, "a", "b", 0).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
 }

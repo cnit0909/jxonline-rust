@@ -22,11 +22,12 @@ pub(crate) fn new_real_test_world(host: crate::module::simbot::SimbotHost, map_i
     w.map_objs = build_map_objs(root, &maps);
     w.trap_scripts = index_trap_scripts(root);
     (w.revive_positions, w.default_revive) = load_revive_positions(root);
-    (w.safe_zones, w.toggle_gate_tids) = build_safe_zones(root, &maps, &w.trap_scripts, &w.map_rules);
+    (w.safe_zones.ready, w.toggle_gate_tids) = build_safe_zones(root, &maps, &w.trap_scripts, &w.map_rules);
     *w.npcs.get_mut().unwrap() = npcs;
     for m in &maps {
-        w.traps.extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
-        w.obstacles.extend(m.obstacles.iter().map(|(&(rx, ry), g)| ((m.id, rx, ry), g.clone())));
+        w.traps.ready.extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
+        w.obstacles.ready.extend(m.obstacles.iter().map(|(&(rx, ry), g)| ((m.id, rx, ry), g.clone())));
+        w.real_regions.insert(m.id, m.real_regions.clone());
         w.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
     }
     (w.spawn_world, w.spawn_x, w.spawn_y) = spawn_of(&maps, jx_data::Start { map: 53, at: None });
@@ -70,6 +71,7 @@ pub(crate) fn new_simbot_test_world(host: crate::module::simbot::SimbotHost) -> 
         next_session: AtomicU64::new(1),
         push_txs: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
+        quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
         modules,
         save_tx: None,
@@ -85,24 +87,32 @@ pub(crate) fn new_simbot_test_world(host: crate::module::simbot::SimbotHost) -> 
         npcs: Mutex::new(Vec::new()),
         npc_script_params: Default::default(),
         map_objs: Vec::new(),
+        late_maps: None,
         gold_templates: NpcGoldTemplateTable::default(),
         npc_templates: NpcTemplateTable::default(),
         item_catalog: ItemCatalog::default(),
         repair_params: crate::item::RepairParams::default(),
         ground_items: Mutex::new(Vec::new()),
         next_uid: AtomicU32::new(1),
-        obstacles: HashMap::new(),
+        obstacles: Default::default(),
+        real_regions: Default::default(),
+        playable_cache: Default::default(),
         teams: Mutex::new(crate::team::TeamManager::default()),
         missions: Mutex::new(missions),
+        battles: Default::default(),
+        map_info_files: Default::default(),
+        dynamic_traps: Default::default(),
+        dynamic_trap_scripts: Default::default(),
+        cleared_trap_worlds: Default::default(),
         projectiles: Mutex::new(Vec::new()),
         missiles: Mutex::new(Vec::new()),
         pending_melee: Mutex::new(Vec::new()),
         pending_casts: Mutex::new(Vec::new()),
         laid_traps: Default::default(),
-        traps: HashMap::new(),
+        traps: Default::default(),
         trap_scripts: HashMap::new(),
         map_rules: MapRules::of_jx(),
-        safe_zones: HashMap::new(),
+        safe_zones: Default::default(),
         toggle_gate_tids: HashSet::new(),
         map_names,
         pending_dismiss_mates: Default::default(),

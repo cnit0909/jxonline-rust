@@ -88,6 +88,12 @@ pub enum Request {
     DisbandTong {
         name: String,
     },
+    QueueOfflineWhisper {
+        to: String,
+        from: String,
+        text: String,
+        max_queue: usize,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

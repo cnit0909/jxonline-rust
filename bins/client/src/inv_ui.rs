@@ -204,7 +204,7 @@ pub fn client_faction_id(faction: &str) -> Option<u8> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClientItem {
     pub uid: u32,
     pub genre: u8,
@@ -636,6 +636,7 @@ pub struct InventoryState {
     pub hovered_bag_cell: Option<(u8, u8)>,
     pub held: Option<HeldItem>,
     pub click_consumed: bool,
+    pub pending_chat_link: Option<ClientItem>,
     pub pending_equip: Option<(u32, Option<usize>)>,
     pub pending_box_equip: Option<(u32, Option<usize>)>,
     /// Equipment slot, and the page and cell of the bag; without them the server finds a place.
@@ -654,6 +655,22 @@ pub struct InventoryState {
 }
 
 impl InventoryState {
+    /// Queue a chat link only when the pointer is not carrying an item.
+    fn queue_chat_link(&mut self) -> bool {
+        if self.held.is_some() { return false; }
+        let item = match self.hovered {
+            Some(InvSlotRef::Bag(i)) => self.bag.get(i),
+            Some(InvSlotRef::Equip(i)) => self.equipped_in_slot(i),
+            None => None,
+        }.cloned();
+        if let Some(item) = item {
+            self.pending_chat_link = Some(item);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn find_held_item<'a>(&'a self, p0: &'a P0State) -> Option<&'a ClientItem> {
         let held = self.held?;
         match held.origin {
@@ -1095,6 +1112,12 @@ pub fn update_inventory_ui(
     let holding_quick = matches!(inv.held, Some(HeldItem { origin: HeldOrigin::QuickSlot(_), .. }));
     let left_click = mouse.just_released(MouseButton::Left) && !ui_pointer.left_consumed && allow_ptr && !holding_quick;
     let right_click = mouse.just_released(MouseButton::Right) && !ui_pointer.right_consumed && allow_ptr;
+
+    if left_click && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) && inv.queue_chat_link() {
+        inv.click_consumed = true;
+        ui_pointer.consume_left();
+        return;
+    }
 
     if left_click {
         if let Some(t_idx) = hovered_tab {
@@ -1793,5 +1816,25 @@ mod tests {
         let (bw, bh) = equip_icon_size(2, Vec2::new(100.0, 100.0));
         assert!((bw - (50.0 * SCALE - 2.0)).abs() < 1e-3);
         assert!((bw - bh).abs() < 1e-3);
+    }
+}
+
+
+#[cfg(test)]
+mod chat_link_queue_tests {
+    use super::*;
+
+    #[test]
+    fn held_items_do_not_consume_control_clicks() {
+        let mut inv = InventoryState::default();
+        inv.bag.push(ClientItem { uid: 42, ..default() });
+        inv.hovered = Some(InvSlotRef::Bag(0));
+        inv.held = Some(HeldItem { origin: HeldOrigin::Bag, uid: 99 });
+        assert!(!inv.queue_chat_link());
+        assert!(inv.pending_chat_link.is_none());
+        assert!(inv.held.is_some());
+        inv.held = None;
+        assert!(inv.queue_chat_link());
+        assert_eq!(inv.pending_chat_link.take().unwrap().uid, 42);
     }
 }

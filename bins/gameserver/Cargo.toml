@@ -17,3 +17,5 @@ jx-role = { path = "../../crates/jx-role" }
 jx-simbot = { path = "../../crates/jx-simbot", optional = true }
 jx-nav = { path = "../../crates/jx-nav", optional = true }
 serde_json = "1"
+[dev-dependencies]
+jx-auto = { path = "../../crates/jx-auto" }

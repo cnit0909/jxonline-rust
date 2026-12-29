@@ -60,15 +60,15 @@ fn tianwang_level30_and_level40_quests_full_lua_vm_flow() {
     p.world = 77;
     for _ in 0..40 {
         run_script(&root, &tables, &empty, TWENEMY03, "OnDeath", &mut p).unwrap();
-        if p.stats.event_items.get("145").copied().unwrap_or(0) == 1 {
+        if p.stats.quest_item_count(145) == 1 {
             break;
         }
     }
-    assert_eq!(p.stats.event_items.get("145").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(145), 1);
 
     p.world = 59;
     run_script(&root, &tables, &empty, TWNPC04, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("145").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(145), 0);
     assert_eq!(p.stats.tasks.get(&3).copied(), Some(40 * 256));
     assert_eq!(p.stats.rank, 46);
     for skill in [31, 35, 37] {
@@ -76,10 +76,10 @@ fn tianwang_level30_and_level40_quests_full_lua_vm_flow() {
     }
 
     // Chặn trả lặp cấp 30.
-    p.stats.event_items.insert("145".into(), 1);
+    p.stats.add_test_quest_item(145, 1);
     run_script(&root, &tables, &empty, TWNPC04, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("145").copied(), Some(1));
-    p.stats.event_items.remove("145");
+    assert_eq!(p.stats.quest_item_count(145), 1);
+    p.stats.remove_test_quest_item(145);
 
     // --- Bảo toàn nhánh Long Ngũ (yboss/zboss) & UTask_world18 == 1 trên NPC Ba Lăng ---
     let mut non_tw = tw_player(&tables, 10, 0, 53);
@@ -119,11 +119,11 @@ fn tianwang_level30_and_level40_quests_full_lua_vm_flow() {
     p.world = 73;
     for _ in 0..40 {
         run_script(&root, &tables, &empty, TWENEMY04, "OnDeath", &mut p).unwrap();
-        if p.stats.event_items.get("93").copied().unwrap_or(0) == 1 {
+        if p.stats.quest_item_count(93) == 1 {
             break;
         }
     }
-    assert_eq!(p.stats.event_items.get("93").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(93), 1);
 
     // Nhánh reset lỗi khi task 14 lệch giá trị tại Lão Ngư Ông.
     p.world = 59;
@@ -162,55 +162,55 @@ fn tianwang_level30_and_level40_quests_full_lua_vm_flow() {
     p.stats.cash = 499;
     run_script(&root, &tables, &empty, GROCER, "yes1", &mut p).unwrap();
     assert_eq!(p.stats.cash, 499);
-    assert_eq!(p.stats.event_items.get("148").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(148), 0);
 
     // Đủ tiền (500 lượng) -> mua được item 148.
     p.stats.cash = 500;
     run_script(&root, &tables, &empty, GROCER, "yes1", &mut p).unwrap();
     assert_eq!(p.stats.cash, 0);
-    assert_eq!(p.stats.event_items.get("148").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(148), 1);
 
     // Giao 148 cho Hà Tẩu -> 149 (task 14 = 7), kiểm tra mất 149 -> cấp lại.
     p.world = 59;
     run_script(&root, &tables, &empty, TWNPC06, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("148").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("149").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(148), 0);
+    assert_eq!(p.stats.quest_item_count(149), 1);
     assert_eq!(p.stats.tasks.get(&14).copied(), Some(7));
-    p.stats.event_items.remove("149");
+    p.stats.remove_test_quest_item(149);
     run_script(&root, &tables, &empty, TWNPC06, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("149").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(149), 1);
 
     // Giao 149 cho Thủy Sinh -> 150 (task 14 = 9), kiểm tra mất 150 -> cấp lại.
     run_script(&root, &tables, &empty, TWNPC07, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("149").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("150").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(149), 0);
+    assert_eq!(p.stats.quest_item_count(150), 1);
     assert_eq!(p.stats.tasks.get(&14).copied(), Some(9));
-    p.stats.event_items.remove("150");
+    p.stats.remove_test_quest_item(150);
     run_script(&root, &tables, &empty, TWNPC07, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("150").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(150), 1);
 
     // Giao 150 cho Lão Ngư Ông -> 94 (task 14 = 10), kiểm tra mất 94 -> cấp lại.
     run_script(&root, &tables, &empty, TWNPC08, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("150").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("94").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(150), 0);
+    assert_eq!(p.stats.quest_item_count(94), 1);
     assert_eq!(p.stats.tasks.get(&14).copied(), Some(10));
-    p.stats.event_items.remove("94");
+    p.stats.remove_test_quest_item(94);
     run_script(&root, &tables, &empty, TWNPC08, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("94").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(94), 1);
 
     // Trả Lộ Vân Viễn: xóa 93 và 94, task 3 = 50*256, rank = 47, cấp 40.
     p.world = 61;
     run_script(&root, &tables, &empty, TWNPC05, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("93").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("94").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(93), 0);
+    assert_eq!(p.stats.quest_item_count(94), 0);
     assert_eq!(p.stats.tasks.get(&3).copied(), Some(50 * 256));
     assert_eq!(p.stats.rank, 47);
     assert!(p.stats.have_magic(40) >= 0);
 
     // Chặn trả lặp cấp 40.
-    p.stats.event_items.insert("93".into(), 1);
-    p.stats.event_items.insert("94".into(), 1);
+    p.stats.add_test_quest_item(93, 1);
+    p.stats.add_test_quest_item(94, 1);
     run_script(&root, &tables, &empty, TWNPC05, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("93").copied(), Some(1));
-    assert_eq!(p.stats.event_items.get("94").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(93), 1);
+    assert_eq!(p.stats.quest_item_count(94), 1);
 }

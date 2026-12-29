@@ -817,6 +817,38 @@ impl RoleStore {
                 self.locks.retain(|_, lock| lock.owner != lock_owner);
                 Response::Ok
             }
+            Request::QueueOfflineWhisper { to, from, text, max_queue } => {
+                let target_raw = to.trim();
+                let target_decoded = target_raw.replace('_', " ");
+                let Some(key) = (if self.roles.contains_key(target_raw) {
+                    Some(target_raw.to_string())
+                } else if self.roles.contains_key(&target_decoded) {
+                    Some(target_decoded)
+                } else {
+                    None
+                }) else {
+                    return Self::err("not_found", "role not found");
+                };
+                let mut updated = self.roles[&key].clone();
+                if updated.social.blacklist.iter().any(|b| b == &from) {
+                    return Self::err("blacklisted", "recipient blacklisted sender");
+                }
+                let cap = max_queue.clamp(1, jx_role::MAX_OFFLINE_WHISPERS);
+                while updated.social.offline_whispers.len() >= cap {
+                    updated.social.offline_whispers.remove(0);
+                }
+                updated
+                    .social
+                    .offline_whispers
+                    .push(jx_role::OfflineWhisper { from, text });
+                updated.saved_at_unix = unix_now();
+                if let Err(e) = write_json_atomic(&self.role_path(&key), &updated) {
+                    return Self::err("io_error", e.to_string());
+                }
+                self.roles.insert(key, updated);
+                self.dirty_since_backup = true;
+                Response::Ok
+            }
         }
     }
 
@@ -1494,6 +1526,7 @@ mod tests {
                 enemies: vec!["AcNhan".into()],
                 blacklist: vec!["Spammer".into()],
                 invisible: true,
+                offline_whispers: Vec::new(),
             };
             let crc = role_crc32(&role);
             assert!(matches!(
@@ -1517,6 +1550,84 @@ mod tests {
         assert_eq!(loaded.social.enemies, vec!["AcNhan"]);
         assert_eq!(loaded.social.blacklist, vec!["Spammer"]);
         assert!(loaded.social.invisible);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queue_offline_whisper_persists_caps_and_checks_blacklist_754() {
+        let dir = std::env::temp_dir().join(format!(
+            "jx_goddess_offline_whisper_754_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        {
+            let mut store = RoleStore::open(&dir).unwrap();
+            assert!(matches!(
+                store.handle(Request::AuthAccount {
+                    account: "huy".into(),
+                    password: "pw".into(),
+                }),
+                Response::Auth { .. }
+            ));
+            let mut role = make_role("huy", "Tieu Long");
+            role.social.blacklist = vec!["Spammer".into()];
+            let crc = role_crc32(&role);
+            assert!(matches!(
+                store.handle(Request::CreateRole { role: Box::new(role), crc32: crc }),
+                Response::Ok
+            ));
+
+            // Non-existent role -> not_found.
+            assert!(matches!(
+                store.handle(Request::QueueOfflineWhisper {
+                    to: "KhongTonTai".into(),
+                    from: "Alice".into(),
+                    text: "Alo".into(),
+                    max_queue: 50,
+                }),
+                Response::Error { ref code, .. } if code == "not_found"
+            ));
+
+            // Blacklisted sender -> blacklisted.
+            assert!(matches!(
+                store.handle(Request::QueueOfflineWhisper {
+                    to: "Tieu_Long".into(),
+                    from: "Spammer".into(),
+                    text: "Quang cao".into(),
+                    max_queue: 50,
+                }),
+                Response::Error { ref code, .. } if code == "blacklisted"
+            ));
+
+            // Valid offline whispers with wire-encoded name + FIFO cap at 2.
+            for msg in ["Tin 1", "Tin 2", "Tin 3"] {
+                assert!(matches!(
+                    store.handle(Request::QueueOfflineWhisper {
+                        to: "Tieu_Long".into(),
+                        from: "Alice".into(),
+                        text: msg.into(),
+                        max_queue: 2,
+                    }),
+                    Response::Ok
+                ));
+            }
+        }
+
+        let mut reopened = RoleStore::open(&dir).unwrap();
+        let Response::Role { role: loaded } = reopened.handle(Request::LoadRole {
+            name: "Tieu Long".into(),
+            lock_owner: "gs".into(),
+        }) else {
+            panic!("load Tieu Long failed");
+        };
+        assert_eq!(
+            loaded.social.offline_whispers,
+            vec![
+                jx_role::OfflineWhisper { from: "Alice".into(), text: "Tin 2".into() },
+                jx_role::OfflineWhisper { from: "Alice".into(), text: "Tin 3".into() },
+            ]
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

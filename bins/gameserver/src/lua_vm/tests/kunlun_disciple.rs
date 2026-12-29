@@ -74,14 +74,14 @@ fn kunlun_disciple_flow_byte_isolation_and_shops() {
     // 2. Diệt Kim Tơ Hầu Vương khi CHƯA có item 117 -> không nhận được item 8.
     p.world = 136;
     run_script(&root, &tables, &HashMap::new(), MONKEY_KING, "OnDeath", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("8").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(8), 0);
 
     // 3. Nhặt Sơn Lý Hồng (117), diệt lại -> đổi 117 thành 8.
     run_script(&root, &tables, &HashMap::new(), SHANLIHONG, "main", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("117").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(117), 1);
     run_script(&root, &tables, &HashMap::new(), MONKEY_KING, "OnDeath", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("117").copied().unwrap_or(0), 0);
-    assert_eq!(p.stats.event_items.get("8").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(117), 0);
+    assert_eq!(p.stats.quest_item_count(8), 1);
 
     // 4. Trả Đồng Tịch Nhan: xóa item 8, byte 2 = 20, byte 1 giữ 0x55.
     p.world = 131;
@@ -89,7 +89,7 @@ fn kunlun_disciple_flow_byte_isolation_and_shops() {
     assert!(matches!(out.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld31_get_Monkey"));
     run_script(&root, &tables, &HashMap::new(), TONG_XIYAN, "Uworld31_get_Monkey", &mut p).unwrap();
     let t31 = p.stats.tasks.get(&31).copied().unwrap_or(0);
-    assert_eq!(p.stats.event_items.get("8").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(8), 0);
     assert_eq!(byte2(t31), 20);
     assert_eq!(byte1(t31), 0x55);
 

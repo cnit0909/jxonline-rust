@@ -347,9 +347,9 @@ pub struct PanelKeys<'w> {
 
 impl PanelKeys<'_> {
     /// Toggles the party panel (`P`) when no text input or modal takes the keyboard.
-    fn toggle_pressed(&self) -> bool {
+    fn toggle_pressed(&self, pointer: &UiPointerState) -> bool {
         let set = crate::hotkeys::active_set(self.options.as_deref());
-        !self.chat.typing
+        pointer.active_modal.is_none() && !self.chat.typing
             && !self.minimap.blocks_keyboard()
             && !self.p0.blocks_keyboard()
             && !self.dialog.open
@@ -376,7 +376,7 @@ pub fn update_team_panel(
         team.panel_open = false;
         return;
     }
-    if std::mem::take(&mut actions.toggle_team) || keys.toggle_pressed() {
+    if std::mem::take(&mut actions.toggle_team) || keys.toggle_pressed(&pointer) {
         team.panel_open = !team.panel_open;
         audio.play_ui(UiSound::WndOpenClose);
         if team.panel_open {

@@ -13,6 +13,7 @@ use jx_simbot::TrainMapBand;
 
 use crate::combat::scene_dist;
 use crate::item::ITEM_GENRE_MAGIC;
+use crate::late_maps::Lookup;
 use crate::listen::{ActiveDialog, Role, World};
 use crate::lua_vm::travel_tables;
 
@@ -212,7 +213,7 @@ impl Graph {
         graph.add_exits(world, &root);
         graph.add_drivers(&root, &drivers);
         graph.add_talisman(world, &root);
-        let maps: HashSet<i32> = world.obstacles.keys().map(|k| k.0).collect();
+        let maps: HashSet<i32> = world.obstacles.ready.keys().map(|k| k.0).collect();
         graph.edges.retain(|e| maps.contains(&e.to) && e.from != Some(e.to));
         for (i, e) in graph.edges.iter().enumerate() {
             if let Some(from) = e.from {
@@ -224,7 +225,7 @@ impl Graph {
 
     fn add_exits(&mut self, world: &World, root: &DataRoot) {
         let mut cells: HashMap<(i32, u32), Vec<(i32, i32)>> = HashMap::new();
-        for (&(map, gx, gy), &trap) in &world.traps {
+        for (&(map, gx, gy), &trap) in &world.traps.ready {
             cells.entry((map, trap)).or_default().push((gx, gy));
         }
         let mut targets: HashMap<u32, Option<Place>> = HashMap::new();
@@ -589,7 +590,7 @@ pub fn band_place(band: &TrainMapBand) -> Place {
 
 fn check_band(world: &World, graph: &Graph, band: &TrainMapBand) -> Result<(), String> {
     let (map, x, y) = band_place(band);
-    if !world.obstacles.keys().any(|k| k.0 == map) {
+    if !world.obstacles.ready.keys().any(|k| k.0 == map) {
         return Err("map này chưa có dữ liệu".into());
     }
     if !is_open(world, map, x, y) {

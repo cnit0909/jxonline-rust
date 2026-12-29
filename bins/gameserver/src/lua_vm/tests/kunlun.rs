@@ -140,7 +140,7 @@ fn kunlun_level10_and_level20_quests_full_lua_vm_flow() {
     p.world = 140;
     for id in ["112", "113", "114", "115"] {
         run_script(&root, &tables, &HashMap::new(), KLL10_MOB, "OnDeath", &mut p).unwrap();
-        assert_eq!(p.stats.event_items.get(id).copied(), Some(1), "thiếu dược liệu {id}");
+        assert_eq!(p.stats.quest_item_count(id.parse::<u16>().unwrap()), 1, "thiếu dược liệu {id}");
     }
     // Thiếu 116 chưa cho trả.
     let out = run_script(&root, &tables, &HashMap::new(), XIAOHAN, "main", &mut p).unwrap();
@@ -149,29 +149,29 @@ fn kunlun_level10_and_level20_quests_full_lua_vm_flow() {
 
     // Tiếp tục đánh tới khi rớt 116.
     for _ in 0..100 {
-        if p.stats.event_items.get("116").copied().unwrap_or(0) > 0 {
+        if p.stats.quest_item_count(116) > 0 {
             break;
         }
         run_script(&root, &tables, &HashMap::new(), KLL10_MOB, "OnDeath", &mut p).unwrap();
     }
-    assert!(p.stats.event_items.get("116").copied().unwrap_or(0) >= 1, "không rớt Linh Chi 116");
+    assert!(p.stats.quest_item_count(116) >= 1, "không rớt Linh Chi 116");
 
     // Bảo toàn nhánh task 132 và nhánh task 75/53 trong chien_dau_kll10_dong_vat.lua.
     let mut city_q = earth_player(&tables, 30, 140);
     city_q.stats.tasks.insert(132, 10);
     run_script(&root, &tables, &HashMap::new(), KLL10_MOB, "OnDeath", &mut city_q).unwrap();
-    assert_eq!(city_q.stats.event_items.get("112").copied(), Some(1));
+    assert_eq!(city_q.stats.quest_item_count(112), 1);
 
     let mut qqth = earth_player(&tables, 30, 140);
     qqth.stats.tasks.insert(75, 10);
     qqth.stats.tasks.insert(53, 10);
     for _ in 0..100 {
-        if qqth.stats.event_items.get("112").copied().unwrap_or(0) > 0 {
+        if qqth.stats.quest_item_count(112) > 0 {
             break;
         }
         run_script(&root, &tables, &HashMap::new(), KLL10_MOB, "OnDeath", &mut qqth).unwrap();
     }
-    assert!(qqth.stats.event_items.get("112").copied().unwrap_or(0) >= 1);
+    assert!(qqth.stats.quest_item_count(112) >= 1);
 
     // Trả Tiểu Hàn: xóa 112..116, lên 20*256, rank 20, cấp 167/168/171/392.
     p.world = 131;
@@ -179,7 +179,7 @@ fn kunlun_level10_and_level20_quests_full_lua_vm_flow() {
     assert_eq!(p.stats.tasks.get(&9).copied(), Some(20 * 256));
     assert_eq!(p.stats.rank, 20);
     for id in ["112", "113", "114", "115", "116"] {
-        assert_eq!(p.stats.event_items.get(id).copied().unwrap_or(0), 0, "chưa xóa {id}");
+        assert_eq!(p.stats.quest_item_count(id.parse::<u16>().unwrap()), 0, "chưa xóa {id}");
     }
     for sid in [167, 168, 171, 392] {
         assert!(p.stats.have_magic(sid) >= 0, "thiếu skill cấp 10 {sid}");
@@ -203,12 +203,12 @@ fn kunlun_level10_and_level20_quests_full_lua_vm_flow() {
     // Đánh Thổ Phỉ ở map 141 lấy item 7 (60%).
     p.world = 141;
     for _ in 0..100 {
-        if p.stats.event_items.get("7").copied().unwrap_or(0) > 0 {
+        if p.stats.quest_item_count(7) > 0 {
             break;
         }
         run_script(&root, &tables, &HashMap::new(), KLL20_MOB, "OnDeath", &mut p).unwrap();
     }
-    assert_eq!(p.stats.event_items.get("7").copied(), Some(1));
+    assert_eq!(p.stats.quest_item_count(7), 1);
 
     // Trả Thán Tức Lão Nhân: xóa item 7, lên 30*256, rank 21, cấp 174; không đổi task 130.
     p.world = 131;
@@ -216,7 +216,7 @@ fn kunlun_level10_and_level20_quests_full_lua_vm_flow() {
     let out = run_script(&root, &tables, &HashMap::new(), TANXI, "main", &mut p).unwrap();
     assert!(matches!(out.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "L20_prise"));
     run_script(&root, &tables, &HashMap::new(), TANXI, "L20_prise", &mut p).unwrap();
-    assert_eq!(p.stats.event_items.get("7").copied().unwrap_or(0), 0);
+    assert_eq!(p.stats.quest_item_count(7), 0);
     assert_eq!(p.stats.tasks.get(&9).copied(), Some(30 * 256));
     assert_eq!(p.stats.rank, 21);
     assert!(p.stats.have_magic(174) >= 0, "thiếu skill cấp 20 (174)");

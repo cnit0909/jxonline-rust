@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use jx_simbot::brain::{next_phase, should_kite, PkRole};
 use jx_simbot::{ActivityKind, ArchetypeConfig, BotProfile, SimbotConfig, TrainMapBand};
 
 use crate::combat::{scene_dist, NpcInstance};
@@ -66,8 +67,12 @@ pub struct Scene<'a> {
     pub bands: &'a [TrainMapBand],
     /// Account -> team, for all people in a team.
     pub teams: &'a HashMap<String, u32>,
+    pub leaders: &'a HashMap<String, String>,
+    pub positions: &'a HashMap<String, (i32, i32, i32)>,
+    pub heal_targets: &'a HashMap<String, String>,
     pub npcs: &'a [NpcInstance],
     pub ground: &'a [GroundItem],
+    pub pk_targets: &'a HashMap<String, super::pk_ai::PkTarget>,
 }
 
 /// The bot that decides now.
@@ -109,14 +114,15 @@ impl Me<'_> {
 enum Target {
     Npc(u32),
     Drop(u32),
+    Player(u32),
 }
 
 /// The monster that a bot fights.
 #[derive(Clone, Copy)]
-struct Prey {
+pub(super) struct Prey {
     /// Place in the list of the server.
     index: usize,
-    id: u32,
+    pub(super) id: u32,
     hp: i32,
     /// Last tick when it lost life, or when the bot chose it.
     hurt_at: u64,
@@ -139,6 +145,8 @@ struct Mind {
     /// Look for a better attack at this tick.
     attack_until: u64,
     next_drink: u64,
+    pk_phase: usize,
+    next_pk_switch: u64,
     /// Sitting until life and mana are back.
     resting: bool,
     /// `gear_key` of the last look in the bag.
@@ -296,6 +304,8 @@ impl Life {
             Self::keep_stall,
             Self::pause,
             Self::drink,
+            Self::pk_fight,
+            Self::party,
             Self::quest,
             Self::watch_training,
             Self::go_shopping,
@@ -314,6 +324,82 @@ impl Life {
             }
         }
         Act::Wait
+    }
+
+    /// Stay near the leader and activate a learned ally aura when a party member needs help.
+    pub(super) fn party(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        if me.role.team_id == 0 {
+            return Act::Pass;
+        }
+        let Some(leader) = scene.leaders.get(me.key) else {
+            return Act::Pass;
+        };
+        if leader != me.key {
+            if let Some(&(map, x, y)) = scene.positions.get(leader) {
+                if map == me.role.world && scene_dist(me.role.x, me.role.y, x, y) > 280.0 {
+                    self.minds.entry(me.bot.bot_id).or_default().prey = None;
+                    return match self.walker.step(
+                        scene.world,
+                        me.bot.bot_id,
+                        me.at(),
+                        (x, y),
+                        me.reach(scene.now),
+                    ) {
+                        WalkStep::Move { x, y, dir } => Act::Cmd(run_to(x, y, dir)),
+                        WalkStep::Searching | WalkStep::PathNotFound | WalkStep::Arrived => {
+                            Act::Wait
+                        }
+                    };
+                }
+            }
+        }
+        if me.archetype(scene.cfg).is_none_or(|a| a.role != "support") {
+            return Act::Pass;
+        }
+        let Some(target) = scene
+            .heal_targets
+            .get(me.key)
+            .and_then(|k| scene.positions.get(k))
+        else {
+            return Act::Pass;
+        };
+        if target.0 != me.role.world {
+            return Act::Pass;
+        }
+        let tables = &scene.world.player_tables;
+        let Some(arch) = me.archetype(scene.cfg) else {
+            return Act::Pass;
+        };
+        let skill = arch.skill_priority.iter().copied().find(|&id| {
+            let Some(d) = tables.skill_def(id) else {
+                return false;
+            };
+            let ally = d.target_ally
+                || (d.child_skill_id > 0
+                    && tables
+                        .skill_def(d.child_skill_id as u16)
+                        .is_some_and(|c| c.target_ally));
+            d.is_aura
+                && ally
+                && me.role.stats.have_magic(id) > 0
+                && d.check_horse(me.role.stats.horse).is_ok()
+                && d.check_weapon(me.role.stats.equipped_weapon_code()).is_ok()
+                && {
+                    let lv = me.role.stats.effective_skill_level(id, tables);
+                    let root = scene.world.root.lock().expect("root");
+                    let (kind, cost) = d.skill_cost_at_level(&root, lv);
+                    me.role.stats.can_pay_skill_cost(kind, cost)
+                }
+        });
+        if let Some(skill) = skill {
+            if me.role.active_aura.is_some_and(|(id, _)| id == skill) {
+                return Act::Pass;
+            }
+            if me.role.check_skill_cadence(skill, scene.now).is_ok() {
+                return Act::Cmd(format!("aura {skill}"));
+            }
+        }
+        Act::Pass
     }
 
     /// One third of the bots sit as vendors in the first town.
@@ -473,12 +559,87 @@ impl Life {
         if scene.now < mind.next_drink {
             return Act::Pass;
         }
-        let life = (part(s.life, s.life_max) < 55).then(|| medicine(me.role, 0)).flatten();
-        let mana = || (part(s.mana, s.mana_max) < 25).then(|| medicine(me.role, 1)).flatten();
+        let (hp_limit, mp_limit) = if scene.cfg.pk_ai_enabled && s.fight_state != 0 && scene.pk_targets.contains_key(me.key) {
+            (65, 35)
+        } else {
+            (55, 25)
+        };
+        let life = (part(s.life, s.life_max) < hp_limit && s.life_potion.remaining_frames <= SECOND as i32)
+            .then(|| medicine(me.role, 0)).flatten();
+        let mana = || (part(s.mana, s.mana_max) < mp_limit && s.mana_potion.remaining_frames <= SECOND as i32)
+            .then(|| medicine(me.role, 1)).flatten();
         let Some(uid) = life.or_else(mana) else { return Act::Pass };
         // A medicine works for some seconds.
         mind.next_drink = scene.now + 3 * SECOND;
         Act::Cmd(format!("useitem {uid}"))
+    }
+
+    /// Fight only legal targets in a fight zone, using the same commands as a player.
+    pub(crate) fn pk_fight(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        let s = &me.role.stats;
+        if !scene.cfg.pk_ai_enabled || s.fight_state == 0 {
+            return Act::Pass;
+        }
+        let mind = self.minds.entry(me.bot.bot_id).or_default();
+        if s.pk_mode == 0 {
+            if !s.forbid_change_pk && scene.now >= mind.next_pk_switch {
+                mind.next_pk_switch = scene.now + 60 * SECOND;
+                return Act::Cmd("pk 1".into());
+            }
+            return Act::Pass;
+        }
+        let Some(foe) = scene.pk_targets.get(me.key).copied() else { return Act::Pass };
+        let tables = &scene.world.player_tables;
+        let enemy = SkillTarget::Entity { is_player: true, is_dialoger: false, relation: SkillRelation::Enemy };
+        let mut skills: Vec<u16> = s.skills.iter().map(|k| k.id).filter(|&id| {
+            id != 210 && !is_trap_skill(id) && s.have_magic(id) > 0 && tables.skill_def(id).is_some_and(|d|
+                d.req_level <= 90 && !d.is_passive()
+                && d.check_horse(s.horse).is_ok() && d.check_weapon(s.equipped_weapon_code()).is_ok())
+        }).collect();
+        skills.sort_unstable();
+        let usable = |id: u16| {
+            let a = attack_with(scene.world, id, s.effective_skill_level(id, tables));
+            (s.can_pay_skill_cost(a.cost.0, a.cost.1) && me.role.check_skill_cadence(id, scene.now).is_ok()).then_some(a)
+        };
+        let priority = me.archetype(scene.cfg).map(|a| a.skill_priority.as_slice()).unwrap_or(&[]);
+        let priority_key = |id: u16| {
+            (
+                priority.iter().position(|&v| v == id).unwrap_or(usize::MAX),
+                std::cmp::Reverse(tables.skill_limits(id).0),
+                id,
+            )
+        };
+        skills.sort_by_key(|&id| priority_key(id));
+        let offensive = |id: u16| tables.skill_def(id).is_some_and(|d|
+            !d.is_aura && !d.is_buff_or_heal() && d.target_enemy && d.check_target(enemy).is_ok());
+        let main = skills.iter().copied().filter(|&id| offensive(id) && !tables.skill_def(id).unwrap().is_curse())
+            .next().unwrap_or(PLAIN_ATTACK);
+        let main_range = attack_with(scene.world, main, s.effective_skill_level(main, tables).max(1)).range;
+        let support = me.archetype(scene.cfg).is_some_and(|a| a.role == "support");
+        let role = if support { PkRole::Support } else if main_range > 160.0 { PkRole::Ranged } else { PkRole::Melee };
+        let dist = scene_dist(me.role.x, me.role.y, foe.x, foe.y);
+        if should_kite(role, dist, main_range) {
+            if let Some((x, y)) = away_from(scene.world, me.role.world, (me.role.x, me.role.y), (foe.x, foe.y), f64::from(me.reach(scene.now)).max(30.0)) {
+                return Act::Cmd(format!("move {x} {y} run"));
+            }
+        }
+        let curse = skills.iter().copied().filter(|&id| offensive(id) && tables.skill_def(id).unwrap().is_curse())
+            .find_map(usable);
+        let damage = usable(main);
+        let aura = skills.iter().copied().find(|&id| tables.skill_def(id).is_some_and(|d| d.is_aura))
+            .filter(|&id| me.role.active_aura.is_none_or(|(active, _)| active != id));
+        let actions = [curse.is_some(), damage.is_some(), aura.is_some()];
+        let Some(phase) = next_phase(mind.pk_phase, actions) else { return Act::Wait };
+        if phase == 2 {
+            mind.pk_phase = 0;
+            return Act::Cmd(format!("aura {}", aura.unwrap()));
+        }
+        let attack = if phase == 0 { curse.unwrap() } else { damage.unwrap() };
+        mind.pk_phase = (phase + 1) % 3;
+        if dist > attack.range {
+            return self.walk_to(scene, me, Target::Player(foe.hash), (foe.x, foe.y));
+        }
+        Act::Cmd(format!("attack {} {}", foe.hash, attack.skill))
     }
 
     /// Run from monsters with low life, then sit until it is back.
@@ -544,6 +705,7 @@ impl Life {
     }
 
     fn travel_to_training(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        if me.role.team_id != 0 { return Act::Pass; }
         let id = me.bot.bot_id;
         let quest = self.quests.hunt_at(id);
         let band = || jx_simbot::select_train_map(me.role.stats.level.max(1) as u16, scene.bands).map(band_place);
@@ -588,7 +750,8 @@ impl Life {
         let mix = |id: u32| (id ^ me.bot.bot_id).wrapping_mul(2_654_435_761);
         self.herd
             .on_map(map, scene.npcs)
-            .filter(|(_, n)| n.elite < 2 && i32::from(n.level) <= level + 10)
+            .filter(|(_, n)| (n.elite < 2 || !self.quests.hunt_scripts(me.bot.bot_id).is_empty()) && i32::from(n.level) <= level + 10)
+            .filter(|(_, n)| self.quests.hunt_scripts(me.bot.bot_id).is_empty() || super::sect::matches_any(&n.script, self.quests.hunt_scripts(me.bot.bot_id)))
             .min_by_key(|(_, n)| ((i32::from(n.level) - level).abs() / 5, mix(n.id)))
             .map(|(_, n)| (map, n.x, n.y))
     }
@@ -653,9 +816,14 @@ impl Life {
         let mind = self.minds.entry(id).or_default();
         let prey = mind.prey.take().filter(|p| {
             let same = scene.npcs.get(p.index).filter(|n| n.id == p.id && n.world == me.role.world);
-            same.is_some_and(|n| is_alive(n) && may_attack(scene, me, n)) && !self.no_way.contains_key(&(id, Target::Npc(p.id)))
+            same.is_some_and(|n| is_alive(n) && may_attack(scene, me, n) && within_party_area(scene, me, n)
+                && (self.quests.hunt_scripts(id).is_empty() || super::sect::matches_any(&n.script, self.quests.hunt_scripts(id)))) && !self.no_way.contains_key(&(id, Target::Npc(p.id)))
         });
-        let Some(mut prey) = prey.or_else(|| self.choose_prey(scene, me)) else { return Act::Pass };
+        let preferred = if me.role.team_id != 0 { self.choose_prey(scene, me) } else { None };
+        let shared = preferred.filter(|p| scene.npcs[p.index].aggro.as_deref().is_some_and(|o| {
+            o != me.key && scene.teams.get(o) == Some(&me.role.team_id)
+        }));
+        let Some(mut prey) = shared.or(prey).or(preferred).or_else(|| self.choose_prey(scene, me)) else { return Act::Pass };
         let foe = &scene.npcs[prey.index];
         if foe.hp < prey.hp {
             prey.hurt_at = scene.now;
@@ -686,7 +854,7 @@ impl Life {
         Act::Cmd(format!("attack {} {}", prey.id, attack.skill))
     }
 
-    fn choose_prey(&self, scene: &Scene, me: &Me) -> Option<Prey> {
+    pub(super) fn choose_prey(&self, scene: &Scene, me: &Me) -> Option<Prey> {
         let id = me.bot.bot_id;
         let (map, x, y) = me.at();
         let score = |n: &NpcInstance| {
@@ -694,19 +862,28 @@ impl Life {
             let above = (i32::from(n.level) - me.role.stats.level - 5).max(0);
             scene_dist(x, y, n.x, n.y) * (1.0 + 0.2 * f64::from(above))
         };
+        let party_priority = |n: &NpcInstance| {
+            let owner = n.aggro.as_deref();
+            let leader = scene.leaders.get(me.key).map(String::as_str);
+            if me.role.team_id != 0 && owner.is_some() && owner == leader { 0 }
+            else if me.role.team_id != 0 && owner.is_some_and(|o| scene.teams.get(o) == Some(&me.role.team_id)) { 1 }
+            else { 2 }
+        };
         self.herd
             .on_map(map, scene.npcs)
             // Alone, a player leaves Hoàng Kim bosses.
-            .filter(|(_, n)| n.elite < 2 && may_attack(scene, me, n))
-            .filter(|(_, n)| self.herd.claims.get(&n.id).is_none_or(|c| c.0 == id || c.1 <= scene.now))
+            .filter(|(_, n)| (n.elite < 2 || party_priority(n) < 2 || !self.quests.hunt_scripts(id).is_empty()) && may_attack(scene, me, n) && within_party_area(scene, me, n))
+            .filter(|(_, n)| self.quests.hunt_scripts(id).is_empty() || super::sect::matches_any(&n.script, self.quests.hunt_scripts(id)))
+            .filter(|(_, n)| party_priority(n) < 2 || self.herd.claims.get(&n.id).is_none_or(|c| c.0 == id || c.1 <= scene.now))
             .map(|(i, n)| (score(n), i, n))
             .filter(|(_, _, n)| !self.no_way.contains_key(&(id, Target::Npc(n.id))))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .min_by(|a, b| party_priority(a.2).cmp(&party_priority(b.2)).then_with(|| a.0.total_cmp(&b.0)))
             .map(|(_, index, n)| Prey { index, id: n.id, hp: n.hp, hurt_at: scene.now })
     }
 
     /// Walk around in the first town when there is nothing to hunt.
     fn stroll(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        if me.role.team_id != 0 { return Act::Pass; }
         let w = scene.world;
         let far = scene_dist(me.role.x, me.role.y, w.spawn_x, w.spawn_y) > 500.0;
         let mind = self.minds.entry(me.bot.bot_id).or_default();
@@ -732,6 +909,21 @@ impl Life {
             }
         }
     }
+}
+
+/// Keep party hunts near the leader when the leader is on this map.
+fn within_party_area(scene: &Scene, me: &Me, foe: &NpcInstance) -> bool {
+    if me.role.team_id == 0 {
+        return true;
+    }
+    let Some(&(map, x, y)) = scene
+        .leaders
+        .get(me.key)
+        .and_then(|k| scene.positions.get(k))
+    else {
+        return true;
+    };
+    map != me.role.world || scene_dist(x, y, foe.x, foe.y) <= 280.0
 }
 
 /// A monster that fights somebody else belongs to them, unless they are in the team of the bot.

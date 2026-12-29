@@ -1,0 +1,611 @@
+{
+  "scripts": [
+    "script/global/各派接引弟子/五毒接引弟子.lua",
+    "script/江南区/五毒教/五毒教/npc/五毒卖武器.lua",
+    "script/江南区/五毒教/五毒教/npc/五毒卖药品.lua",
+    "script/江南区/五毒教/五毒教/npc/五毒卖装备.lua",
+    "script/江南区/五毒教/五毒教/npc/五毒帮助npc.lua",
+    "script/江南区/五毒教/五毒教/npc/战斗_wul40_眼镜王蟒蛇.lua",
+    "script/江南区/五毒教/五毒教/npc/路人_五毒弟子1.lua",
+    "script/江南区/五毒教/五毒教/obj/五毒教储物箱1.lua",
+    "script/江南区/五毒教/五毒教/obj/五毒教储物箱2.lua",
+    "script/江南区/五毒教/五毒教/obj/路标_五毒教to武夷山.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教1to总寨1.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教2to总寨2.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教to入门迷宫.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教to墨蛛寨.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教to武夷山.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教to赤蝎寨.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教to金蛇寨.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教to银蟾寨.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教to青蜈寨.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教to龙泉村.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教切换点0.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教切换点1.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教切换点2.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教切换点3.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教切换点4.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教切换点5.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教切换点6.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教切换点7.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教切换点8.lua",
+    "script/江南区/五毒教/五毒教/trap/五毒教切换点9.lua",
+    "script/江南区/五毒教/入门迷宫/npc/战斗_wuen_01毒蛇.lua",
+    "script/江南区/五毒教/入门迷宫/npc/战斗_wuen_02毒蝎.lua",
+    "script/江南区/五毒教/入门迷宫/npc/战斗_wuen_03蜘蛛.lua",
+    "script/江南区/五毒教/入门迷宫/npc/战斗_wuen_04蟾蜍.lua",
+    "script/江南区/五毒教/入门迷宫/npc/战斗_wuen_05蜈蚣.lua",
+    "script/江南区/五毒教/入门迷宫/npc/路人_五毒弟子2.lua",
+    "script/江南区/五毒教/入门迷宫/trap/入门迷宫to五毒教.lua",
+    "script/江南区/五毒教/墨蛛寨/npc/路人_桑珠.lua",
+    "script/江南区/五毒教/墨蛛寨/trap/墨蛛寨to五毒教.lua",
+    "script/江南区/五毒教/总寨/npc/路人_教主黑面郎君.lua",
+    "script/江南区/五毒教/总寨/trap/总寨1to五毒教1.lua",
+    "script/江南区/五毒教/总寨/trap/总寨2to五毒教2.lua",
+    "script/江南区/五毒教/战斗金蛇寨/npc/战斗_云不邪.lua",
+    "script/江南区/五毒教/战斗金蛇寨/trap/离开.lua",
+    "script/江南区/五毒教/赤蝎寨/npc/路人_屠异.lua",
+    "script/江南区/五毒教/赤蝎寨/trap/赤蝎寨to五毒教.lua",
+    "script/江南区/五毒教/金蛇寨/npc/路人_云不邪.lua",
+    "script/江南区/五毒教/金蛇寨/trap/金蛇寨to五毒教.lua",
+    "script/江南区/五毒教/银蟾寨/npc/路人_白莹莹.lua",
+    "script/江南区/五毒教/银蟾寨/trap/银蟾寨to五毒教.lua",
+    "script/江南区/五毒教/青蜈寨/npc/路人_汤弼.lua",
+    "script/江南区/五毒教/青蜈寨/trap/青蜈寨to五毒教.lua",
+    "script/江南区/武夷山/武夷山/npc/战斗_wul30_叛贼.lua",
+    "script/江南区/武夷山/武夷山/npc/战斗_wul30_叛贼头目.lua",
+    "script/江南区/武夷山/武夷山/obj/路标_武夷山to五毒教.lua",
+    "script/江南区/武夷山/武夷山/obj/路标_武夷山to龙泉村.lua",
+    "script/江南区/武夷山/武夷山/trap/武夷山1to玉华洞迷宫1.lua",
+    "script/江南区/武夷山/武夷山/trap/武夷山2to玉华洞迷宫2.lua",
+    "script/江南区/武夷山/武夷山/trap/武夷山3to孽龙洞迷宫3.lua",
+    "script/江南区/武夷山/武夷山/trap/武夷山4to孽龙洞迷宫4.lua",
+    "script/江南区/武夷山/武夷山/trap/武夷山5to两水洞迷宫3.lua",
+    "script/江南区/武夷山/武夷山/trap/武夷山6to两水洞迷宫4.lua",
+    "script/江南区/武夷山/武夷山/trap/武夷山7to两水洞迷宫5.lua",
+    "script/江南区/武夷山/武夷山/trap/武夷山to五毒教.lua",
+    "script/江南区/武夷山/武夷山/trap/武夷山to龙泉村.lua",
+    "script/江南区/武夷山/玉华洞迷宫/npc/战斗_wul50_流寇.lua",
+    "script/江南区/武夷山/玉华洞迷宫/trap/玉华洞迷宫1to武夷山1.lua",
+    "script/江南区/武夷山/玉华洞迷宫/trap/玉华洞迷宫2to武夷山2.lua",
+    "script/江南区/罗霄山/孽龙洞迷宫/npc/战斗_wul50_强盗.lua",
+    "script/江南区/罗霄山/孽龙洞迷宫/trap/孽龙洞迷宫1to罗宵山1.lua",
+    "script/江南区/罗霄山/孽龙洞迷宫/trap/孽龙洞迷宫2to罗宵山2.lua",
+    "script/江南区/罗霄山/孽龙洞迷宫/trap/孽龙洞迷宫3to罗宵山3.lua",
+    "script/江南区/罗霄山/孽龙洞迷宫/trap/孽龙洞迷宫4to罗宵山4.lua",
+    "script/江南区/罗霄山/孽龙洞迷宫/trap/孽龙洞迷宫5to羊角洞迷宫4.lua",
+    "script/江南区/雁荡山/羊角洞迷宫/npc/战斗_wul60_雁荡派1代弟子.lua",
+    "script/江南区/雁荡山/羊角洞迷宫/npc/战斗_wul60_雁荡派掌门.lua",
+    "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫1to雁荡山1.lua",
+    "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫2to雁荡山2.lua",
+    "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫3to雁荡山3.lua",
+    "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫4to孽龙洞迷宫5.lua",
+    "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫5to两水洞迷宫9.lua",
+    "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫6to龙宫洞迷宫5.lua",
+    "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫7to龙宫洞迷宫6.lua",
+    "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫8to龙宫洞迷宫7.lua",
+    "script/江南区/雁荡山/雁荡山/npc/战斗_wul10_蜘蛛.lua",
+    "script/江南区/雁荡山/雁荡山/obj/路标_雁荡山to西山村.lua",
+    "script/江南区/雁荡山/雁荡山/obj/路标_雁荡山to龙泉村.lua",
+    "script/江南区/雁荡山/雁荡山/trap/雁荡山1to羊角洞迷宫1.lua",
+    "script/江南区/雁荡山/雁荡山/trap/雁荡山2to羊角洞迷宫2.lua",
+    "script/江南区/雁荡山/雁荡山/trap/雁荡山3to羊角洞迷宫3.lua",
+    "script/江南区/雁荡山/雁荡山/trap/雁荡山4to两水洞迷宫6.lua",
+    "script/江南区/雁荡山/雁荡山/trap/雁荡山5to两水洞迷宫7.lua",
+    "script/江南区/雁荡山/雁荡山/trap/雁荡山6to两水洞迷宫8.lua",
+    "script/江南区/雁荡山/雁荡山/trap/雁荡山7to龙宫洞迷宫3.lua",
+    "script/江南区/雁荡山/雁荡山/trap/雁荡山8to龙宫洞迷宫4.lua",
+    "script/江南区/雁荡山/雁荡山/trap/雁荡山to西山村.lua",
+    "script/江南区/雁荡山/雁荡山/trap/雁荡山to龙泉村.lua",
+    "script/西南北区/唐门/医药房/npc/tmnpc10/tmnpc10.lua"
+  ],
+  "maps": {
+    "182": "江南区/罗霄山/孽龙洞迷宫",
+    "183": "江南区/五毒教/五毒",
+    "184": "江南区/五毒教/赤蝎寨",
+    "185": "江南区/五毒教/金蛇寨",
+    "186": "江南区/五毒教/墨蛛寨",
+    "187": "江南区/五毒教/青蜈寨",
+    "188": "江南区/五毒教/银蟾寨",
+    "189": "江南区/五毒教/总寨",
+    "190": "江南区/五毒教/入门迷宫",
+    "193": "江南区/武夷山/武夷山",
+    "194": "江南区/武夷山/玉华洞迷宫",
+    "195": "江南区/雁荡山/雁荡山",
+    "196": "江南区/雁荡山/羊角洞迷宫",
+    "234": "江南区/五毒教/战斗金蛇寨",
+    "174": "江南区/龙泉"
+  },
+  "server_script_inventory": [
+    {
+      "path": "script/global/各派接引弟子/五毒接引弟子.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "835198c7cf45b87057a00593db9c3dd90db590068e2dc5607e1cc0b038e5f1ec"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/npc/五毒卖武器.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "9cbeefd39ea7883f9cb38f8d6fd03ed9b74971f5a1d3e5fcbe34908dcead54f9"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/npc/五毒卖药品.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "97d6bb26f929a4b8c52f36137806e11db9d082012f46ba49ca5f2dbfb50082ed"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/npc/五毒卖装备.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "c5e2439537833549b06da6790e978b26eec3ee538c444e2452e3805e95fb4abf"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/npc/五毒帮助npc.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "39a2df621663a405faa99d3668ca8a88bed59d756639323a9b120e97ab75d532"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/npc/战斗_wul40_眼镜王蟒蛇.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "1d15c1014fe1ff1ebec069bd6a72aaaba831a9ca76fff3a047aae280e758ce76"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/npc/路人_五毒弟子1.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "3a67eabc1e4c73e4e39eeae45b51a5e196841ddeb158327a1390ddc1077665d4"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/obj/五毒教储物箱1.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "a5319126da5c97897e046f93e498fd01717f08bf30554d99de4d0e1eaf8bd508"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/obj/五毒教储物箱2.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "aef8d4ed0b93624b3fda0f31a37a3b526ca5ef4853cfc523559c175dd181485d"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/obj/路标_五毒教to武夷山.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "d730061adc2673f3b3c7797f86b54accd3927c783fc879b52f618ca76131f67f"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教1to总寨1.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "012f0c223fb7d771a4059bf5c3909b8de67ae8729b56df03c22027f64c5964ff"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教2to总寨2.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "2c93fbb1f47ea120c9d2e4ecd1bb57004b9250a2858f26159a08485a928cab77"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教to入门迷宫.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "9e83ae03689e19a770112833476da584f8c8f17293ca82df02a58bba02f5e488"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教to墨蛛寨.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "e95bf6db8bae6e0dd42b3c515fcb293f520fa77cd40eb53ad5253ffb87036bd4"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教to武夷山.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "beacd0f691fad2befb91064733338a05da82fbe1a3919959a1f93d03ce2409f9"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教to赤蝎寨.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "59071be5ef4217f3e3b2a4e0965dfc146d2baeebbe1f6ada0349d073062477ff"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教to金蛇寨.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "63aea224511981183ac3d0793d093f96bab5ab8fb2c7c7f32fbad8a22852120b"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教to银蟾寨.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "1a89f18a731a473db9150fc82f58a9488edf0443d9ce6f78a8624896f4d0af44"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教to青蜈寨.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "8b56559a08c3eb63baa9d13b4b623b790bac987728f171191fe3bbfdee501dbe"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教to龙泉村.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "dbf7c15e65f5c27b3917c5c2299cd5f3f62dc92ae6f182b55781bc952affbed1"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教切换点0.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "c58c3851549d46fdd7a0aa34cceb75127786351417079fab98af38ab863d80d0"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教切换点1.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "9951fa571a95ed173b03f075bfc7b5b7d39ef47c7e270b8203c6cba35f293f5c"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教切换点2.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "1f0494b6e34d451c9c12209f69ae451ee779ba58bb743900684c725436905432"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教切换点3.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "fcd39e739f97524ba53e9b6d9f868c3d1b4b16756bb8fcb427c323f395b718be"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教切换点4.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "330f7908d9ecb2bfb1cad20611dc7735de5be9769b89deb9c33687fc1b86736d"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教切换点5.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "406846a67b1acd6c83f3d64b58a8f98159be5d59c85b02a11909f2ad7bae982f"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教切换点6.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "03ff863d6ced7171b943bf845609f2987644bcf61dbe3d05eb8cfc0c1528da62"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教切换点7.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "8a75158cecdb5e2ccda65e2d8e65e317558d015f78a7985c6def2d9f3fe89d71"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教切换点8.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "f9a1d680229414af347895c96118bec6a49b44e0d81fe6b2fd4e3329348374c4"
+    },
+    {
+      "path": "script/江南区/五毒教/五毒教/trap/五毒教切换点9.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "0c6a2070ad9ba6d3385cb2c3d6e527f23f274d22b05a6827e304a77fc9cb2711"
+    },
+    {
+      "path": "script/江南区/五毒教/入门迷宫/npc/战斗_wuen_01毒蛇.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "31067954c27aac856c18ae21358aec82e2f8ba113da92ed20697df0accc60134"
+    },
+    {
+      "path": "script/江南区/五毒教/入门迷宫/npc/战斗_wuen_02毒蝎.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "3d0141f1167fec04ee478f7493d0eb78a4471abdb284bd45d638593982ba93a8"
+    },
+    {
+      "path": "script/江南区/五毒教/入门迷宫/npc/战斗_wuen_03蜘蛛.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "003f82f0b7197481d5f85a095f3df7b59ab4d792ead5e7795fae848d2f350b9a"
+    },
+    {
+      "path": "script/江南区/五毒教/入门迷宫/npc/战斗_wuen_04蟾蜍.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "47560c77404470b99d77bb22643efd25d42981cf6199d98d50b722b1dc36e084"
+    },
+    {
+      "path": "script/江南区/五毒教/入门迷宫/npc/战斗_wuen_05蜈蚣.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "18156e54bbb2bf17bfd444e91b858d48e87393b9cd5e800d84c665bdbed27917"
+    },
+    {
+      "path": "script/江南区/五毒教/入门迷宫/npc/路人_五毒弟子2.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "629e5870729c12009e6a44549fb27a4903ae658ecd5aa5311ba6db235edcd9e7"
+    },
+    {
+      "path": "script/江南区/五毒教/入门迷宫/trap/入门迷宫to五毒教.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "71acd326a9fdf7a35c38555671236c2d4f76e13c5a2a122404d53ccc5693195f"
+    },
+    {
+      "path": "script/江南区/五毒教/墨蛛寨/npc/路人_桑珠.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "bb64aa820bd7a63242ad65fc30f663d28e4d82477b9f8b8f6543a26a7dad0900"
+    },
+    {
+      "path": "script/江南区/五毒教/墨蛛寨/trap/墨蛛寨to五毒教.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "183d7015f1aa20e523a7d0d5e8c34410454979814c311e7ee9e29f6fe0c1ad1a"
+    },
+    {
+      "path": "script/江南区/五毒教/总寨/npc/路人_教主黑面郎君.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "d0ea14235dc92725bbac172b6995942e66952268593c4aeae69bd02a92b217a0"
+    },
+    {
+      "path": "script/江南区/五毒教/总寨/trap/总寨1to五毒教1.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "9ad4b3d4a5d5268187e538480dcf8376c288120b536fedede48f34cb0b87debc"
+    },
+    {
+      "path": "script/江南区/五毒教/总寨/trap/总寨2to五毒教2.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "bcdc41044e66fede971aeea8d41a1ba6a2e317eeb5ec75b2d45a1419f42687df"
+    },
+    {
+      "path": "script/江南区/五毒教/战斗金蛇寨/npc/战斗_云不邪.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "7f79168b4813cf28dd8352cad91e116c4011b2a7b5cc49ca7c2588eb456ede93"
+    },
+    {
+      "path": "script/江南区/五毒教/战斗金蛇寨/trap/离开.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "336585f9f90a0af1ab74e97d4cbf3551c661dcdbcedde97da3b4eb3e5be719fd"
+    },
+    {
+      "path": "script/江南区/五毒教/赤蝎寨/npc/路人_屠异.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "b5efb9a55140a61d557f139d7728bfdd15a02984db839212d0e9d5fcf0a2dba2"
+    },
+    {
+      "path": "script/江南区/五毒教/赤蝎寨/trap/赤蝎寨to五毒教.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "ef8d2114a3f20993e0718461e8aa9e6b51d171ad02d405a0fc79c40174e921e6"
+    },
+    {
+      "path": "script/江南区/五毒教/金蛇寨/npc/路人_云不邪.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "905ea9dbe83d2a2aee4000bb2595a718bb1ce012d499120452b87b8c94564b21"
+    },
+    {
+      "path": "script/江南区/五毒教/金蛇寨/trap/金蛇寨to五毒教.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "b72a8883e56cae429af00cb067cbab787e7d292ed4dd65c4b29e401c7da6a17e"
+    },
+    {
+      "path": "script/江南区/五毒教/银蟾寨/npc/路人_白莹莹.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "846c92c7b5765a9fb38553b9d015336f71fde2061cc683e77c267f866d50dc73"
+    },
+    {
+      "path": "script/江南区/五毒教/银蟾寨/trap/银蟾寨to五毒教.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "07aee14314be44951d908182cd54f27baccd93db4293d59218bbe89da159dbec"
+    },
+    {
+      "path": "script/江南区/五毒教/青蜈寨/npc/路人_汤弼.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "03f19829fd2f2a575a7b9236b671e2096db126ace61c5ed2f1c4afc2ccc5d013"
+    },
+    {
+      "path": "script/江南区/五毒教/青蜈寨/trap/青蜈寨to五毒教.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "15293161f8b541ab6380c716bb86b172280029bf04917a4db517382364b7f89e"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/npc/战斗_wul30_叛贼.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "d0c85f2e2a34a0756584288cb995ea180b477c956d1bf4c71a7c9ea446c58efd"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/npc/战斗_wul30_叛贼头目.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "270190ad144e9fa00291f71fcd3cdb35738e9f14106b73f4acb9204456f78789"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/obj/路标_武夷山to五毒教.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "a78a3e54cf8a951718bddb87d4fc20f1f6c82c926ad58401ea8164432273c6c6"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/obj/路标_武夷山to龙泉村.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "9891f4c0c6e2151971e8bc15f5427a51514e40a4a146916adb6330221b0d6431"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/trap/武夷山1to玉华洞迷宫1.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "ea3fbcc9b5eb3ebede5858babcefe2f3d6cb9de8264727afc4c72c431d949853"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/trap/武夷山2to玉华洞迷宫2.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "4b0eaf4d84fa2a7626071a13ce7287ec5efe63dc9b66e16e7247807a678a1134"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/trap/武夷山3to孽龙洞迷宫3.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "83a89d51512f23da350e0e809793d1f5a88fe95e2eae0ea8e522ab89ebc5d5ae"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/trap/武夷山4to孽龙洞迷宫4.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "4fa3df99d8fc5b794524ce0a59a5feb3e91646bfa08930f596ccdbdd0e492f42"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/trap/武夷山5to两水洞迷宫3.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "f1f2065b59c6418998c3541e186a7c6afba73e08615bfd5e6ed6da40e0dfd80c"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/trap/武夷山6to两水洞迷宫4.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "a270519d0824d1f00f0893d2c1ad54d3cdc77af102ad711a6584e030dd2034f8"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/trap/武夷山7to两水洞迷宫5.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "d03b2a7c83df13c6ef68b2eddd837990b9ff94b7894e8466f12a75c6a6802553"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/trap/武夷山to五毒教.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "8cf29e31f59626326fbfc63ab5e440347322841a5ea3f05594e65119ba511c89"
+    },
+    {
+      "path": "script/江南区/武夷山/武夷山/trap/武夷山to龙泉村.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "c688eb330de1bd6997f9d75809bf95bc27e9c13de84fe84b3320fcc05928da4a"
+    },
+    {
+      "path": "script/江南区/武夷山/玉华洞迷宫/npc/战斗_wul50_流寇.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "33b9bd61bcd1dbc905ac3f25bc0ad09448e0d04bdd85914e89966a93bfc4e083"
+    },
+    {
+      "path": "script/江南区/武夷山/玉华洞迷宫/trap/玉华洞迷宫1to武夷山1.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "8d1c4249e034a3009487902d160600815a00c25a024b0fb47f2ea60112b844c4"
+    },
+    {
+      "path": "script/江南区/武夷山/玉华洞迷宫/trap/玉华洞迷宫2to武夷山2.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "a3f0d3a16a356a77b5c3715935c9e6ff3835dbc9e162bc9b5b3f7a54c009421e"
+    },
+    {
+      "path": "script/江南区/罗霄山/孽龙洞迷宫/npc/战斗_wul50_强盗.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "b3ee74c2400a5175cd251e32ad7441a276fbdd4261b403edd40fe772c95e61cf"
+    },
+    {
+      "path": "script/江南区/罗霄山/孽龙洞迷宫/trap/孽龙洞迷宫1to罗宵山1.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "ca0a1176896e89ba5aadf25fb4e3a631efe0a82799e2d6f0890b7b69f559ffbd"
+    },
+    {
+      "path": "script/江南区/罗霄山/孽龙洞迷宫/trap/孽龙洞迷宫2to罗宵山2.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "a6307d3abc9b1e0644a59bcaa5d545966b48bc76ec6052df363b2c98b185e79d"
+    },
+    {
+      "path": "script/江南区/罗霄山/孽龙洞迷宫/trap/孽龙洞迷宫3to罗宵山3.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "90d7ff6452fe785d99ef51e9172294bd7a2f29b2f613a7fa0776e8c338d380ec"
+    },
+    {
+      "path": "script/江南区/罗霄山/孽龙洞迷宫/trap/孽龙洞迷宫4to罗宵山4.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "7488fa0f9bd102d3ff69b9dd42b489117f6ab8e77df9a69e79da0d59e714a912"
+    },
+    {
+      "path": "script/江南区/罗霄山/孽龙洞迷宫/trap/孽龙洞迷宫5to羊角洞迷宫4.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "82a36c0b0036bc37a4301ef4f860377d3b8e864c387ae7f2c444a87e6c0b1ada"
+    },
+    {
+      "path": "script/江南区/雁荡山/羊角洞迷宫/npc/战斗_wul60_雁荡派1代弟子.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "9323b2f1cc976a54dccaf839207ee1d5c4af8115680a877224caa94ae9cced6f"
+    },
+    {
+      "path": "script/江南区/雁荡山/羊角洞迷宫/npc/战斗_wul60_雁荡派掌门.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "ae9099c1768f52f33fbecc022732b0399f879ddeb4305cf85047ebda6e788e1d"
+    },
+    {
+      "path": "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫1to雁荡山1.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "ab3661b64554d62be2de3dd0db811e311ae2f6d79ed9f9d2c48ded941daba6f4"
+    },
+    {
+      "path": "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫2to雁荡山2.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "a17d91b4c4cda8879b90e88cc78ed0ee7010eaba8b4462e69e219534de860740"
+    },
+    {
+      "path": "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫3to雁荡山3.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "07c2f0fd1945017b3a7753da999ee11ea947532edcf423626db8f778240f0b26"
+    },
+    {
+      "path": "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫4to孽龙洞迷宫5.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "15d005cff1332d96e569abb678ce286f3834ca5111320c6fb4b56a1f5c265e52"
+    },
+    {
+      "path": "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫5to两水洞迷宫9.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "0ab2c01c2ced3a7f14bda99634a4fc6abeb1ffbb205c52258ddbe40b60c4aabc"
+    },
+    {
+      "path": "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫6to龙宫洞迷宫5.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "7876fe4ffe23cda358729421116338d312e09518829201476c0144e6473496c6"
+    },
+    {
+      "path": "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫7to龙宫洞迷宫6.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "73a6fc94fb3a9277cbac60d7055f09bcf3c3a8c27a63006c4c6cce74c86f5dcb"
+    },
+    {
+      "path": "script/江南区/雁荡山/羊角洞迷宫/trap/羊角洞迷宫8to龙宫洞迷宫7.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "024c7e01410bee10d3180218d87a30d2b4dd02a62ff4c9f81f0c0b3cdfba5037"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/npc/战斗_wul10_蜘蛛.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "4a1a55b5ab958f0aaecd1b4bf51d58563c5ca1d0cea01e399ae28454ce9b2826"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/obj/路标_雁荡山to西山村.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "cbf5836598cd307291f5dc5df9fc68c1731168fd78891551df1ee5548366cfe6"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/obj/路标_雁荡山to龙泉村.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "f26cb45ed55920455f6d9861610d508e8a733620b4e2786a052332e9bc46788c"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/trap/雁荡山1to羊角洞迷宫1.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "84c0b13b05eb6169af126f748505a8154c5c698c6eaad4051ef65c552a6ca165"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/trap/雁荡山2to羊角洞迷宫2.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "866557ce12f8eec4d93030118e021322ba3d5b9f61bc1ae46907cdcfc35bb1b7"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/trap/雁荡山3to羊角洞迷宫3.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "ed12fec5f2a0628430d93b29a1fd419919ac49116d49a8dd8abc7f22f984e1f4"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/trap/雁荡山4to两水洞迷宫6.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "643ca95b9f2b0d0421ce80bcc80d991b01cd4c353ad70d085735d2ce899de7e5"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/trap/雁荡山5to两水洞迷宫7.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "34ac071e4ff00a219d3a66d4f032bf203d2b4f6e416b9cd650d664d7f0716a05"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/trap/雁荡山6to两水洞迷宫8.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "06f8681f6507fd47d4b5f2329c0215174ba33cf22b3a6e24987406e50d075863"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/trap/雁荡山7to龙宫洞迷宫3.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "f0baa9d642fa6578b5a7ac917bc710d882e6b3b99da31aabd36000f16091c628"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/trap/雁荡山8to龙宫洞迷宫4.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "3110cb640b1d02aec0b1a1fafedbc0ad8f478a112162cf25e8cefd674ccd0853"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/trap/雁荡山to西山村.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "0e3c54eeb917692560117d9fa5af4caa5d82bcbe068765b5668be3278a99f9fb"
+    },
+    {
+      "path": "script/江南区/雁荡山/雁荡山/trap/雁荡山to龙泉村.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "03944616464217b7d73ba72b40071990a22b6c00f05492c1ba28b1e96ba387c1"
+    },
+    {
+      "path": "script/西南北区/唐门/医药房/npc/tmnpc10/tmnpc10.lua",
+      "source": "server 6.0: client thiếu",
+      "sha256": "f345fe076402adc9ce2f300eb00b48274078f3982ca5f363e849d10f8b604d5e"
+    }
+  ]
+}

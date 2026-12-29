@@ -396,7 +396,7 @@ fn a_closed_way_is_reported_and_the_bot_trains_again() {
         npcs.iter().find(far).map(|n| (n.x, n.y)).unwrap()
     };
     with_bot(&world, 1, |r| (r.x, r.y) = (x, y));
-    for ((map, rx, ry), cells) in world.obstacles.iter_mut() {
+    for ((map, rx, ry), cells) in world.obstacles.ready.iter_mut() {
         let (left, top) = (rx * 512, ry * 1024);
         if *map == 53 && (left - 400..left + 912).contains(&nx) && (top - 400..top + 1424).contains(&ny) {
             cells.iter_mut().for_each(|c| *c = 1);

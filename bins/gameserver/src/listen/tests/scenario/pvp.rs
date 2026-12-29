@@ -597,3 +597,395 @@ fn scenario_tong_kim_classic_map44_528() {
     report.assert_all_passed();
 }
 
+
+#[test]
+#[cfg(feature = "simbot")]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_simbot_pk_ai_631() {
+    use crate::module::simbot::{life::{Act, Life, Me, Scene}, pk_ai};
+    use jx_simbot::{BotProfile, SimbotConfig};
+    use std::collections::HashMap;
+
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else { return };
+    let mut report = ScenarioReport::new("Bot PvP (#631)");
+    sc.spawn_player(PlayerCfg {
+        faction: "天忍教", camp: 2, pk_mode: 1, fight_state: 0,
+        weapon_particular: Some(3), skills: vec![(361, 20)],
+        ..PlayerCfg::new("simbot:631", "Bot")
+    });
+    let target = sc.spawn_player(PlayerCfg {
+        faction: "峨嵋派", camp: 1, pk_mode: 1, x: 1040,
+        ..PlayerCfg::new("enemy631", "Enemy")
+    });
+    sc.with_role_mut("simbot:631", |r| r.is_simbot = true);
+    let cfg = SimbotConfig { pk_ai_enabled: true, ..Default::default() };
+    let mut bot = BotProfile::new(631, "Bot".into(), "dps".into(), "天忍教".into());
+    let mut life = Life::default();
+    let decide = |life: &mut Life, bot: &mut BotProfile| {
+        let accounts = sc.world.accounts.lock().unwrap();
+        let targets = pk_ai::targets(&accounts);
+        let role = accounts["simbot:631"].role.as_ref().unwrap();
+        let teams = HashMap::new();
+        let empty = HashMap::new();
+        let scene = Scene { world: &sc.world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
+            leaders: &empty, positions: &HashMap::new(), heal_targets: &empty,
+            npcs: &[], ground: &[], pk_targets: &targets };
+        let mut me = Me { rank: 0, key: "simbot:631", bot, role, pace: 2 };
+        life.pk_fight(&scene, &mut me)
+    };
+    let safe = decide(&mut life, &mut bot);
+    report.record("Vùng an toàn", "không phát lệnh PK", format!("{safe:?}"),
+        safe == Act::Pass, String::new());
+    sc.with_role_mut("simbot:631", |r| r.stats.fight_state = 1);
+    let action = decide(&mut life, &mut bot);
+    let command = match action { Act::Cmd(cmd) => cmd, other => panic!("Không có lệnh PK: {other:?}") };
+    let expected = format!("attack {target} 361");
+    let before = sc.role_snapshot("enemy631").0;
+    let reply = sc.exec("simbot:631", &command);
+    sc.tick(30);
+    let after = sc.role_snapshot("enemy631").0;
+    report.record("Đánh đối thủ bằng kỹ năng 9x (361)", "lệnh attack 361 đi qua server và gây sát thương",
+        format!("{command}; HP {before}->{after}"), command == expected && !reply.contains("fail ") && after < before, reply);
+    sc.with_role_mut("enemy631", |r| r.stats.fight_state = 0);
+    let safe_target = decide(&mut life, &mut bot);
+    report.record("Đối thủ trong vùng an toàn", "không phát lệnh PK", format!("{safe_target:?}"),
+        safe_target == Act::Pass, String::new());
+    report.assert_all_passed();
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_tong_kim_so_trung_cao_529() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(323) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("Tống Kim Sơ / Trung / Cao trọn vòng với script Lua thật (#529)");
+
+    // Nạp các map báo danh (323-325) và chiến trường Xung phong Sơ/Trung/Cao (378-380) + Bình nguyên (326-328).
+    for (wid, pos) in [
+        (323, (48928, 102272)),
+        (324, (48928, 102272)),
+        (325, (48928, 102272)),
+        (326, (36864, 101056)),
+        (327, (36864, 101056)),
+        (328, (36864, 101056)),
+        (378, (40000, 90000)),
+        (379, (40000, 90000)),
+        (380, (40000, 90000)),
+        (384, (40000, 90000)),
+        (385, (40000, 90000)),
+        (386, (40000, 90000)),
+    ] {
+        sc.world.loaded_worlds.insert(wid, pos);
+    }
+    for wid in [323, 324, 325] {
+        sc.world.revive_positions.insert((wid, 1), (48928, 102272));
+        sc.world.revive_positions.insert((wid, 2), (50944, 98400));
+    }
+    // Mở obstacle tại tọa độ chiến đấu giả lập trên map 378 để attack PvP không bị chặn.
+    let ((rx, ry), _, _, _) = jx_data::locate_with_offset(40000, 90000);
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            sc.world
+                .obstacles
+                .ready
+                .insert((378, rx + dx, ry + dy), Box::new([0u8; 512]));
+        }
+    }
+
+    // Helper chạy hàm Lua trên script thật với đầy đủ multi-player + battle/map/mission ops.
+    let exec_lua = |sc: &mut ScenarioWorld, acct: &str, script: &str, func: &str| {
+        let now = sc.world.frames.load(Ordering::Relaxed);
+        let (out, snap) = crate::listen::commands::run_role_script_arg_at(
+            &sc.world, acct, script, func, 0, now,
+        )
+        .unwrap_or_else(|e| panic!("Lua error in {script}::{func}: {e}"));
+        let deliveries = {
+            let mut accounts = sc.world.accounts.lock().unwrap();
+            let role = accounts.get_mut(acct).unwrap().role.as_mut().unwrap();
+            role.world = snap.world;
+            role.x = snap.x;
+            role.y = snap.y;
+            role.stats = snap.stats;
+            crate::listen::commands::apply_other_script_players_locked(
+                &sc.world,
+                &mut accounts,
+                script,
+                snap.others,
+            )
+        };
+        crate::listen::commands::deliver_other_script_players(&sc.world, deliveries);
+        out
+    };
+
+    // 1. Kiểm tra map_info_files cho dải chiến trường 326..386 và GetTripMode() == 0.
+    let mapinfo_378 = sc.world.map_info_files.get(&378).cloned().unwrap_or_default();
+    let mapinfo_386 = sc.world.map_info_files.get(&386).cloned().unwrap_or_default();
+    report.record(
+        "MapList.ini nạp MapInfo cho chiến trường 326-386",
+        "378 -> narrow/mapinfo.txt, 386 -> bridge/mapinfo.txt",
+        format!("378={mapinfo_378}, 386={mapinfo_386}"),
+        mapinfo_378.ends_with(r"narrow\mapinfo.txt") && mapinfo_386.ends_with(r"bridge\mapinfo.txt"),
+        format!("{mapinfo_378} | {mapinfo_386}"),
+    );
+
+    // 2. Tạo nhân vật kiểm tra 3 cấp: dưới cấp (Lv 39), Sơ (Lv 60 x2), Trung (Lv 95 x2), Cao (Lv 125 x2).
+    sc.spawn_player(PlayerCfg {
+        level: 39,
+        fight_state: 0,
+        camp: 1,
+        x: 48928,
+        y: 102272,
+        ..PlayerCfg::new("low39", "Lowbie39")
+    });
+    let _song_so_hash = sc.spawn_player(PlayerCfg {
+        faction: "天忍教",
+        series: 3,
+        camp: 1,
+        pk_mode: 0,
+        fight_state: 0,
+        level: 60,
+        x: 48928,
+        y: 102272,
+        life: 5_000,
+        mana: 5_000,
+        weapon_particular: Some(3),
+        skills: vec![(361, 20)],
+        ..PlayerCfg::new("song_so", "SongSo")
+    });
+    let jin_so_hash = sc.spawn_player(PlayerCfg {
+        faction: "少林派",
+        series: 0,
+        camp: 2,
+        pk_mode: 0,
+        fight_state: 0,
+        level: 60,
+        x: 50944,
+        y: 98400,
+        life: 1,
+        mana: 1_000,
+        ..PlayerCfg::new("jin_so", "JinSo")
+    });
+    sc.with_role_mut("song_so", |r| {
+        r.stats.cash = 100_000;
+        r.stats.exp = 10_000;
+        r.stats.next_exp = 100_000;
+        r.stats.apply_skill_state(314, 1, 600);
+    });
+    sc.with_role_mut("jin_so", |r| {
+        r.stats.cash = 100_000;
+        r.stats.exp = 10_000;
+        r.stats.next_exp = 100_000;
+    });
+
+    for (acct, name, world_id, lv, camp) in [
+        ("song_trung", "SongTrung", 324, 95, 1),
+        ("jin_trung", "JinTrung", 324, 95, 2),
+        ("song_cao", "SongCao", 325, 125, 1),
+        ("jin_cao", "JinCao", 325, 125, 2),
+    ] {
+        sc.spawn_player(PlayerCfg {
+            camp,
+            level: lv,
+            fight_state: 0,
+            x: 48928,
+            y: 102272,
+            ..PlayerCfg::new(acct, name)
+        });
+        sc.with_role_mut(acct, |r| {
+            r.world = world_id;
+            r.stats.cash = 100_000;
+        });
+    }
+
+    // 3. Mở cả 3 cấp chiến trường bằng `battlemain.lua::main(battleid, mapid, ruleid, level, seriesid)`.
+    let battlemain = r"\script\battles\battlemain.lua";
+    let _ = exec_lua(&mut sc, "song_so", battlemain, "main(1, 378, 20, 1, 1001)");
+    let _ = exec_lua(&mut sc, "song_trung", battlemain, "main(1, 379, 20, 2, 1001)");
+    let _ = exec_lua(&mut sc, "song_cao", battlemain, "main(1, 380, 20, 3, 1001)");
+
+    let (glb_state, states_ok, traps_378, npcs_378) = {
+        let bm = sc.world.battles.lock().unwrap();
+        let mgr = sc.world.missions.lock().unwrap();
+        let st_ok = [378, 379, 380].iter().all(|&w| {
+            mgr.get(w, 20).is_some_and(|m| m.get_value(1) == 1 && m.rest_time(39) > 0 && m.rest_time(40) > 0)
+                && bm.world(w).is_some_and(|bw| bw.get_game_data(4) == w)
+        });
+        let traps = sc.world.dynamic_traps.lock().unwrap().keys().filter(|(w, _, _)| *w == 378).count();
+        let npcs = sc.world.npcs.lock().unwrap().iter().filter(|n| n.world == 378).count();
+        (bm.get_glb(30), st_ok, traps, npcs)
+    };
+    report.record(
+        "battlemain.lua mở 3 cấp Sơ(378)/Trung(379)/Cao(380) + InitMission",
+        "GLB_BATTLESTATE=1, MS_STATE=1 + timers 39/40 + traps>0 + NPCs>0",
+        format!("glb30={glb_state}, 3_tiers_ok={states_ok}, traps378={traps_378}, npcs378={npcs_378}"),
+        glb_state == 1 && states_ok && traps_378 > 0 && npcs_378 >= 6,
+        String::new(),
+    );
+
+    // 4. Kiểm tra chốt cấp độ báo danh (Lv39 bị từ chối ở 323; Lv60 bị từ chối ở 324).
+    let join_song = r"\script\battles\battlejoin1.lua";
+    let join_jin = r"\script\battles\battlejoin2.lua";
+    let out_low39 = exec_lua(&mut sc, "low39", join_song, "main");
+    let low39_rejected = matches!(
+        out_low39.dialog,
+        Some(crate::lua_vm::LuaDialog::Select { ref text, .. }) if text.contains("40")
+    );
+    sc.with_role_mut("song_so", |r| r.world = 324);
+    let out_wrong_tier = exec_lua(&mut sc, "song_so", join_song, "main");
+    let wrong_tier_rejected = matches!(
+        out_wrong_tier.dialog,
+        Some(crate::lua_vm::LuaDialog::Select { ref text, .. }) if text.contains("Trung cấp") && text.contains("Sơ cấp")
+    );
+    sc.with_role_mut("song_so", |r| r.world = 323);
+    report.record(
+        "Chốt cấp độ báo danh 323 (40-79) / 324 (80-119) / 325 (120+)",
+        "Lv39 bị chặn ở 323; Lv60 bị chặn ở 324",
+        format!("low39_rejected={low39_rejected}, wrong_tier_rejected={wrong_tier_rejected}"),
+        low39_rejected && wrong_tier_rejected,
+        format!("{:?} | {:?}", out_low39.dialog, out_wrong_tier.dialog),
+    );
+
+    // 5. Báo danh & vào trận ở cả 3 cấp (Sơ 323->378, Trung 324->379, Cao 325->380).
+    let enter_camp = |sc: &mut ScenarioWorld, acct: &str, script: &str, join_fn: &str| {
+        let _ = exec_lua(sc, acct, script, "main");
+        let _ = exec_lua(sc, acct, script, join_fn);
+        let _ = exec_lua(sc, acct, script, "bt_enterbattle");
+    };
+    enter_camp(&mut sc, "song_so", join_song, "bt_joinsong");
+    enter_camp(&mut sc, "jin_so", join_jin, "bt_joinjin");
+    enter_camp(&mut sc, "song_trung", join_song, "bt_joinsong");
+    enter_camp(&mut sc, "jin_trung", join_jin, "bt_joinjin");
+    enter_camp(&mut sc, "song_cao", join_song, "bt_joinsong");
+    enter_camp(&mut sc, "jin_cao", join_jin, "bt_joinjin");
+
+    let (so_worlds, trung_worlds, cao_worlds, so_flags_ok, buff314_cleared) = {
+        let accounts = sc.world.accounts.lock().unwrap();
+        let w = |a: &str| accounts[a].role.as_ref().unwrap().world;
+        let ss = &accounts["song_so"].role.as_ref().unwrap().stats;
+        let flags_ok = !ss.death_punish
+            && ss.forbid_change_pk
+            && ss.pk_mode == 1
+            && !ss.allow_create_team
+            && ss.cur_camp == 1
+            && ss.death_script.ends_with(r"butcher\playerdeath.lua");
+        let cleared_314 = ss.skill_states.iter().all(|s| s.skill_id != 314);
+        ((w("song_so"), w("jin_so")), (w("song_trung"), w("jin_trung")), (w("song_cao"), w("jin_cao")), flags_ok, cleared_314)
+    };
+    report.record(
+        "Báo danh & vào đúng bản đồ chiến trường 3 cấp (378/379/380)",
+        "Sơ=(378,378), Trung=(379,379), Cao=(380,380), SetPunish(0), SetPKFlag(1), xóa buff 314",
+        format!("Sơ={so_worlds:?}, Trung={trung_worlds:?}, Cao={cao_worlds:?}, flags={so_flags_ok}, no314={buff314_cleared}"),
+        so_worlds == (378, 378) && trung_worlds == (379, 379) && cao_worlds == (380, 380) && so_flags_ok && buff314_cleared,
+        String::new(),
+    );
+
+    // 6. Khai chiến (`RunMission`) trên map 378, bước qua trap hậu doanh `hometrap1.lua`, hạ gục PvP & kiểm tra ghi điểm tự động!
+    let now = sc.world.frames.load(Ordering::Relaxed);
+    let butcher_mission = r"\script\battles\butcher\mission.lua";
+    crate::listen::commands::run_mission_script_hook(&sc.world, 378, butcher_mission, "RunMission", now, 0);
+    // Cho song_so hết thời gian chờ 8s ở hậu doanh rồi bước qua hometrap1.lua.
+    sc.with_role_mut("song_so", |r| {
+        r.stats.tasks.insert(746, 0); // PL_LASTDEATHTIME = 0
+    });
+    let _ = exec_lua(&mut sc, "song_so", r"\script\battles\butcher\hometrap1.lua", "main");
+    let fs_after_trap = sc.world.accounts.lock().unwrap()["song_so"].role.as_ref().unwrap().stats.fight_state;
+
+    // Đặt hai phe cạnh nhau trên vùng chiến đấu map 378 và đánh PvP thật.
+    sc.with_role_mut("song_so", |r| {
+        r.x = 40000;
+        r.y = 90000;
+        r.stats.fight_state = 1;
+        r.reset_action_timers();
+    });
+    sc.with_role_mut("jin_so", |r| {
+        r.x = 40040;
+        r.y = 90000;
+        r.stats.fight_state = 1;
+        r.stats.life = 1;
+    });
+    let out_atk = sc.exec("song_so", &format!("attack {jin_so_hash} 361"));
+    sc.tick(20);
+
+    let (jin_hp, jin_exp, jin_cash, ground_cnt, song_kills, song_pts, jin_bekilled, top1) = {
+        let accounts = sc.world.accounts.lock().unwrap();
+        let ss = &accounts["song_so"].role.as_ref().unwrap().stats;
+        let js = &accounts["jin_so"].role.as_ref().unwrap().stats;
+        let g = sc.world.ground_items.lock().unwrap().len();
+        let bm = sc.world.battles.lock().unwrap();
+        let top1 = bm.world(378).and_then(|bw| bw.top_ten_info(1, 1)).map(|(n, v)| (n.to_string(), v));
+        (
+            js.life,
+            js.exp,
+            js.cash,
+            g,
+            ss.tasks.get(&702).copied().unwrap_or(0), // PL_KILLPLAYER
+            ss.tasks.get(&751).copied().unwrap_or(0), // PL_TOTALPOINT
+            js.tasks.get(&704).copied().unwrap_or(0), // PL_BEKILLED
+            top1,
+        )
+    };
+    let kill_scored = fs_after_trap == 1
+        && jin_hp == 0
+        && jin_exp == 10_000
+        && jin_cash == 100_000
+        && ground_cnt == 0
+        && song_kills == 1
+        && song_pts > 0
+        && jin_bekilled == 1
+        && top1.as_ref().is_some_and(|(n, v)| n == "SongSo" && *v == song_pts);
+    report.record(
+        "Giao chiến PvP Sơ cấp: chết không phạt + playerdeath.lua ghi điểm & Top10",
+        "fs_trap=1, jin HP=0/EXP=10000/cash=100000/ground=0, kills=1, pts>0, Top1=SongSo",
+        format!("fs={fs_after_trap}, jin=({jin_hp},{jin_exp},{jin_cash},g={ground_cnt}), kills={song_kills}, pts={song_pts}, bekilled={jin_bekilled}, top1={top1:?}"),
+        kill_scored,
+        out_atk,
+    );
+
+    // 7. Kết thúc cả 3 trận qua `butcher/totaltimer.lua::OnTimer` -> `CloseMission` -> `EndMission` -> `GameOver`.
+    let totaltimer = r"\script\battles\butcher\totaltimer.lua";
+    let now2 = sc.world.frames.load(Ordering::Relaxed);
+    for wid in [378, 379, 380] {
+        crate::listen::commands::run_mission_script_hook(&sc.world, wid, totaltimer, "OnTimer", now2, 0);
+    }
+
+    let (returned_ok, cleanup_ok, winner_bonus_ok, no_post_shxt_items, glb_reset) = {
+        let accounts = sc.world.accounts.lock().unwrap();
+        let w = |a: &str| accounts[a].role.as_ref().unwrap().world;
+        let ret = (w("song_so"), w("jin_so")) == (323, 323)
+            && (w("song_trung"), w("jin_trung")) == (324, 324)
+            && (w("song_cao"), w("jin_cao")) == (325, 325);
+        let ss = &accounts["song_so"].role.as_ref().unwrap().stats;
+        let clean = ss.death_punish
+            && !ss.forbid_change_pk
+            && ss.pk_mode == 0
+            && ss.allow_create_team
+            && ss.fight_state == 0
+            && ss.death_script.is_empty();
+        let pts_end = ss.tasks.get(&751).copied().unwrap_or(0);
+        let bonus_ok = pts_end >= song_pts + 1200 && ss.repute() >= 3;
+        // Không có vật phẩm hậu-SHXT: mặt nạ 0,11,446/447, lễ bao 6,1,2006, huân công bài 6,1,1773, tiền đồng 4,417.
+        let forbidden = |it: &crate::item::ItemInstance| {
+            matches!(
+                (it.genre, it.detail, it.particular),
+                (0, 11, 446) | (0, 11, 447) | (6, 1, 2006) | (6, 1, 1773) | (4, 417, _)
+            )
+        };
+        let clean_items = accounts
+            .values()
+            .filter_map(|a| a.role.as_ref())
+            .all(|r| !r.stats.bag.iter().any(forbidden));
+        let glb0 = sc.world.battles.lock().unwrap().get_glb(30) == 0;
+        (ret, clean, bonus_ok, clean_items, glb0)
+    };
+    report.record(
+        "Kết thúc 3 cấp (totaltimer -> GameOver): trả về 323/324/325, thưởng SHXT, không lọt đồ hậu-SHXT",
+        "trả về (323/324/325), dọn cờ PK/punish, +1200 điểm & danh vọng, sạch đồ hậu-SHXT, GLB30=0",
+        format!("returned={returned_ok}, cleanup={cleanup_ok}, bonus={winner_bonus_ok}, shxt_clean={no_post_shxt_items}, glb0={glb_reset}"),
+        returned_ok && cleanup_ok && winner_bonus_ok && no_post_shxt_items && glb_reset,
+        String::new(),
+    );
+
+    report.assert_all_passed();
+}
+

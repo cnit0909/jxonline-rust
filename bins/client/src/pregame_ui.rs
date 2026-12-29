@@ -651,6 +651,7 @@ pub fn open_local_game(mut f: ResMut<Form>, net: Res<Net>) {
         return;
     }
     f.phase = LoginPhase::Login;
+    f.account = f.local.clone().unwrap_or_default();
     f.incoming_roles.clear();
     f.notice = Some(Notice::busy("Đang mở trò chơi..."));
     // The gateway of this game opens the only account, without a password.
@@ -713,7 +714,7 @@ impl Ctx<'_> {
                     self.f.notice = Some(Notice { text, kind: NoticeKind::ConfirmDelete });
                 }
             }
-            Btn::RoleCancel if self.f.local => {
+            Btn::RoleCancel if self.f.local.is_some() => {
                 self.exit.write(AppExit::Success);
             }
             Btn::RoleCancel => self.log_out(),
@@ -1540,6 +1541,26 @@ fn show_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The world names the player by the account, so without it the client does not know its own casts.
+    #[test]
+    fn a_game_for_one_player_knows_its_account_each_time_it_opens() {
+        let (tx, sent) = std::sync::mpsc::channel();
+        let (_replies, rx) = std::sync::mpsc::channel();
+        let mut world = World::new();
+        world.insert_resource(Net { tx, rx: std::sync::Mutex::new(rx) });
+        world.insert_resource(Form { local: Some("solo".into()), ..default() });
+        for _ in 0..2 {
+            world.run_system_cached(open_local_game).unwrap();
+            assert_eq!(sent.try_recv().unwrap(), "login");
+            assert_eq!(world.resource::<Form>().account, "solo");
+            // The player leaves the world: `return_to_login` clears the account.
+            let mut f = world.resource_mut::<Form>();
+            f.account.clear();
+            f.notice = None;
+            f.phase = LoginPhase::Login;
+        }
+    }
 
     fn files() -> Files {
         Files::scan_with_pak(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client"), None)

@@ -44,11 +44,7 @@ fn player(tables: &PlayerTables, level: i32, checkpoint: i32) -> ScriptPlayerVie
 }
 
 fn count(p: &ScriptPlayerView, item: i32) -> i32 {
-    p.stats
-        .event_items
-        .get(&item.to_string())
-        .copied()
-        .unwrap_or(0)
+    p.stats.quest_item_count(item as u16)
 }
 
 fn task(p: &ScriptPlayerView, id: i32) -> i32 {
@@ -136,7 +132,7 @@ fn tianren_30_40_full_lua_flow_money_decoy_and_repeat() {
         step(&root, &tables, &mut p, script, "OnDeath");
         assert_eq!(count(&p, 59 + i as i32), 1);
     }
-    p.stats.event_items.remove("60"); // Mất đá: không trả được, đánh lại lấy lại.
+    p.stats.remove_test_quest_item(60); // Mất đá: không trả được, đánh lại lấy lại.
     p.world = 49;
     step(&root, &tables, &mut p, TR05, "main");
     assert_eq!(task(&p, 4), 30 * 256 + 20);
@@ -180,7 +176,7 @@ fn tianren_30_40_full_lua_flow_money_decoy_and_repeat() {
         step(&root, &tables, &mut p, TARGET, "OnDeath");
     }
     assert_eq!(count(&p, 159), 1);
-    p.stats.event_items.remove("159");
+    p.stats.remove_test_quest_item(159);
     step(&root, &tables, &mut p, TARGET, "OnDeath");
     assert_eq!(count(&p, 159), 1);
     p.world = 49;
@@ -271,7 +267,7 @@ fn tianren_50_shared_1003_and_tangmen_123_branches_remain_reachable() {
     let mut p = player(&tables, 60, 50);
     p.stats.tasks.insert(1003, 360);
     p.stats.tasks.insert(123, 60);
-    p.stats.event_items.insert("377".into(), 1);
+    p.stats.add_test_quest_item(377, 1);
     follow(&root, &tables, &mut p, TR08, "task_level60_02");
     assert_eq!(
         (task(&p, 1003), task(&p, 4), task(&p, 123), count(&p, 377)),
@@ -286,7 +282,7 @@ fn tianren_50_shared_1003_and_tangmen_123_branches_remain_reachable() {
             .tasks
             .insert(2, if eligible { 70 * 256 } else { 75 * 256 });
         p.stats.tasks.insert(123, 60);
-        p.stats.event_items.insert("377".into(), 1);
+        p.stats.add_test_quest_item(377, 1);
         p.stats.learn_magic(339, 5);
         follow(
             &root,
@@ -322,7 +318,9 @@ fn tianren_50_key_drop_thresholds_use_original_lua() {
     let tables = PlayerTables::load(&root);
     // Chỉ cố định RNG trong bản sao script kiểm thử; không thay điều kiện OnDeath.
     let tmp = std::env::temp_dir().join(format!("jx571-rolls-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::create_dir_all(tmp.join("settings/item")).unwrap();
+    let qk = root.read_text(r"\settings\item\questkey.txt").expect("questkey.txt");
+    std::fs::write(tmp.join("settings/item/questkey.txt"), qk).unwrap();
     let fixture = DataRoot::open(&tmp).unwrap();
     for (floor, threshold) in [(1, 50), (2, 25)] {
         let source = root.read_text(GUARD[floor]).unwrap();

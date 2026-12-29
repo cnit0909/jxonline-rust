@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 
 struct Folder(PathBuf);
 
@@ -13,12 +14,10 @@ impl Folder {
     /// The original game with only map 53, so that it starts fast.
     fn pack(&self) -> Pack {
         let base = std::path::absolute(repo("packs/jx")).unwrap();
-        let maps = self.0.join("p/server/maps");
-        std::fs::create_dir_all(&maps).unwrap();
-        std::fs::write(maps.join("WorldSet.ini"), "[Init]\nCount=1\n\n[World]\nWorld00=53\n").unwrap();
+        std::fs::create_dir_all(self.0.join("p")).unwrap();
         #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(base, self.0.join("jx"));
-        let manifest = r#"{"id": "p", "name": "P", "base": "jx", "start": {"map": 53}, "server": ["server"]}"#;
+        let manifest = r#"{"id": "p", "name": "P", "base": "jx", "start": {"map": 53}, "maps": [53]}"#;
         std::fs::write(self.0.join("p/pack.json"), manifest).unwrap();
         Pack::open(self.0.join("p")).unwrap()
     }
@@ -127,11 +126,4 @@ fn a_game_without_data_says_so_when_the_player_comes_in() {
     let game = Game::open(&folder.0.join("nothing"), pack, &folder.0.join("saves")).unwrap();
     assert_eq!(Player::at(&game, GATEWAY).ask("login"), ["ok login existing 0"]);
     assert!(game.connect("world").is_err());
-}
-
-#[test]
-fn each_pack_has_its_own_saves() {
-    let (jx, other) = (saves_dir("jx").unwrap(), saves_dir("other").unwrap());
-    assert_ne!(jx, other);
-    assert!(jx.ends_with("jxonline/saves/jx") && !jx.to_string_lossy().contains("roledb"));
 }

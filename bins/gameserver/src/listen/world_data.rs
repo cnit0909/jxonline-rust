@@ -12,7 +12,7 @@ pub struct MapObjInstance {
     pub script: String,
 }
 
-pub(super) fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjInstance> {
+pub(crate) fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjInstance> {
     let mut obj_names: HashMap<i32, String> = HashMap::new();
     if let Ok(txt) = root.read_text(r"\settings\obj\ObjData.txt") {
         let mut lines = txt.lines();
@@ -157,12 +157,29 @@ pub(super) fn parse_set_pos_args(code_line: &str) -> Option<(i32, i32)> {
     Some((x, y))
 }
 
+impl World {
+    pub(super) fn objs_of(&self, map: i32) -> impl Iterator<Item = &MapObjInstance> {
+        let late = self.late_maps.iter().flat_map(move |maps| maps.objs(map));
+        self.map_objs.iter().filter(move |obj| obj.world == map).chain(late)
+    }
+}
+
+/// The start reads the gates once for all maps, so only tests use this.
+#[cfg(test)]
 pub(super) fn build_safe_zones(
     root: &DataRoot,
     maps: &[LoadedMap],
     trap_scripts: &HashMap<u32, String>,
     map_rules: &MapRules,
-) -> (HashMap<i32, HashSet<(i32, i32)>>, HashSet<u32>) {
+) -> (HashMap<i32, SafeCells>, HashSet<u32>) {
+    let gates = gate_seeds(root, trap_scripts);
+    (safe_zones_of(maps, &gates, map_rules), gates.into_keys().collect())
+}
+
+/// The traps that switch the fight state, each with a cell on the safe side when its script has one.
+pub(crate) type GateSeeds = HashMap<u32, Option<(i32, i32)>>;
+
+pub(super) fn gate_seeds(root: &DataRoot, trap_scripts: &HashMap<u32, String>) -> GateSeeds {
     let mut toggle_in_seeds: HashMap<u32, Option<(i32, i32)>> = HashMap::new();
     for (&tid, vpath) in trap_scripts {
         let Ok(txt) = root.read_text(vpath) else { continue };
@@ -190,15 +207,21 @@ pub(super) fn build_safe_zones(
             toggle_in_seeds.insert(tid, in_seed);
         }
     }
+    toggle_in_seeds
+}
 
-    let toggle_gate_tids: HashSet<u32> = toggle_in_seeds.keys().copied().collect();
+pub(crate) fn safe_zones_of(
+    maps: &[LoadedMap],
+    toggle_in_seeds: &GateSeeds,
+    map_rules: &MapRules,
+) -> HashMap<i32, SafeCells> {
     let mut safe_zones = HashMap::new();
 
     for map in maps {
         let gate_cells: HashSet<(i32, i32)> = map
             .traps
             .iter()
-            .filter(|(_, tid)| toggle_gate_tids.contains(tid))
+            .filter(|(_, tid)| toggle_in_seeds.contains_key(tid))
             .map(|(&cell, _)| cell)
             .collect();
         if gate_cells.is_empty() {
@@ -270,7 +293,7 @@ pub(super) fn build_safe_zones(
             .traps
             .values()
             .copied()
-            .filter(|tid| toggle_gate_tids.contains(tid))
+            .filter(|tid| toggle_in_seeds.contains_key(tid))
             .collect();
         for tid in present_tids {
             if let Some(Some(pt)) = toggle_in_seeds.get(&tid) {
@@ -331,11 +354,11 @@ pub(super) fn build_safe_zones(
         }
     }
 
-    (safe_zones, toggle_gate_tids)
+    safe_zones
 }
 
 pub(crate) fn sync_zone_fight_state(
-    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    safe_zones: &impl Lookup<i32, SafeCells>,
     role: &mut Role,
 ) -> Option<&'static str> {
     let safe = safe_zones.get(&role.world)?;
@@ -360,7 +383,7 @@ pub(crate) fn sync_zone_fight_state(
 ///   non-combat state (`prev_fight_state == 0`) without the script explicitly enabling safe/peace
 ///   mode (`role.stats.fight_state == 0`), default to combat mode (`fight_state = 1`).
 pub(super) fn sync_world_transition_fight_state(
-    safe_zones: &HashMap<i32, HashSet<(i32, i32)>>,
+    safe_zones: &impl Lookup<i32, SafeCells>,
     prev_world: i32,
     prev_fight_state: i32,
     role: &mut Role,
