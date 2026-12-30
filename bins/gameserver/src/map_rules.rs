@@ -46,6 +46,11 @@ impl MapRules {
         self.0.get(&map)?.safe_circle
     }
 
+    /// True when the map forbids parties or town portals (jail, Tong Kim, special/event maps).
+    pub fn is_restricted_for_filler(&self, map: i32) -> bool {
+        self.0.get(&map).is_some_and(|rule| rule.no_team || rule.no_town_portal)
+    }
+
     /// Sets what the rules of the map forbid to a character that comes back into the game there.
     pub fn apply(&self, map: i32, stats: &mut CharacterStats) {
         let rule = self.0.get(&map).copied().unwrap_or_default();

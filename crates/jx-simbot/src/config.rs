@@ -41,6 +41,60 @@ impl From<serde_json::Error> for ConfigError {
     }
 }
 
+/// Maximum allowed target characters per map for ephemeral map-filler bots.
+pub const MAX_MAP_FILLER_TARGET: usize = 30;
+
+/// Configuration for ephemeral per-map training filler bots.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct MapFillerConfig {
+    /// Target total characters (`real_players + bots`) per active training map. `0` disables.
+    pub target_per_map: usize,
+    /// Seconds to wait after the last real player leaves a training map before despawning its bots.
+    pub grace_secs: u64,
+    /// Minimum seconds between idle near-chat lines on the same map.
+    pub map_chat_cooldown_secs: u64,
+    /// Minimum seconds between idle near-chat lines from the same bot.
+    pub bot_chat_cooldown_secs: u64,
+    /// Minimum seconds between event-reaction near-chat lines from the same bot.
+    pub event_chat_cooldown_secs: u64,
+}
+
+impl Default for MapFillerConfig {
+    fn default() -> Self {
+        Self {
+            target_per_map: 0,
+            grace_secs: 60,
+            map_chat_cooldown_secs: 60,
+            bot_chat_cooldown_secs: 120,
+            event_chat_cooldown_secs: 30,
+        }
+    }
+}
+
+impl MapFillerConfig {
+    /// Validate invariants for ephemeral map-filler bots.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.target_per_map > MAX_MAP_FILLER_TARGET {
+            return Err(ConfigError::Invalid(format!(
+                "map_filler.target_per_map ({}) cannot exceed {MAX_MAP_FILLER_TARGET}",
+                self.target_per_map
+            )));
+        }
+        Ok(())
+    }
+
+    /// Apply `JX_MAP_BOTS_TARGET` env override when present.
+    pub fn with_env_override(mut self) -> Self {
+        if let Ok(raw) = std::env::var("JX_MAP_BOTS_TARGET") {
+            if let Ok(val) = raw.trim().parse::<usize>() {
+                self.target_per_map = val.min(MAX_MAP_FILLER_TARGET);
+            }
+        }
+        self
+    }
+}
+
 /// Top-level `data/simbot/config.json` schema.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -62,6 +116,7 @@ pub struct SimbotConfig {
     pub allow_ks_in_pk: bool,
     /// Enable autonomous PvP in fight zones. Disabled by default.
     pub pk_ai_enabled: bool,
+    pub map_filler: MapFillerConfig,
     pub event_log: EventLogConfig,
     pub chat_events: ChatEventsConfig,
     pub llm: LlmChatConfig,
@@ -88,6 +143,7 @@ impl Default for SimbotConfig {
             overload_ms: 25.0,
             allow_ks_in_pk: false,
             pk_ai_enabled: false,
+            map_filler: MapFillerConfig::default(),
             event_log: EventLogConfig::default(),
             chat_events: ChatEventsConfig::default(),
             llm: LlmChatConfig::default(),
@@ -164,6 +220,7 @@ impl SimbotConfig {
         if self.quests.stuck_minutes == 0 || self.quests.da_tau.types.iter().any(|t| !(1..=6).contains(t)) {
             return Err(ConfigError::Invalid("quests.stuck_minutes must be > 0 and quests.da_tau.types within 1..=6".to_string()));
         }
+        self.map_filler.validate()?;
         self.llm.validate()?;
         self.economy.validate()?;
         for band in &self.train_maps {

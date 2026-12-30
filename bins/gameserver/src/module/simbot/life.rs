@@ -298,6 +298,29 @@ impl Life {
 
     pub fn heard(&mut self, _bot: u32, _lines: &[ServerLine]) {}
 
+    /// Simplified grinding step for ephemeral map-filler bots on their assigned training map.
+    /// Reuses combat, buffs/auras, dialog cleanup, and gentle patrol around `home_spot`.
+    pub(super) fn hunt_map_filler(&mut self, scene: &Scene, me: &mut Me, home_spot: (i32, i32)) -> Act {
+        let close = self.close_menus(scene, me);
+        if close != Act::Pass {
+            return close;
+        }
+        let hunted = self.hunt(scene, me);
+        if hunted != Act::Pass {
+            return hunted;
+        }
+        let dist = scene_dist(me.role.x, me.role.y, home_spot.0, home_spot.1);
+        if dist > 220.0 {
+            let reach = me.reach(scene.now);
+            match self.walker.step(scene.world, me.bot.bot_id, me.at(), home_spot, reach) {
+                WalkStep::Move { x, y, dir } => return Act::Cmd(run_to(x, y, dir)),
+                WalkStep::Searching => return Act::Wait,
+                WalkStep::Arrived | WalkStep::PathNotFound => {}
+            }
+        }
+        stand_line(me.role).map_or(Act::Wait, Act::Cmd)
+    }
+
     /// The next command of a bot.
     pub fn decide(&mut self, scene: &Scene, me: &mut Me) -> Act {
         match self.next_act(scene, me) {

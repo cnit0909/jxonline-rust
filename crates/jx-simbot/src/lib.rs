@@ -34,8 +34,9 @@ pub use chat::{ChatContext, ChatVars, ChatVarsOwned, TemplateChatEngine};
 pub use chatter::{ChatEventsConfig, EventChat, News};
 pub use config::{
     ActivitiesConfig, ArchetypeConfig, BlockedOptionRule, ConfigError, DaTauConfig, EconomyConfig,
-    GoldenBossConfig, LlmChatConfig, PldConfig, QuestsConfig, SimbotConfig, StallAnchor,
-    StallCatalogItem, StallsConfig, TongKimConfig, TrainMapBand,
+    GoldenBossConfig, LlmChatConfig, MapFillerConfig, PldConfig, QuestsConfig, SimbotConfig,
+    StallAnchor, StallCatalogItem, StallsConfig, TongKimConfig, TrainMapBand,
+    MAX_MAP_FILLER_TARGET,
 };
 pub use llm_chat::{
     build_shxt_prompt, sanitize_llm_line, ChatProvider, ChatProviderStats, LlmChatProvider,
