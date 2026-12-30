@@ -240,6 +240,15 @@ pub fn archetype_for_path(path: &CompanionPath, tables: &crate::player::PlayerTa
     }
 }
 
+/// Relocate an ephemeral map-filler bot back onto its training map after firing its bound
+/// `Thần Hành Phù` when the map/cave has no `shenxingfu.lua` menu entry.
+pub fn relocate_after_talisman(world: &World, role: &mut Role, dest: (i32, i32, i32)) {
+    (role.world, role.x, role.y) = dest;
+    role.dialog = None;
+    role.stats.set_fight_state(1);
+    let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, role);
+}
+
 /// Ensure a map-filler bot holds healthy HP (40) and MP (20) potion stacks for its level.
 pub fn top_up_potions(role: &mut Role, world: &World) {
     let pot_level = (role.stats.level / 20 + 1).clamp(1, 5);

@@ -682,12 +682,11 @@ impl MapFillerState {
                         let old_world = role.world;
                         let spot = pick_spawn_spot(world, bot.home_world, &npcs, &[], now ^ u64::from(bot.bot_id));
                         bot.home_spot = spot;
-                        role.world = bot.home_world;
-                        role.x = spot.0;
-                        role.y = spot.1;
-                        role.dialog = None;
-                        role.stats.set_fight_state(1);
-                        let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, role);
+                        super::map_filler_build::relocate_after_talisman(
+                            world,
+                            role,
+                            (bot.home_world, spot.0, spot.1),
+                        );
                         if old_world != bot.home_world {
                             fallback_warps.push((bot.account.clone(), old_world));
                         }
