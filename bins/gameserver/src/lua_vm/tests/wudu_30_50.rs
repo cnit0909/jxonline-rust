@@ -54,29 +54,30 @@ fn wudu_650_level_30_to_50_real_scripts() {
         run_script(&root, &tables, &worlds, script, callback, p)
             .unwrap_or_else(|e| panic!("{script} {callback}: {e}"))
     };
+    let loot = |p: &mut ScriptPlayerView, script: &str, item: u16| {
+        for _ in 0..300 {
+            call(p, script, "OnDeath");
+            if p.stats.quest_item_count(item) > 0 {
+                break;
+            }
+        }
+        assert_eq!(p.stats.quest_item_count(item), 1, "item {item}");
+    };
     let menu = call(&mut player, DO_DI, "main");
     assert!(format!("{:?}", menu.dialog).contains("L30_get"));
     call(&mut player, DO_DI, "L30_get");
     call(&mut player, DO_DI, "L30_get_yes");
     assert_eq!(player.stats.tasks[&10], 30 * 256 + 10);
-    for _ in 0..200 {
-        call(&mut player, BAN_TAC, "OnDeath");
-        if player.stats.quest_item_count(87) > 0 {
-            break;
-        }
-    }
-    assert_eq!(player.stats.quest_item_count(87), 1);
+    loot(&mut player, BAN_TAC, 87);
+    player.stats.remove_test_quest_item(87);
+    loot(&mut player, BAN_TAC, 87);
     call(&mut player, DO_DI, "main");
     call(&mut player, DO_DI, "L30_step1");
     assert_eq!(player.stats.tasks[&10], 30 * 256 + 20);
     assert_eq!(player.stats.quest_item_count(87), 0);
-    for _ in 0..200 {
-        call(&mut player, BAN_TAC_DAU_MUC, "OnDeath");
-        if player.stats.quest_item_count(221) > 0 {
-            break;
-        }
-    }
-    assert_eq!(player.stats.quest_item_count(221), 1);
+    loot(&mut player, BAN_TAC_DAU_MUC, 221);
+    player.stats.remove_test_quest_item(221);
+    loot(&mut player, BAN_TAC_DAU_MUC, 221);
     call(&mut player, DO_DI, "main");
     assert_eq!(player.stats.tasks[&10], 40 * 256);
     assert_eq!(player.stats.quest_item_count(221), 0);
@@ -117,13 +118,13 @@ fn wudu_650_level_30_to_50_real_scripts() {
     call(&mut player, MERCHANT, "yes");
     assert_eq!(player.stats.cash, 0);
     assert_eq!(player.stats.quest_item_count(142), 1);
-    for _ in 0..300 {
-        call(&mut player, MANG_XA, "OnDeath");
-        if player.stats.quest_item_count(143) > 0 {
-            break;
-        }
-    }
-    assert_eq!(player.stats.quest_item_count(143), 1);
+    loot(&mut player, MANG_XA, 143);
+    assert_eq!(player.stats.quest_item_count(142), 0);
+    player.stats.remove_test_quest_item(143);
+    player.stats.cash = 200;
+    call(&mut player, MERCHANT, "main");
+    call(&mut player, MERCHANT, "yes");
+    loot(&mut player, MANG_XA, 143);
     assert_eq!(player.stats.quest_item_count(142), 0);
     call(&mut player, VAN_BAT_TA, "main");
     call(&mut player, VAN_BAT_TA, "main2");
@@ -149,13 +150,9 @@ fn wudu_650_level_30_to_50_real_scripts() {
     assert_eq!(player.stats.tasks[&10], 50 * 256 + 10);
     call(&mut player, LUU_KHAU, "OnDeath");
     assert_eq!(player.stats.tasks[&10], 50 * 256 + 20);
-    for _ in 0..200 {
-        call(&mut player, CUONG_DAO, "OnDeath");
-        if player.stats.quest_item_count(88) > 0 {
-            break;
-        }
-    }
-    assert_eq!(player.stats.quest_item_count(88), 1);
+    loot(&mut player, CUONG_DAO, 88);
+    player.stats.remove_test_quest_item(88);
+    loot(&mut player, CUONG_DAO, 88);
     call(&mut player, THANG_BAT, "main");
     assert_eq!(player.stats.tasks[&10], 60 * 256);
     assert_eq!(player.stats.quest_item_count(88), 0);
