@@ -76,6 +76,7 @@ const MAX_MAP_BOTS_Y: usize = 30;
 #[derive(Resource, Clone, Debug)]
 pub struct TestToolState {
     pub open: bool,
+    pub is_admin: bool,
     pub tab: TestToolTab,
     pub faction_idx: usize,
     pub map_bots_y: usize,
@@ -89,6 +90,7 @@ impl Default for TestToolState {
     fn default() -> Self {
         Self {
             open: false,
+            is_admin: false,
             tab: TestToolTab::Character,
             faction_idx: 0,
             map_bots_y: 0,
@@ -122,8 +124,27 @@ impl TestToolState {
         }
     }
 
-    /// Consume server lines owned by the admin tool (`ok test_tool map_bots <Y> active=<N>`).
+    pub fn reset_session(&mut self) {
+        if self.open || self.is_admin || !self.status.is_empty() {
+            self.open = false;
+            self.is_admin = false;
+            self.map_bots_queried = false;
+            self.status.clear();
+            self.dirty = true;
+        }
+    }
+
+    /// Consume server lines owned by the admin tool (`admin_flag 0|1`, `ok test_tool map_bots <Y> active=<N>`).
     pub fn handle_line(&mut self, line: &str) -> bool {
+        if let Some(rest) = line.strip_prefix("admin_flag ") {
+            let next = rest.trim() == "1";
+            self.is_admin = next;
+            if !next && self.open {
+                self.open = false;
+                self.dirty = true;
+            }
+            return true;
+        }
         if let Some(rest) = line.strip_prefix("ok test_tool map_bots ") {
             let mut parts = rest.split_whitespace();
             if let Some(y) = parts.next().and_then(|v| v.parse::<usize>().ok()) {
@@ -226,9 +247,7 @@ fn handle_test_tool_input(
         }
     }
     if !form.in_game {
-        if state.open {
-            state.close();
-        }
+        state.reset_session();
         return;
     }
 
@@ -619,5 +638,19 @@ mod tests {
         assert_eq!(s.tab_bar().active, 0);
         s.tab = TestToolTab::Monster;
         assert_eq!(s.tab_bar().active, 3);
+    }
+
+    #[test]
+    fn admin_flag_updates_visibility_and_closes_when_revoked() {
+        let mut s = TestToolState::default();
+        assert!(!s.is_admin);
+        assert!(s.handle_line("admin_flag 1"));
+        assert!(s.is_admin);
+        s.toggle();
+        assert!(s.open);
+        assert!(s.handle_line("admin_flag 0"));
+        assert!(!s.is_admin);
+        assert!(!s.open);
+        assert!(!s.handle_line("other_line 1"));
     }
 }
