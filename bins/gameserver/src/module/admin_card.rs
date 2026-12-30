@@ -153,9 +153,13 @@ impl ServerModule for AdminCardModule {
         reply
     }
 
-    fn on_enter(&self, _world: &World, role: &mut Role, _account: &str) -> bool {
+    fn on_enter(&self, world: &World, role: &mut Role, account: &str) -> bool {
         if matches!(&role.dialog, Some(ActiveDialog::Module(dialog)) if dialog.module == ID) {
             role.dialog = None;
+        }
+        if !role.is_simbot {
+            let flag = u8::from(is_admin(&world.modules, account));
+            role.pending_events.push(format!("admin_flag {flag}"));
         }
         // Replaced by the in-game `Công cụ thử` panel (`test_tool` command).
         // `issue()` remains available for explicit callers/tests.
@@ -1299,11 +1303,49 @@ fn handle_test_tool(world: &World, call: &Call) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::GOLD_SETS;
+    use super::{set_admins, AdminCardModule, GOLD_SETS};
+    use crate::listen::new_simbot_test_world;
+    use crate::module::ServerModule;
+    use jx_role::starter_role_data;
 
     #[test]
     fn gold_admin_menu_keeps_five_piece_dinh_quoc_only() {
         assert!(GOLD_SETS.iter().any(|&(_, id)| id == 33));
         assert!(!GOLD_SETS.iter().any(|&(_, id)| id == 32));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn on_enter_emits_admin_flag_for_real_players_only() {
+        let host = crate::module::simbot::SimbotHost::from_config_path(
+            std::env::temp_dir().join("jx-admin-flag-test-no-config.json"),
+        );
+        let world = new_simbot_test_world(host);
+        set_admins(&world.modules, &["gm_acc"]);
+        let module = AdminCardModule::default();
+        let make_role = |acct: &str, is_simbot: bool| {
+            let data = starter_role_data(acct, "Tester", 0, 0, world.spawn_world);
+            let mut role = crate::listen::Role::from_role_data(
+                &data,
+                &world.player_tables,
+                &world.item_catalog,
+                &world.obstacles,
+                (world.spawn_world, world.spawn_x, world.spawn_y),
+            );
+            role.is_simbot = is_simbot;
+            role
+        };
+
+        let mut admin_role = make_role("gm_acc", false);
+        assert!(!module.on_enter(&world, &mut admin_role, "gm_acc"));
+        assert_eq!(admin_role.pending_events, vec!["admin_flag 1"]);
+
+        let mut normal_role = make_role("player_acc", false);
+        assert!(!module.on_enter(&world, &mut normal_role, "player_acc"));
+        assert_eq!(normal_role.pending_events, vec!["admin_flag 0"]);
+
+        let mut bot_role = make_role("simbot:1", true);
+        assert!(!module.on_enter(&world, &mut bot_role, "simbot:1"));
+        assert!(bot_role.pending_events.is_empty());
     }
 }

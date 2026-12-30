@@ -1562,6 +1562,7 @@ struct NetExtras<'w> {
     lines: ResMut<'w, module::ModuleLines>,
     modules: Res<'w, module::ModulesOn>,
     net_health: ResMut<'w, hud_ui::NetHealth>,
+    test_tool: ResMut<'w, test_tool_ui::TestToolState>,
 }
 
 fn network(
@@ -1595,6 +1596,7 @@ fn network(
         mut lines,
         modules,
         mut net_health,
+        mut test_tool,
     } = extras;
     let now_s = time.elapsed_secs_f64();
     let rx = net.rx.lock().unwrap();
@@ -1637,6 +1639,9 @@ fn network(
             continue;
         }
         if view_equip.handle_line(&msg) {
+            continue;
+        }
+        if test_tool.handle_line(&msg) {
             continue;
         }
         if team.handle_line(&msg) {
