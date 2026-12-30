@@ -36,7 +36,7 @@ fn task_val(p: &ScriptPlayerView, id: i32) -> i32 {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn killer_quest_accept_and_complete_all_tiers_20_to_90() {
     let root = DataRoot::open("../../data/server").expect("cần data/server đã chuẩn bị");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let worlds = HashMap::new();
 
     for (idx, tier) in (20..=90).step_by(10).enumerate() {
@@ -123,7 +123,7 @@ fn killer_quest_accept_and_complete_all_tiers_20_to_90() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn killer_daily_limit_blocks_at_8_and_resets_next_day() {
     let root = DataRoot::open("../../data/server").expect("cần data/server đã chuẩn bị");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let worlds = HashMap::new();
     let mut p = make_player(&tables, "DailyTest", 55);
 
@@ -157,7 +157,7 @@ fn killer_daily_limit_blocks_at_8_and_resets_next_day() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn killer_party_completes_matching_members() {
     let root = DataRoot::open("../../data/server").expect("cần data/server đã chuẩn bị");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let worlds = HashMap::new();
 
     let mut leader = make_player(&tables, "Leader", 60);
@@ -218,8 +218,8 @@ fn killer_party_completes_matching_members() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn killer_compose_five_tokens_into_one_scroll() {
     let root = DataRoot::open("../../data/server").expect("cần data/server đã chuẩn bị");
-    let tables = PlayerTables::load(&root);
-    let catalog = ItemCatalog::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
     let worlds = HashMap::new();
 
     let mut p = make_player(&tables, "Crafter", 90);
@@ -283,7 +283,7 @@ end
     )
     .unwrap();
     let root = DataRoot::open(&dir).expect("open temp DataRoot");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let worlds = HashMap::new();
     let mut p = make_player(&tables, "ParamTester", 20);
     let _guard = push_npc_info(HashMap::new());

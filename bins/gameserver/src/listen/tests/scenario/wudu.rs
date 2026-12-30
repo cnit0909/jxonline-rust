@@ -70,9 +70,14 @@ fn scenario_wudu_zones_and_orbit_384_331() {
     assert_eq!(s384.missle_move_kind, 3);
     assert_eq!(s384.missles_form, 7, "384 is AtFirer (MisslesForm=7) -> RelativePosType=2");
     sc.with_role_mut("wd", |r| {
-        let mut w = ItemCatalog::make_sect_gold_weapons("五毒教", &mut || 601).remove(0);
-        w.particular = 1; // Đao required for skill 384
-        r.stats.equipped[2] = Some(w);
+        r.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 601,
+            detail: 0,
+            particular: 1,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        });
         r.stats.mana = 10_000;
         r.reset_action_timers();
     });

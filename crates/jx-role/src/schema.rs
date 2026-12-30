@@ -150,23 +150,6 @@ fn default_portals() -> i32 {
     0
 }
 
-/// Map normalized or Chinese faction name to `magic_requiremenpai` (39) ID (`0..=9`).
-pub fn faction_id_from_str(faction: &str) -> Option<u8> {
-    match faction {
-        "少林派" | "shaolin" | "thieulam" => Some(0),
-        "天王帮" | "tianwang" | "thienvuong" => Some(1),
-        "唐门" | "tangmen" | "duongmon" => Some(2),
-        "五毒教" | "wudu" | "ngudoc" => Some(3),
-        "峨嵋派" | "emei" | "ngami" => Some(4),
-        "翠烟门" | "cuiyan" | "thuyyen" => Some(5),
-        "丐帮" | "gaibang" | "caibang" => Some(6),
-        "天忍教" | "tianren" | "thiennhan" => Some(7),
-        "武当派" | "wudang" | "vodang" => Some(8),
-        "昆仑派" | "kunlun" | "conlon" => Some(9),
-        _ => None,
-    }
-}
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SkillStateData {
     pub skill_id: u16,
@@ -260,20 +243,14 @@ impl TongData {
     }
 }
 
-/// Default friend group name (`KPlayerChat::Release` `0x081de8c7`, SHXT `"Hảo hữu"`).
-pub const DEFAULT_FRIEND_GROUP: &str = "Hảo hữu";
 /// Maximum queued offline whisper messages per recipient (`#754`).
 pub const MAX_OFFLINE_WHISPERS: usize = 50;
-
-fn default_friend_group() -> String {
-    DEFAULT_FRIEND_GROUP.to_string()
-}
 
 /// One entry in a player's friend list (`CChatFriend` in `KPlayerChat`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FriendEntry {
     pub name: String,
-    #[serde(default = "default_friend_group")]
+    #[serde(default)]
     pub group: String,
 }
 

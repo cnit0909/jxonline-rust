@@ -34,8 +34,8 @@ fn admin_card_redeems_rewards_through_game_commands() {
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -145,7 +145,7 @@ fail admin_card_denied
     }
 
     for detail in 0..10 {
-        let blue = world.item_catalog.make_card_blue(detail, 1, 100 + u32::from(detail)).unwrap();
+        let blue = world.item_catalog.roll_random_blue(detail, 10, 1, 100 + u32::from(detail)).unwrap();
         assert_eq!(blue.quality, 1);
         assert_eq!(blue.detail, u16::from(detail));
     }
@@ -280,7 +280,7 @@ fail admin_card_denied
 fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let root = DataRoot::open(path).expect("server data");
-    let npc_templates = NpcTemplateTable::load(&root);
+    let npc_templates = jx_legacy_loader::load_npc_templates(&root);
     let world = World {
         accounts: Default::default(),
         spawn_world: 53,
@@ -297,8 +297,8 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -610,8 +610,8 @@ fn server_jump_raycast_leaps_jumpfly_and_stops_at_normal_wall() {
 fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
-    let tables = PlayerTables::load(&root);
-    let catalog = ItemCatalog::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
 
     let mut role = Role {
         name: "Huy".into(),
@@ -711,8 +711,8 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
 fn role_data_roundtrip_preserves_horse_slot_10() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
-    let tables = PlayerTables::load(&root);
-    let catalog = ItemCatalog::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
 
     let mut role = Role {
         name: "Huy".into(),
@@ -992,10 +992,13 @@ fn zero_ne4_ring_cast_uses_resolved_layout_and_weapon_gate() {
         stats.skills = vec![PlayerSkill { id: 141, level: 10, exp: 0 }];
         stats.mana = 500;
         stats.fight_state = 0;
-        stats.equipped[2] = particular.map(|particular| {
-            let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
-            weapon.particular = particular;
-            weapon
+        stats.equipped[2] = particular.map(|particular| crate::item::ItemInstance {
+            uid: 1,
+            detail: 0,
+            particular,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
         });
     };
     equip(None);
@@ -1177,8 +1180,8 @@ pub(crate) fn world_with_role(acct: &str) -> Option<World> {
 }
 
 fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
-    let player_tables = PlayerTables::load(&root);
-    let item_catalog = ItemCatalog::load(&root);
+    let player_tables = jx_legacy_loader::load_player_tables(&root);
+    let item_catalog = jx_legacy_loader::load_item_catalog(&root);
     let data = jx_role::starter_role_data(acct, "Tester", 1, 0, 53);
     let role = Role::from_role_data(&data, &player_tables, &item_catalog, &HashMap::new(), (53, 1, 1));
     let account = Account { password: String::new(), role: Some(role), active_session: Some(1) };
@@ -1211,7 +1214,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        gold_templates: NpcGoldTemplateTable::load(&root),
+        gold_templates: jx_legacy_loader::load_npc_gold_templates(&root),
         npc_templates: Default::default(),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
@@ -1255,7 +1258,14 @@ fn issue282_skill_accuracy_survives_gear_swap_for_projectile_and_pk() {
         add_role(&world, "defender", "");
         let tables = &world.player_tables;
         let skill = tables.skill_def(id).unwrap();
-        let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+        let mut weapon = crate::item::ItemInstance {
+            uid: 1,
+            detail: 0,
+            particular: 3,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        };
         weapon.attack_rating_pct = 0;
         weapon.magic = vec![crate::item::MagicLine { attr_id: 56, val: 100, param3: 0 }];
         let (rating, eval) = {
@@ -1435,8 +1445,17 @@ fn fill(world: &World, box_room: bool, items: &[(u32, u8, u8, u8, u8, u8)]) {
     let room = if box_room { &mut role.stats.store_box } else { &mut role.stats.bag };
     room.clear();
     for &(uid, width, height, grid_tab, grid_x, grid_y) in items {
-        let mut it = ItemCatalog::make_horse(uid, "x", 1, "a.spr");
-        (it.width, it.height, it.grid_tab, it.grid_x, it.grid_y) = (width, height, grid_tab, grid_x, grid_y);
+        let it = crate::item::ItemInstance {
+            uid,
+            name: "x".into(),
+            detail: 10,
+            width,
+            height,
+            grid_tab,
+            grid_x,
+            grid_y,
+            ..Default::default()
+        };
         room.push(it);
     }
 }
@@ -1559,8 +1578,14 @@ fn a_worn_item_goes_to_the_asked_cell_or_stays_worn() {
     let Some(world) = world_with_role("acc") else { return };
     let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
     let wear = || {
-        let mut it = ItemCatalog::make_horse(50, "x", 1, "a.spr");
-        (it.width, it.height) = (2, 2);
+        let it = crate::item::ItemInstance {
+            uid: 50,
+            name: "x".into(),
+            detail: 10,
+            width: 2,
+            height: 2,
+            ..Default::default()
+        };
         world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().stats.equipped[10] = Some(it);
     };
     let worn = || world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.equipped[10].is_some();
@@ -1829,8 +1854,8 @@ fn quickbar_supports_magicscript_rejects_invalid_and_duplicates_and_swaps_or_cle
 fn transitioning_from_safe_zone_to_map_without_safe_zones_enables_fight_state() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
-    let tables = PlayerTables::load(&root);
-    let catalog = crate::item::ItemCatalog::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
     let obs = HashMap::new();
     let mut role = Role::from_role_data(
         &jx_role::starter_role_data("acc", "tester", 1, 0, 174),
@@ -3816,9 +3841,14 @@ fn melee_318_fires_two_independent_strikes_and_spends_mana_once_318() {
         role.stats.fight_state = 1;
         role.reset_action_timers();
         if weapon >= 0 {
-            let mut w = ItemCatalog::make_sect_gold_weapons("少林派", &mut || 1).remove(0);
-            w.particular = weapon as u16;
-            role.stats.equipped[2] = Some(w);
+            role.stats.equipped[2] = Some(crate::item::ItemInstance {
+                uid: 1,
+                detail: 0,
+                particular: weapon as u16,
+                min_dmg: 85,
+                max_dmg: 145,
+                ..Default::default()
+            });
         } else {
             role.stats.equipped[2] = None;
         }
@@ -3933,9 +3963,14 @@ fn cast_spread_angles_and_level_params_336() {
             role.stats.mana = 500;
             role.stats.fight_state = 1;
             role.reset_action_timers();
-            let mut w = ItemCatalog::make_sect_gold_weapons("丐帮", &mut || 1).remove(0);
-            w.particular = weapon.max(0) as u16;
-            role.stats.equipped[2] = Some(w);
+            role.stats.equipped[2] = Some(crate::item::ItemInstance {
+                uid: 1,
+                detail: 0,
+                particular: weapon.max(0) as u16,
+                min_dmg: 85,
+                max_dmg: 145,
+                ..Default::default()
+            });
         }
         let mut acct = Some("acc".to_string());
         let resp = command("cast 125", &mut acct, 1, &world);
@@ -3984,10 +4019,14 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
         role.stats.mana = 500;
         role.stats.skills.push(crate::player::PlayerSkill { id: 339, level: 10, exp: 0 });
         if eqt >= 0 {
-            let mut w = ItemCatalog::make_sect_gold_weapons("唐门", &mut || 1).remove(0);
-            w.detail = (eqt / 100) as u16;
-            w.particular = (eqt % 100) as u16;
-            role.stats.equipped[2] = Some(w);
+            role.stats.equipped[2] = Some(crate::item::ItemInstance {
+                uid: 1,
+                detail: (eqt / 100) as u16,
+                particular: (eqt % 100) as u16,
+                min_dmg: 85,
+                max_dmg: 145,
+                ..Default::default()
+            });
         }
     }
     make_player(&world, "victim", FLY_ORIGIN.0 + 120, FLY_ORIGIN.1, 1, 0, 1);
@@ -4190,10 +4229,14 @@ fn ground_cast_target_only_and_skillexp_roll_358() {
         role.stats.mana_max = 500;
         role.stats.skills.push(crate::player::PlayerSkill { id: free_id, level: 1, exp: 0 });
         if eqt >= 0 {
-            let mut w = ItemCatalog::make_sect_gold_weapons("唐门", &mut || 1).remove(0);
-            w.detail = (eqt / 100) as u16;
-            w.particular = (eqt % 100) as u16;
-            role.stats.equipped[2] = Some(w);
+            role.stats.equipped[2] = Some(crate::item::ItemInstance {
+                uid: 1,
+                detail: (eqt / 100) as u16,
+                particular: (eqt % 100) as u16,
+                min_dmg: 85,
+                max_dmg: 145,
+                ..Default::default()
+            });
         }
     }
     let rx = listen_to_pushes(&world);
@@ -4279,10 +4322,14 @@ fn skill_release_delay_matches_is_reach_frame_60() {
         role.stats.mana_max = 500;
         role.reset_action_timers();
         role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: 2, exp: 0 });
-        let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
-        w.detail = 0;
-        w.particular = 1;
-        role.stats.equipped[2] = Some(w);
+        role.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 1,
+            detail: 0,
+            particular: 1,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        });
     }
     let resp = command(&format!("cast 362 {tx} {ty}"), &mut acct, 1, &world);
     assert!(resp.contains("ok cast 362"), "resp={resp}");
@@ -4370,10 +4417,14 @@ fn tianren_362_vanish_event_spawns_363_at_missile_pos_266() {
             role.stats.skills.retain(|s| s.id != 362);
             role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: skill_lv, exp: 0 });
             // Equip a blade (detail=0, particular=1) so EqtLimit=1 passes for 362.
-            let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
-            w.detail = 0;
-            w.particular = 1;
-            role.stats.equipped[2] = Some(w);
+            role.stats.equipped[2] = Some(crate::item::ItemInstance {
+                uid: 1,
+                detail: 0,
+                particular: 1,
+                min_dmg: 85,
+                max_dmg: 145,
+                ..Default::default()
+            });
         }
         let resp = command(&format!("cast 362 {tx} {ty}"), &mut acct, 1, &world);
         assert!(resp.contains("ok cast 362"), "lv={skill_lv} resp={resp}");
@@ -4426,10 +4477,14 @@ fn targeted_cast_tracks_moving_npc_at_release_frame_60() {
         role.stats.mana_max = 500;
         role.reset_action_timers();
         role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: 2, exp: 0 });
-        let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
-        w.detail = 0;
-        w.particular = 1;
-        role.stats.equipped[2] = Some(w);
+        role.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 1,
+            detail: 0,
+            particular: 1,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        });
     }
     let rx = listen_to_pushes(&world);
     let mut acct = Some("acc".to_string());
@@ -4760,7 +4815,7 @@ fn social_friends_groups_blacklist_enemy_presence_relog_727() {
         let accounts = world.accounts.lock().unwrap();
         assert_eq!(
             accounts["acct_a"].role.as_ref().unwrap().stats.social.friends[0].group,
-            jx_role::DEFAULT_FRIEND_GROUP
+            crate::social::DEFAULT_FRIEND_GROUP
         );
     }
 
@@ -4850,9 +4905,14 @@ fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
     let mut accounts = world.accounts.lock().unwrap();
     let mut attacker = accounts.remove("atk").unwrap().role.unwrap();
     let mut defender = accounts.remove("def").unwrap().role.unwrap();
-    let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
-    weapon.detail = 0;
-    weapon.magic.clear();
+    let weapon = crate::item::ItemInstance {
+        uid: 1,
+        detail: 0,
+        particular: 3,
+        min_dmg: 85,
+        max_dmg: 145,
+        ..Default::default()
+    };
     let verify = |attacker: &mut Role, defender: &mut Role, id, expected, base| {
         let root = world.root.lock().unwrap();
         let eval = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
@@ -5123,8 +5183,8 @@ end
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -5265,8 +5325,8 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -5857,8 +5917,8 @@ end
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -6127,8 +6187,8 @@ end
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -6218,12 +6278,13 @@ fn shop_sell_475_partial_stack_validation_and_rounding() {
     let Some(world) = world_with_role("acc_sell") else { return };
     let mut acct = Some("acc_sell".to_string());
 
-    let make_stack = |uid: u32, price: i32, count: u16| {
-        let mut it = ItemCatalog::make_horse(uid, "Thuốc thử", 1, "a.spr");
-        it.genre = 1;
-        it.price = price;
-        it.count = count;
-        it
+    let make_stack = |uid: u32, price: i32, count: u16| crate::item::ItemInstance {
+        uid,
+        name: "Thuốc thử".into(),
+        genre: 1,
+        price,
+        count,
+        ..Default::default()
     };
 
     // 0) shop_open advertises sell_qty=1
@@ -6319,12 +6380,13 @@ fn shop_sell_475_blocks_trading_lost_shop_and_cash_overflow() {
     let Some(_peer_world) = world_with_role("acc_sell_peer") else { return };
     let _ = _peer_world;
 
-    let add_stack = || {
-        let mut it = ItemCatalog::make_horse(201, "Thuốc quý", 1, "a.spr");
-        it.genre = 1;
-        it.price = 100;
-        it.count = 5;
-        it
+    let add_stack = || crate::item::ItemInstance {
+        uid: 201,
+        name: "Thuốc quý".into(),
+        genre: 1,
+        price: 100,
+        count: 5,
+        ..Default::default()
     };
 
     // 1) Cash overflow must not reduce stack or change cash.
@@ -6545,8 +6607,8 @@ end
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -6796,8 +6858,8 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -6978,8 +7040,8 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),

@@ -8,7 +8,7 @@ fn uk2n_passive_speed_applies_once_without_weapon_gate() {
         return;
     }
     let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/uk2n")).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut stats = CharacterStats::new_wood(&tables);
     let run_speed = stats.run_speed;
     assert!(tables.skill_def(252).unwrap().check_weapon(-1).is_err());
@@ -67,7 +67,7 @@ mod wudu_enrollment;
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
     use crate::player::PlayerSkill;
     let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gwc4")).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut stats = CharacterStats::new_wood(&tables);
     stats.skills = vec![
         PlayerSkill { id: 131, level: 3, exp: 0 },
@@ -86,7 +86,7 @@ fn gwc4_passive_skills_remain_active_across_weapon_swaps() {
     };
     // Per `KSkill::Cast` -> `CastPassivitySkill` (`0x08100ab0`), passive skills are not dropped by EqtLimit.
     assert_eq!(ids(&stats), [131, 132, 252]);
-    let mut spear = crate::item::ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    let mut spear = crate::item::ItemInstance { uid: 1, detail: 0, particular: 3, min_dmg: 85, max_dmg: 145, ..Default::default() };
     assert_eq!((spear.detail, spear.particular), (0, 3));
     stats.equipped[2] = Some(spear.clone());
     assert_eq!(ids(&stats), [131, 132, 252]);
@@ -106,12 +106,10 @@ fn gwc4_add_physics_damage_p_filters_by_param3_while_deadly_and_ar_always_apply(
         return;
     }
     let (root, mut tables, mut stats) = gwc4_fixture();
-    let spear = crate::item::ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    let spear = crate::item::ItemInstance { uid: 1, detail: 0, particular: 3, min_dmg: 85, max_dmg: 145, ..Default::default() };
     let mut ranged_spear = spear.clone();
     ranged_spear.detail = 1;
-    let blade = crate::item::ItemCatalog::make_sect_gold_weapons("少林派", &mut || 2)
-        .into_iter()
-        .next();
+    let blade = Some(crate::item::ItemInstance { uid: 2, detail: 0, particular: 1, min_dmg: 85, max_dmg: 145, ..Default::default() });
     for (weapon, expected_bonus) in [
         (None, 6),              // 131 (param3=6) applies; 132 addphysicsdamage_p (param3=3) skipped
         (Some(spear), 26),      // 131 (+6) + 132 (+20) apply with melee spear (code 3)
@@ -139,7 +137,7 @@ fn gwc4_add_physics_damage_p_filters_by_param3_while_deadly_and_ar_always_apply(
     for id in [131, 132] {
         tables.skills.get_mut(&id).unwrap().lvl_set_script.clear();
     }
-    stats.equipped[2] = crate::item::ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).pop();
+    stats.equipped[2] = Some(crate::item::ItemInstance { uid: 1, detail: 0, particular: 3, min_dmg: 85, max_dmg: 145, ..Default::default() });
     let learned = stats.skills_with_equip_bonus(&tables);
     let hit = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
         &root, Some(&tables), &learned, tables.skill_def(135), 135, 100, 10, 0,
@@ -152,7 +150,7 @@ fn gwc4_add_physics_damage_p_filters_by_param3_while_deadly_and_ar_always_apply(
 #[test]
 fn cxxc_ladder_validates_board_ids_in_lua() {
     let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cxxc")).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut player = ScriptPlayerView {
         name: "Thiếu hiệp".into(),
         team: ScriptTeamView::default(),
@@ -183,7 +181,7 @@ fn zero_ne4_outer_damage_uses_independent_skill_attributes() {
         return;
     }
     let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/0ne4")).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     for (id, coefficient, uses_ar, bonuses) in [
         (135, 2, false, (0, 0, 0)),
         (141, 3, false, (7, 0, 0)),
@@ -209,9 +207,9 @@ fn rpek_fire_sources_and_enhancement_are_separate() {
         return;
     }
     let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rpek")).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut stats = CharacterStats::new_wood(&tables);
-    let mut weapon = crate::item::ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+    let mut weapon = crate::item::ItemInstance { uid: 1, detail: 0, particular: 3, min_dmg: 85, max_dmg: 145, ..Default::default() };
     weapon.magic = vec![crate::item::MagicLine { attr_id: 162, val: 20, param3: 0 }];
     stats.equipped[2] = Some(weapon);
     stats.set_aura_bonus(913, AuraStateBonus {
@@ -256,7 +254,7 @@ fn team_view_values_match_spec_r9() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn lua_team_functions_and_leave_team() {
     let Some(base) = server_data() else { return };
-    let tables = PlayerTables::load(&base);
+    let tables = jx_legacy_loader::load_player_tables(&base);
     let dir = std::env::temp_dir().join(format!("jx_team_lua_{}", std::process::id()));
     std::fs::create_dir_all(dir.join("script")).unwrap();
     std::fs::write(
@@ -302,7 +300,7 @@ fn server_data() -> Option<DataRoot> {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tangmen_script_blocks_under_lv10_and_requires_sect_entry_quest() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(53, (50432, 100864));
     loaded_worlds.insert(99, (52160, 102368));
@@ -384,7 +382,7 @@ fn tangmen_script_blocks_under_lv10_and_requires_sect_entry_quest() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_script_is_identical_across_all_5_starter_villages() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(49, (1644 * 32, 3215 * 32));
     let villages = [
@@ -529,7 +527,7 @@ fn standard_lua_computes_deer_and_hedgehog_stats() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn baling_east_gate_trap_toggles_fight_state_and_pos() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::new();
     let script = r"\script\luong_ho_khu\ba_lang_huyen\trap\ba_lang_huyen_dong_mon.lua";
     let mut pv = ScriptPlayerView {
@@ -555,7 +553,7 @@ fn baling_east_gate_trap_toggles_fight_state_and_pos() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn baling_martial_master_quest_teaches_khinh_cong_210() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::new();
     let master = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_vu_su.lua";
     let stake = r"\script\luong_ho_khu\ba_lang_huyen\npc\ba_lang_huyen_moc_trang.lua";
@@ -667,7 +665,7 @@ fn baling_martial_master_quest_teaches_khinh_cong_210() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn all_10_sect_masters_run_without_vng_event_errors() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::new();
     let masters = [
         r"\script\luong_ho_khu\thien_vuong_bang\tam_cung\npc\twnpc10\twnpc10.lua",
@@ -713,7 +711,7 @@ fn all_10_sect_masters_run_without_vng_event_errors() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn wudu_lv10_sangzhu_accept_and_complete() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::new();
     let script = r"\script\giang_nam_khu\ngu_doc_giao\mac_thu_trai\npc\lo_nhan_tang_chau.lua";
 
@@ -773,7 +771,7 @@ fn wudu_lv10_sangzhu_accept_and_complete() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn wudu_lv20_la_tieu_that_quy_ondeath_and_handin() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::new();
     let boss_script = r"\script\giang_nam_khu\la_tieu_son\la_tieu_son\npc\chien_dau_wul20_la_tieu_that_quy.lua";
     let npc_script = r"\script\giang_nam_khu\ngu_doc_giao\ngan_thiem_trai\npc\lo_nhan_bach_oanh_oanh.lua";
@@ -828,7 +826,7 @@ fn wudu_lv20_la_tieu_that_quy_ondeath_and_handin() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn all_117_worlds_dialog_npcs_and_callbacks_work() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let slots = crate::world::load_worlds(&root);
     let mut loaded_worlds: HashMap<i32, (i32, i32)> = HashMap::new();
     for s in &slots {
@@ -1069,7 +1067,7 @@ fn describe_strips_tags_and_newtask_hoang_kim_apis_work() {
     if !root.exists(r"\script\task\newtask\master\newtaskprize.lua") {
         return;
     }
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
 
     // 1. Long Ngũ (dragonfive.lua) opens Sơ nhập / Chính tuyến dialog cleanly
@@ -1142,7 +1140,7 @@ fn collectmeat_pickup_increments_uworld1065_and_consumes_item() {
     if !root.exists(r"\script\item\collectmeat.lua") {
         return;
     }
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
     let mut pv = ScriptPlayerView {
         name: "Thiếu hiệp".into(),
@@ -1188,7 +1186,7 @@ fn long_wu_collectmeat_wushi_to_long_wu_flow() {
     if !root.exists(long_wu) || !root.exists(master) || !root.exists(meat) {
         return;
     }
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
     let mut pv = ScriptPlayerView {
         name: "Thiếu hiệp".into(),
@@ -1266,8 +1264,8 @@ fn yboss_tboss_zboss_grant_real_items_via_add_item_and_catalog() {
     if !root.exists(jiaoyu) {
         return;
     }
-    let tables = PlayerTables::load(&root);
-    let cat = crate::item::ItemCatalog::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let cat = jx_legacy_loader::load_item_catalog(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
     let mut pv = ScriptPlayerView {
         name: "Thiếu hiệp".into(),
@@ -1372,8 +1370,8 @@ fn wushi_uworld1000_high9_grants_blue_sword_and_amulet() {
     if !root.exists(jiaoyu) {
         return;
     }
-    let tables = PlayerTables::load(&root);
-    let cat = crate::item::ItemCatalog::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let cat = jx_legacy_loader::load_item_catalog(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
     let mut pv = ScriptPlayerView {
         name: "Thiếu hiệp".into(),
@@ -1446,7 +1444,7 @@ fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
     for script in [wudu_guide, long_wu] {
         assert!(root.exists(script), "thiếu script bắt buộc: {script}");
     }
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400)), (183, (55872, 85536))]);
 
     // 1. Fresh Lv.10 player at Uworld1000 == 240 joins Wudu via village sect guide -> 260
@@ -1509,7 +1507,7 @@ fn sect_entry_advances_uworld1000_to_260_and_unlocks_long_wu_next_step() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn uworld1000_city_chain_300_to_440_end_to_end() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let slots = crate::world::load_worlds(&root);
     let mut loaded_worlds: HashMap<i32, (i32, i32)> = HashMap::new();
     for s in &slots {
@@ -1659,7 +1657,7 @@ fn uworld1000_city_chain_300_to_440_end_to_end() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn partner_get_cur_partner_reports_no_summoned_companion() {
     let Some(base) = server_data() else { return };
-    let tables = PlayerTables::load(&base);
+    let tables = jx_legacy_loader::load_player_tables(&base);
     let dir = std::env::temp_dir().join(format!("jx_partner_lua_{}", std::process::id()));
     std::fs::create_dir_all(dir.join("script")).unwrap();
     std::fs::write(
@@ -1692,7 +1690,7 @@ fn partner_get_cur_partner_reports_no_summoned_companion() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn activity_functionlib_loads_lib_table() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut pv = ScriptPlayerView {
         name: "Thiếu hiệp".into(),
         team: Default::default(),
@@ -1716,7 +1714,7 @@ fn activity_functionlib_loads_lib_table() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn baling_grocery_opens_dailog_class_dialog() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(53, (50432, 100864));
     let mut pv = ScriptPlayerView {
@@ -1750,7 +1748,7 @@ fn baling_grocery_opens_dailog_class_dialog() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn baling_blacksmith_opens_task_say_dialog() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(53, (50432, 100864));
     let mut pv = ScriptPlayerView {
@@ -1788,7 +1786,7 @@ fn reputation_opens_the_quest_that_asks_for_it() {
     if !root.exists(script) {
         return;
     }
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut stats = CharacterStats::new_wood(&tables);
     stats.level = 90;
     stats.tasks.insert(30, 127);
@@ -1809,7 +1807,7 @@ fn clear_skill_island_full_flow() {
     if !root.exists(r"\script\global\dac_thu_dung_dia\mong_canh\npc\lo_nhan_ban_tang.lua") {
         return;
     }
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(1, (1557 * 32, 3112 * 32));
     loaded_worlds.insert(242, (1615 * 32, 3200 * 32));
@@ -1920,7 +1918,7 @@ fn clear_skill_island_full_flow() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn all_seven_city_stations_offer_clear_skill_island() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let cities: &[(i32, i32, &str)] = &[
         (1, 242, r"\script\tay_bac_nam_khu\phuong_tuong\chuc_nang_npc\tay_bac_nam_khu-phuong_tuong_phu-dich_tram_xa_phu_doi_thoai.lua"),
         (11, 243, r"\script\tay_nam_bac_khu\thanh_do\thanh_do\chuc_nang_npc\tay_nam_bac_khu-thanh_do_phu--dich_tram_xa_phu_doi_thoai.lua"),
@@ -2006,7 +2004,7 @@ fn all_seven_city_stations_offer_clear_skill_island() {
 fn get_price_to_waypoint_allows_same_station_and_waypoint_id() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(53, (100, 100));
     let mut pv = ScriptPlayerView {
@@ -2037,7 +2035,7 @@ end
 fn use_town_portal_and_return_from_portal_match_jx_linux_y() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(53, (100, 100));
     loaded_worlds.insert(195, (100, 100));
@@ -2108,7 +2106,7 @@ fn player_timer_mission_and_missing_lua_apis_work() {
         return;
     }
     let root = DataRoot::open(&root_dir).expect("open data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(53, (1600 * 32, 3200 * 32))]);
     let mut stats = CharacterStats::new_wood(&tables);
     stats.life = 1;
@@ -2241,7 +2239,7 @@ fn set_punish_forbid_change_pk_and_set_create_team_lua_api() {
         Ok(r) => r,
         Err(_) => return,
     };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(53, (1600 * 32, 3200 * 32))]);
     let mut pv = ScriptPlayerView {
         name: "Test".into(),
@@ -2437,7 +2435,7 @@ fn inifile_apis_load_and_get_revivepos_data() {
     if !root.exists(r"\script\lib\file.lua") || !root.exists(r"\settings\revivepos.ini") {
         return;
     }
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(11, (51200, 102400))]);
     let mut pv = ScriptPlayerView {
         name: "Thiếu hiệp".into(),
@@ -2495,7 +2493,7 @@ fn tianren_lua_grants_stop_before_715_u33b() {
     if !root.exists(r"\script\global\skills_table.lua") {
         return;
     }
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     assert_tianren_lua_grants(&root, &tables, r"\script\global\skills_table.lua");
     // The 120 quest book must refuse Tian Ren before consuming the book or teaching it.
     let book = r"\script\task\lv120skill\item\lv120skillbook.lua";
@@ -2560,7 +2558,7 @@ fn tianren_client_shxt_grants_stop_before_715_u33b() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
     let Ok(client) = DataRoot::open(path) else { return };
     let Ok(code) = client.read_text(r"\script\global\skills_table.lua") else { return };
-    let tables = PlayerTables::load(&client);
+    let tables = jx_legacy_loader::load_player_tables(&client);
     let directory = std::env::temp_dir().join(format!("jx-u33b-client-{}", std::process::id()));
     std::fs::create_dir_all(directory.join("script")).unwrap();
     // Use a distinct virtual path: the VM caches scripts by virtual path across roots.
@@ -2587,7 +2585,7 @@ end
     )
     .unwrap();
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let worlds = HashMap::new();
 
     let run = |name: &str| {
@@ -2639,7 +2637,7 @@ end
     )
     .unwrap();
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut pv = ScriptPlayerView {
         name: String::new(),
         team: Default::default(),
@@ -2666,7 +2664,7 @@ fn open_box_refused_in_fight_mode_377() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("settings")).unwrap();
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut pv = ScriptPlayerView {
         name: "Test".into(),
         team: Default::default(),
@@ -2697,7 +2695,7 @@ fn kill_player_cuiyan_scripts_and_non_fight_mode_360() {
         return;
     }
     let root = DataRoot::open(dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::new();
     let st = LuaState::new().expect("lua state");
     register_jx_api(&st);
@@ -2787,7 +2785,7 @@ fn player_index_reads_and_writes_teammate_task_cash_items_then_restores_caller()
     .unwrap();
 
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
 
     let caller_pid: u32 = 1001;
@@ -2882,7 +2880,7 @@ fn player_index_error_mid_script_rolls_back_both_players() {
     .unwrap();
 
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
     let caller_pid: u32 = 101;
     let mate_pid: u32 = 202;
@@ -2974,7 +2972,7 @@ fn player_index_invalid_or_offline_matches_original_fallbacks_without_mutating_c
     .unwrap();
 
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
     let caller_pid: u32 = 303;
     let mut caller = ScriptPlayerView {
@@ -3020,7 +3018,7 @@ fn real_teamhead_lua_switches_player_index_and_restores() {
     if !root.exists(r"\script\global\teamhead.lua") {
         return;
     }
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400))]);
     let st = LuaState::new().expect("lua state");
     register_jx_api(&st);
@@ -3160,7 +3158,7 @@ end
     .unwrap();
 
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let make_view = |name: &str, sex: i32, is_leader: bool| ScriptPlayerView {
         name: name.into(),
         team: ScriptTeamView { id: 9, is_leader, members: vec![101, 202] },
@@ -3256,7 +3254,7 @@ end
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn yuelao_real_script_marry_divorce_and_ring_362() {
     let Some(root) = server_data() else { return };
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded = HashMap::from([(20, (50_000, 100_000))]);
     let script = r"\script\tay_nam_bac_khu\giang_tan_thon\chuc_nang_npc\nguyet_lao.lua";
 
@@ -3460,7 +3458,7 @@ fn battle_and_map_lua_apis_529() {
     let dir = std::env::temp_dir().join(format!("jx_battle_api_529_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let root = DataRoot::open(&dir).expect("temp root");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::from([(323, (48928, 102272)), (378, (40000, 90000))]);
 
     let mut snap = LuaWorldSnapshot {
@@ -3669,7 +3667,7 @@ fn add_event_item_puts_questkey_in_bag_and_syncs_636() {
     .unwrap();
 
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&real_root);
+    let tables = jx_legacy_loader::load_player_tables(&real_root);
     let loaded = HashMap::new();
     let mut pv = ScriptPlayerView {
         name: "Test".into(),
@@ -3804,7 +3802,7 @@ end
     )
     .unwrap();
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded = HashMap::from([(53, (51200, 102400))]);
     let team = ScriptTeamView { id: 1, is_leader: true, members: vec![10, 20] };
     let mut alice = ScriptPlayerView {
@@ -3857,7 +3855,7 @@ function run(id)
 end
 "#).unwrap();
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let view = |name: &str| ScriptPlayerView {
         name: name.into(), world: 1, x: 0, y: 0,
         team: ScriptTeamView { id: 9, is_leader: name == "A", members: vec![101, 202, 303] },
@@ -3894,7 +3892,7 @@ end
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn swear_brother_real_monk_script_728() {
     let root = DataRoot::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let view = |name: &str| ScriptPlayerView {
         name: name.into(), world: 1, x: 0, y: 0,
         team: ScriptTeamView { id: 9, is_leader: name == "A", members: vec![101, 202] },
@@ -3931,7 +3929,7 @@ fn item_param_name_set_spec_and_sync_match_jx_linux_y_942() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("script")).unwrap();
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut loaded_worlds = HashMap::new();
     loaded_worlds.insert(53, (51200, 102400));
 
@@ -4056,8 +4054,8 @@ end
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn townportal_s_and_l_real_scripts_count_warp_and_remove_942() {
     let root = DataRoot::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).unwrap();
-    let tables = PlayerTables::load(&root);
-    let catalog = crate::item::ItemCatalog::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
     let loaded_worlds = HashMap::from([(53, (51200, 102400)), (195, (10000, 20000))]);
     let mut snap = LuaWorldSnapshot::default();
     snap.revive_positions.insert((53, 19), (51200, 102400));

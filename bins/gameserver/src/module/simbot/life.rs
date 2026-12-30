@@ -10,7 +10,7 @@ use jx_simbot::{ActivityKind, ArchetypeConfig, BotProfile, SimbotConfig, TrainMa
 use crate::combat::{scene_dist, NpcInstance};
 use crate::item::{GroundItem, ITEM_GENRE_MEDICINE};
 use crate::listen::{Role, World};
-use crate::player::{is_trap_skill, CharacterStats, MoveState, PlayerTables, SkillRelation, SkillTarget};
+use crate::player::{CharacterStats, MoveState, PlayerTables, SkillRelation, SkillTarget};
 
 use super::client::{stand_line, ServerLine};
 use super::client::TALK_REACH;
@@ -712,7 +712,7 @@ impl Life {
         let tables = &scene.world.player_tables;
         let enemy = SkillTarget::Entity { is_player: true, is_dialoger: false, relation: SkillRelation::Enemy };
         let mut skills: Vec<u16> = s.skills.iter().map(|k| k.id).filter(|&id| {
-            id != 210 && !is_trap_skill(id) && s.have_magic(id) > 0 && tables.skill_def(id).is_some_and(|d|
+            id != 210 && !tables.is_trap_skill(id) && s.have_magic(id) > 0 && tables.skill_def(id).is_some_and(|d|
                 d.req_level <= 90 && !d.is_passive()
                 && d.check_horse(s.horse).is_ok() && d.check_weapon(s.equipped_weapon_code()).is_ok())
         }).collect();
@@ -1241,7 +1241,7 @@ pub fn stat_to_raise(s: &CharacterStats, tables: &PlayerTables, skill: u16) -> &
 fn is_attack_skill(tables: &PlayerTables, skill: u16) -> bool {
     let foe = SkillTarget::Entity { is_player: false, is_dialoger: false, relation: SkillRelation::Enemy };
     skill != 210
-        && !is_trap_skill(skill)
+        && !tables.is_trap_skill(skill)
         && tables.skill_def(skill).is_some_and(|d| {
             d.skill_style != 3 && !d.is_curse() && !d.is_buff_or_heal() && d.target_enemy && d.check_target(foe).is_ok()
         })

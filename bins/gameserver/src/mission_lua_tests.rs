@@ -41,7 +41,7 @@ fn run_inline_with_items(
     std::fs::write(&script_path, code).unwrap();
 
     let root = DataRoot::open(&dir).expect("open temp DataRoot");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut player = ScriptPlayerView {
         name: "Caller".into(),
         team: ScriptTeamView::default(),
@@ -218,7 +218,7 @@ end
     .unwrap();
 
     let root = DataRoot::open(&dir).expect("open temp DataRoot");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut loaded = HashMap::new();
     loaded.insert(1, (0, 0));
     loaded.insert(464, (0, 0));

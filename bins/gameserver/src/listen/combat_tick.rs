@@ -1316,7 +1316,7 @@ fn spawn_skill_missiles_inner(
         .map(|o| o.npc_id)
         .unwrap_or_else(|| crate::team::fnv1a(acct));
     let mut announce: Vec<String> = Vec::new();
-    let is_trap = crate::player::is_trap_skill(skill_id);
+    let is_trap = sdef.is_trap();
     let mut missiles = world.missiles.lock().expect("missiles");
     for i in 0..count {
         let mseed = seed ^ (i as u64).wrapping_mul(0x9E37_79B9);

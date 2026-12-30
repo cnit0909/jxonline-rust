@@ -42,7 +42,7 @@ fn byte2(v: i32) -> u8 {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_disciple_full_flow_byte_isolation_and_shops() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let empty = HashMap::new();
     let mut worlds = HashMap::new();
     worlds.insert(2, (0, 0));
@@ -132,7 +132,7 @@ fn tianren_disciple_full_flow_byte_isolation_and_shops() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_disciple_legacy_10_conversion_preserves_gaibang_byte2() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let empty = HashMap::new();
 
     for gb_byte in [0u8, 10, 127] {

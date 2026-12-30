@@ -31,7 +31,7 @@ fn earth_player(tables: &PlayerTables, level: i32, world: i32) -> ScriptPlayerVi
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn kunlun_enroll_high_level_only_grants_169_179_and_advances_uworld1000() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
 
     // Kiểm tra điều kiện cấp < 10 không cho nhập môn.
     let mut low = earth_player(&tables, 9, 53);
@@ -85,7 +85,7 @@ fn kunlun_enroll_high_level_only_grants_169_179_and_advances_uworld1000() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn kunlun_add_kl_keeps_630_and_removes_post_shxt_skills() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
 
     let mut p70 = earth_player(&tables, 70, 131);
     p70.stats.faction = "kunlun".into();
@@ -107,7 +107,7 @@ fn kunlun_add_kl_keeps_630_and_removes_post_shxt_skills() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn kunlun_level10_and_level20_quests_full_lua_vm_flow() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
 
     // --- Cấp 10: sai cấp / sai phái ---
     let mut wrong = earth_player(&tables, 15, 131);

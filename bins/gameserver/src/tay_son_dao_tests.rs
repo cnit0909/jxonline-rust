@@ -124,7 +124,7 @@ fn tay_son_dao_342_loads_regions_npcs_mobs_droprate_and_shxt_scripts() {
             "map 342 thiếu NPC script {needle}"
         );
     }
-    let templates = NpcTemplateTable::load(&server_root);
+    let templates = jx_legacy_loader::load_npc_templates(&server_root);
     let live_npcs = build_npcs(&server_root, std::slice::from_ref(&map_342), &templates);
     let mobs: Vec<_> = live_npcs.iter().filter(|n| n.kind == 0).collect();
     println!(

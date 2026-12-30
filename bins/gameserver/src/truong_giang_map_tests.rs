@@ -86,7 +86,7 @@ fn truong_giang_maps_load_and_connect() {
     );
     assert!(maps[&9].traps.values().any(|&t| t == closed));
     // NewWorld chỉ nhận đích có trong loaded_worlds. Kiểm tra Lua thật khi map 10 đóng.
-    let tables = crate::player::PlayerTables::load(&server);
+    let tables = jx_legacy_loader::load_player_tables(&server);
     let mut view = crate::lua_vm::ScriptPlayerView {
         name: "Kiểm tra".into(),
         team: Default::default(),

@@ -539,7 +539,7 @@ mod glue_tests {
 
     fn tables() -> Option<PlayerTables> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
-        DataRoot::open(path).ok().map(|r| PlayerTables::load(&r))
+        DataRoot::open(path).ok().map(|r| jx_legacy_loader::load_player_tables(&r))
     }
 
     fn role(name: &str, tables: &PlayerTables, world: i32, x: i32, y: i32, camp: i32) -> Role {

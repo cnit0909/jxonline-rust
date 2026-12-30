@@ -33,7 +33,7 @@ fn metal_player(tables: &PlayerTables, level: i32, world: i32) -> ScriptPlayerVi
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianwang_enroll_high_level_only_grants_29_30_34_and_advances_uworld1000() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
 
     // Chặn cấp < 10.
     let mut low = metal_player(&tables, 9, 53);
@@ -86,7 +86,7 @@ fn tianwang_enroll_high_level_only_grants_29_30_34_and_advances_uworld1000() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianwang_add_tw_removes_post_shxt_skills() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
 
     let mut p90 = metal_player(&tables, 90, 59);
     p90.stats.faction = "tianwang".into();
@@ -103,7 +103,7 @@ fn tianwang_add_tw_removes_post_shxt_skills() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianwang_level10_and_level20_quests_full_lua_vm_flow() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
 
     let mut p = metal_player(&tables, 10, 60);
     p.stats.faction = "tianwang".into();

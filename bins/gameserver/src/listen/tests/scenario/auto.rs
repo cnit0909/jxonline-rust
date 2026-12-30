@@ -1,8 +1,8 @@
 use super::*;
 use crate::item::{GroundItem, GroundKind, ITEM_GENRE_TOWNPORTAL};
 use jx_auto::{
-    AutoAction, AutoConfig, AutoDrop, AutoInput, AutoNpc, AutoPlayer, AutoState, BuffCandidate,
-    CombatCandidate, PickupFilter, MSG_SAFE_ZONE,
+    AutoAction, AutoConfig, AutoDrop, AutoInput, AutoNotice, AutoNpc, AutoPlayer, AutoState,
+    BuffCandidate, CombatCandidate, PickupFilter,
 };
 
 fn snapshot_player(sc: &ScenarioWorld, acct: &str) -> AutoPlayer {
@@ -204,7 +204,7 @@ fn scenario_jx_auto_end_to_end_674() {
         "Cảnh báo khu an toàn",
         "Báo 1 lần khi fight_state=0",
         format!("lần1={acts1:?}, lần2={acts1_repeat:?}"),
-        acts1 == vec![AutoAction::SystemMessage(MSG_SAFE_ZONE)] && acts1_repeat.is_empty(),
+        acts1 == vec![AutoAction::SystemMessage(AutoNotice::SafeZone)] && acts1_repeat.is_empty(),
         "",
     );
 

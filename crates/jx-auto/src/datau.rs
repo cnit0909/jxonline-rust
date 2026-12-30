@@ -17,19 +17,6 @@ pub enum DaTauRewardKind {
     Random,
 }
 
-impl DaTauRewardKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Exp => "Kinh nghiệm",
-            Self::Item => "Vật phẩm",
-            Self::Ore => "Khoáng thạch",
-            Self::Money => "Ngân lượng",
-            Self::ReputeOrLuck => "Danh vọng/Phúc duyên",
-            Self::Random => "Ngẫu nhiên",
-        }
-    }
-}
-
 /// Dã Tẩu quest categories exposed to the planner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DaTauTaskKind {

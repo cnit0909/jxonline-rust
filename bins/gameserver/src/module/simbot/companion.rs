@@ -7,7 +7,8 @@
 
 use std::sync::atomic::Ordering;
 
-use jx_role::{faction_id_from_str, starter_role_data};
+use crate::player::faction_id_u8 as faction_id_from_str;
+use jx_role::starter_role_data;
 use jx_simbot::BotProfile;
 
 use crate::late_maps::Lookup;
@@ -1304,7 +1305,7 @@ mod tests {
             std::env::temp_dir().join("jx-companion-custom-test-no-config.json"),
         );
         let mut world = crate::listen::new_simbot_test_world(host);
-        world.item_catalog = crate::item::ItemCatalog::load(&world.root.lock().unwrap());
+        world.item_catalog = jx_legacy_loader::load_item_catalog(&world.root.lock().unwrap());
         world
     }
 

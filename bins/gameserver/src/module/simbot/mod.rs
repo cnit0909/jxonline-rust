@@ -362,8 +362,8 @@ impl SimbotHost {
         let mut kinds: Vec<(String, String)> =
             self.config.archetypes.iter().map(|a| (a.id.clone(), a.faction.clone())).collect();
         for faction in FACTIONS {
-            let fid = jx_role::faction_id_from_str(faction);
-            if kinds.iter().all(|(_, f)| jx_role::faction_id_from_str(f) != fid) {
+            let fid = crate::player::faction_id_u8(faction);
+            if kinds.iter().all(|(_, f)| crate::player::faction_id_u8(f) != fid) {
                 kinds.push(("default".into(), faction.into()));
             }
         }
@@ -399,7 +399,7 @@ impl SimbotHost {
                 profile.start_factionless = true;
                 profile.faction = "tianwang".into();
                 profile.archetype = self.config.archetypes.iter()
-                    .find(|a| jx_role::faction_id_from_str(&a.faction) == Some(1))
+                    .find(|a| crate::player::faction_id_u8(&a.faction) == Some(1))
                     .map_or_else(|| "default".into(), |a| a.id.clone());
                 profile.level = 1;
                 profile.exp = 0;

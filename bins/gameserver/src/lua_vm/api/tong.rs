@@ -283,7 +283,7 @@ mod tests {
             let _ = std::fs::create_dir_all(&empty);
             DataRoot::open(&empty).expect("empty root")
         };
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         (root, tables)
     }
 

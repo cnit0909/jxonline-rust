@@ -3,7 +3,24 @@
 
 use std::cmp::Ordering;
 
-use jx_role::{faction_id_from_str, LadderEntry, RoleData, LADDER_COUNT};
+use jx_role::{LadderEntry, RoleData, LADDER_COUNT};
+
+/// Map SHXT sect name/alias to canonical sect ID (`0..=9`) for ranking boards.
+fn shxt_faction_id(faction: &str) -> Option<u8> {
+    match faction {
+        "少林派" | "shaolin" | "thieulam" => Some(0),
+        "天王帮" | "tianwang" | "thienvuong" => Some(1),
+        "唐门" | "tangmen" | "duongmon" => Some(2),
+        "五毒教" | "wudu" | "ngudoc" => Some(3),
+        "峨嵋派" | "emei" | "ngami" => Some(4),
+        "翠烟门" | "cuiyan" | "thuyyen" => Some(5),
+        "丐帮" | "gaibang" | "caibang" => Some(6),
+        "天忍教" | "tianren" | "thiennhan" => Some(7),
+        "武当派" | "wudang" | "vodang" => Some(8),
+        "昆仑派" | "kunlun" | "conlon" => Some(9),
+        _ => None,
+    }
+}
 
 const BOARD_SIZE: usize = 10;
 
@@ -26,7 +43,7 @@ fn money(role: &RoleData) -> i64 {
 /// Shaolin, no sect, then the other nine. The original put characters without a sect on the
 /// Shaolin board and left theirs empty.
 fn sect_offset(role: &RoleData) -> usize {
-    match faction_id_from_str(&role.faction) {
+    match shxt_faction_id(&role.faction) {
         Some(0) => 0,
         None => 1,
         Some(id) => usize::from(id) + 1,

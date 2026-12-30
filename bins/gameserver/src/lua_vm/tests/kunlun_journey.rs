@@ -64,7 +64,7 @@ fn relog(p: &mut ScriptPlayerView, root: &DataRoot, tables: &PlayerTables) {
     let loaded = Role::from_role_data(
         &saved,
         tables,
-        &crate::item::ItemCatalog::load(root),
+        &jx_legacy_loader::load_item_catalog(root),
         &HashMap::new(),
         (p.world, p.x, p.y),
     );
@@ -76,7 +76,7 @@ fn relog(p: &mut ScriptPlayerView, root: &DataRoot, tables: &PlayerTables) {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn kunlun_continuous_journey_578() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let worlds = (0..=250)
         .map(|id| (id, (1530, 3228)))
         .collect::<HashMap<_, _>>();

@@ -5,6 +5,10 @@ edition = "2021"
 description = "Shared role persistence schema, Goddess RPC protocol, and TCP client"
 license = "MIT"
 
+[features]
+default = ["net"]
+net = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

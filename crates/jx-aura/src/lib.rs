@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use jx_combat::{NpcInstance, SKILL_CELL_SIZE};
+use jx_lua::ScriptSource;
 use jx_player::{PlayerTables, SkillDef};
 
 /// Interval (in 18-FPS server ticks) between aura pulses, matching Minh Phụng `GAME_UPDATE_TIME` (`KNpc.cpp:63,618`).
@@ -41,9 +42,9 @@ pub struct AuraEffectSpec {
 }
 
 /// Resolves an NPC's `AuraSkillId` / `AuraSkillLevel` without player equipment bonuses.
-pub fn resolve_npc_aura_spec(
+pub fn resolve_npc_aura_spec<S: ScriptSource + ?Sized>(
     tables: &PlayerTables,
-    root: &jx_data::DataRoot,
+    root: &S,
     aura_id: u16,
     level: i32,
 ) -> Option<AuraEffectSpec> {
@@ -54,9 +55,9 @@ pub fn resolve_npc_aura_spec(
     resolve_aura_spec(tables, root, &dummy_stats, aura_id, level)
 }
 
-pub fn resolve_aura_spec(
+pub fn resolve_aura_spec<S: ScriptSource + ?Sized>(
     tables: &PlayerTables,
-    root: &jx_data::DataRoot,
+    root: &S,
     stats: &jx_player::CharacterStats,
     aura_id: u16,
     level: i32,

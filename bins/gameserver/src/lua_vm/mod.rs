@@ -41,6 +41,186 @@ ffi = nil
 
 use jx_lua::compat::{lua4_compat_source, LUA4_PRELUDE};
 
+/// SHXT-specific Lua stubs, dialog wrappers, and post-SHXT no-op shims loaded only by GameServer.
+const SHXT_LUA_PRELUDE: &str = r#"
+-- `LuaCallPlayerFunction` (`0x0813c420`): switches `PlayerIndex`, invokes `fn` (function or global name),
+-- restores `PlayerIndex`, and returns all values.
+CallPlayerFunction = function(pidx, fn, ...)
+    local old = PlayerIndex
+    PlayerIndex = pidx
+    local f = type(fn) == "string" and _G[fn] or fn
+    if type(f) ~= "function" then
+        PlayerIndex = old
+        return nil
+    end
+    local res = table.pack(f(...))
+    PlayerIndex = old
+    return table.unpack(res, 1, res.n)
+end
+nt_getTask = function(id) return GetTask(id) end
+nt_setTask = function(id, v) return SetTask(id, v) end
+nt_getCamp = function() return GetCamp() end
+GetTong = function() return "", 0 end
+HaveBeginWar = function() return 0 end
+WhichWarBegin = function() return 0 end
+PARTNER_Count = function() return 0 end
+tongwar_checkinphase = function() return 0 end
+CheckGlobalTradeFlag = function() return 1 end
+LG_GetLeagueObj = function() return 0 end
+LG_GetFirstLeague = function() return 0 end
+LG_GetNextLeague = function() return 0 end
+LG_GetLeagueInfo = function() return "" end
+LG_GetLeagueTask = function() return 0 end
+LG_CreateLeagueObj = function() return 0 end
+LGM_CreateMemberObj = function() return 0 end
+LG_SetLeagueInfo = function() end
+LGM_SetMemberInfo = function() end
+LG_AddMemberToObj = function() end
+LG_ApplyAddLeague = function() return 0 end
+LG_FreeLeagueObj = function() end
+LG_ApplySetLeagueTask = function() end
+LG_ApplyAppendLeagueTask = function() end
+LG_ApplyDoScript = function() end
+LG_GetMemberTask = function() return 0 end
+LG_ApplyAppendMemberTask = function() end
+OB_Create = function() return 0 end
+OB_Release = function() end
+RemoteExecute = function() end
+AddStatData = function() end
+SetSpecItemParam = function() end
+SyncItem = function() end
+SetItemBindState = function() end
+ITEM_SetExpiredTime = function() end
+GetItemName = function() return "" end
+SetNpcTimer = function() end
+CheckIsCanGet150SkillTask = function() return 0 end
+GetTimerId = function() return 0 end
+GetReputeLevel = function() return 0 end
+ReturnRepute = function(default_repute, max_level, reduce_rate)
+    local lv = GetLevel()
+    if lv <= (max_level or 0) then return default_repute or 0 end
+    local r = (default_repute or 0) - (lv - max_level) * (reduce_rate or 0)
+    if r < 1 then r = 1 end
+    return r
+end
+allbrother_0801_CheckIsDialog = function() return 0 end
+allbrother_0801_FindNpcTaskDialog = function() return 0 end
+vt06_isactive = function() return 0 end
+sf06_isactive = function() return 0 end
+tbVNG_LY2011 = { isActive = function() return 0 end }
+tbMasterGift = { getGift = function() end }
+EventSys = {
+    GetType = function()
+        return { OnEvent = function() end }
+    end,
+}
+G_ACTIVITY = { OnMessage = function() end }
+GetExtPoint = function() return 0 end
+GetServerName = function() return "jxonline" end
+-- `LuaGetProductRegion` (`0x08117c70`): name and number of `ProductRegion=4`.
+GetProductRegion = function() return "vn", 4 end
+-- `LuaDynamicExecuteByPlayer` (`0x0813df60`) runs a function of another script for a player.
+-- Post-SHXT hooks (`huoyuedu`, 2012 `activitysys\config\41\extend.lua` double-exp) are ignored
+-- in SHXT scope (returning the passthrough argument unchanged when called by `doubleexp.lua`).
+DynamicExecuteByPlayer = function(_, path, _func, ...)
+    local lower = strlower(path or "")
+    if strfind(lower, "huoyuedu", 1, true) then
+        return nil
+    end
+    if strfind(lower, "activitysys\\config\\41\\extend.lua", 1, true) then
+        return ...
+    end
+    error("DynamicExecuteByPlayer: " .. tostring(path))
+end
+GetAccount = function() return "" end
+GetTongName = function() return "", 0 end
+WriteLog = function() end
+ITEM_GetLatestItemVersion = function() return 0 end
+LV120_SKILL_STATE = 2450
+lvl120skill_learn = function()
+    Say("Nhiệm vụ kỹ năng cấp 120 sẽ sớm được mở.", 0)
+end
+NpcName2Replace = function(s) return s or "" end
+GetLastDiagNpc = function() return 0 end
+GetNpcId = function() return 0 end
+GetNpcName = function() return "" end
+CheckStoreBoxState = function() return 0 end
+-- Bỏ qua tu luyện kỹ năng 120, ngoài phạm vi SHXT.
+Add120SkillExp = function() end
+-- Vật phẩm trong túi được đếm và trừ qua các API túi.
+CalcEquiproomItemCount = function(genre, detail, particular, level)
+    return CalcItemCount(-1, genre, detail, particular, level)
+end
+ConsumeEquiproomItem = function(count, genre, detail, particular, level)
+    return ConsumeItem(-1, count, genre, detail, particular, level)
+end
+daiyitoushi_main = function()
+    Say("Đái nghệ đầu sư: Hiện tại tính năng chuyển môn phái chưa mở, mong hiệp sĩ chuyên tâm tu luyện võ công bản môn.", 0)
+end
+liqiushui = function()
+    Talk(1, "", "Lệ Thu Thủy: Ngươi chưa đủ điều kiện nhận nhiệm vụ chính tuyến này.")
+end
+PlayMusic = function() end
+wdnpc07_Default = function() Say("Đạo khả đạo, phi thường đạo.", 0) end
+OnCancel = function() end
+PrePay = function(n)
+    n = math.floor(n or 0)
+    if n <= 0 then return 1 end
+    if GetCash() >= n then
+        Pay(n)
+        return 1
+    end
+    return 0
+end
+Skill150Dialog = function() return 0 end
+CreateTaskSay = function(tb)
+    if type(tb) ~= "table" or #tb == 0 then return end
+    local title = tostring(tb[1] or ""):gsub("<dec><npc>", ""):gsub("<dec>", ""):gsub("<npc>", "")
+    local opts = {}
+    for i = 2, #tb do
+        opts[#opts + 1] = tb[i]
+    end
+    Say(title, #opts, opts)
+end
+Describe = function(text, n, ...)
+    Say(tostring(text or ""), n or 0, ...)
+end
+local function __jx_find_global_fn(fn)
+    if type(fn) == "string" then return fn end
+    if type(fn) ~= "function" then return "no" end
+    for k, v in pairs(_G) do
+        if v == fn and type(k) == "string" then
+            return k
+        end
+    end
+    return "no"
+end
+DailogClass = {}
+function DailogClass:new(name)
+    local obj = { szTitleMsg = "", tbOptionList = {}, szNpcName = name or "" }
+    setmetatable(obj, { __index = self })
+    return obj
+end
+function DailogClass:AddOptEntry(title, fn, params)
+    self.tbOptionList[#self.tbOptionList + 1] = { title = title, fn = fn, params = params }
+end
+function DailogClass:Show()
+    local title = tostring(self.szTitleMsg or ""):gsub("<npc>", ""):gsub("<dec>", "")
+    local opts = {}
+    for i = 1, #self.tbOptionList do
+        local e = self.tbOptionList[i]
+        local cb = __jx_find_global_fn(e.fn)
+        opts[i] = tostring(e.title or "") .. "/" .. cb
+    end
+    Say(title, #opts, opts)
+end
+tbDailog = DailogClass
+G_TASK = {
+    OnMessage = function() return 0 end,
+    ExecEx = function() return 0 end,
+}
+"#;
+
 type FnNewState = unsafe extern "C" fn() -> *mut c_void;
 type FnClose = unsafe extern "C" fn(*mut c_void);
 type FnOpenLibs = unsafe extern "C" fn(*mut c_void);
@@ -249,6 +429,7 @@ impl LuaState {
         let st = Self { lib, ptr };
         st.exec_chunk("jx_sandbox", LUA_SANDBOX)?;
         st.exec_chunk("jx_prelude", LUA4_PRELUDE)?;
+        st.exec_chunk("shxt_prelude", SHXT_LUA_PRELUDE)?;
         Ok(st)
     }
 

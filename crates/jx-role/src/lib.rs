@@ -1,19 +1,26 @@
+#[cfg(feature = "net")]
 pub mod bishop;
+#[cfg(feature = "net")]
 pub mod client;
+#[cfg(feature = "net")]
 pub mod net;
+#[cfg(feature = "net")]
 pub mod protocol;
 pub mod schema;
 
+#[cfg(feature = "net")]
 pub use bishop::{
     BishopToGs, GsToBishop, DEFAULT_BISHOP_CLIENT_PORT, DEFAULT_BISHOP_GS_PORT,
 };
+#[cfg(feature = "net")]
 pub use client::{ClientError, GoddessClient};
+#[cfg(feature = "net")]
 pub use protocol::{LadderEntry, Request, Response, LADDER_COUNT};
 pub use schema::{
-    crc32, faction_id_from_str, normalize_series_sex, role_crc32, series_starter_stats, starter_quick_potions,
+    crc32, normalize_series_sex, role_crc32, series_starter_stats, starter_quick_potions,
     starter_role_data, AccountRecord, FriendEntry, ItemData, MagicLineData, OfflineWhisper, QuickPotionRef,
     QuickPotions, RoleData, RoleSummary, SkillData, SkillStateData, SocialData, TongData, TongFigure, TongMember,
-    TongSummary, DEFAULT_FRIEND_GROUP, EQUIP_SLOTS, MAX_OFFLINE_WHISPERS, MAX_ROLES_PER_ACCOUNT, QUICK_SLOTS,
+    TongSummary, EQUIP_SLOTS, MAX_OFFLINE_WHISPERS, MAX_ROLES_PER_ACCOUNT, QUICK_SLOTS,
     SCHEMA_VERSION,
 };
 

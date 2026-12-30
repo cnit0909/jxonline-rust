@@ -30,7 +30,7 @@ fn player(tables: &PlayerTables, level: i32, task: i32) -> ScriptPlayerView {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn kunlun_level50_departure_and_return_lua_flow() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let worlds = HashMap::new();
     let mut p = player(&tables, 49, 50 * 256);
     let out = run_script(&root, &tables, &worlds, YUHENG, "main", &mut p).unwrap();
@@ -173,7 +173,7 @@ fn kunlun_level50_departure_and_return_lua_flow() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn kunlun_departure_puzzles_require_keys_and_correct_answers() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let worlds: HashMap<_, _> = (126..=130).map(|id| (id, (0, 0))).collect();
     let puzzles = [
         ("tang_1_4_to_luu_tien_dong_tang_2_1", 1, 11, 126),

@@ -10,7 +10,7 @@ fn scenario_wudang_shxt_values_291() {
     let sc = ScenarioWorld::from_server_data(53).expect("server data must load");
     let client = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client"))
         .expect("client SHXT data");
-    let client_tables = PlayerTables::load(&client);
+    let client_tables = jx_legacy_loader::load_player_tables(&client);
     let root = sc.world.root.lock().unwrap();
     let mut report = ScenarioReport::new("Võ Đang: giá trị SHXT và dữ liệu runtime (#291)");
     // (skill, attribute, tuple component (0/1/2), level-1 value, endpoint, endpoint value)

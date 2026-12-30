@@ -2220,9 +2220,45 @@ pub fn tick_auto_play(
                 p.sitting = false;
                 p.target = Some(Vec2::new(pos[0], pos[1]));
             }
-            AutoAction::SystemMessage(msg) => {
-                chat.push_sys(msg);
+            AutoAction::SystemMessage(notice) => {
+                chat.push_sys(auto_notice_vi(notice));
             }
+        }
+    }
+}
+
+fn auto_notice_vi(notice: jx_auto::AutoNotice) -> &'static str {
+    use jx_auto::AutoNotice;
+    match notice {
+        AutoNotice::EmergencyPortal => {
+            "Auto: Sinh lực nguy kịch & hết thuốc - tự dùng Thổ Địa Phù hồi thành!"
+        }
+        AutoNotice::PortalLifeLess => {
+            "Auto: Sinh lực dưới ngưỡng cài đặt - tự dùng Thổ Địa Phù hồi thành!"
+        }
+        AutoNotice::PortalManaLess => {
+            "Auto: Nội lực dưới ngưỡng cài đặt - tự dùng Thổ Địa Phù hồi thành!"
+        }
+        AutoNotice::PortalNoBlood => "Auto: Hết bình sinh lực - tự dùng Thổ Địa Phù hồi thành!",
+        AutoNotice::PortalNoMana => "Auto: Hết bình nội lực - tự dùng Thổ Địa Phù hồi thành!",
+        AutoNotice::PortalHighMoney => "Auto: Ngân lượng vượt ngưỡng - tự dùng Thổ Địa Phù hồi thành!",
+        AutoNotice::PortalDamagedEquip => {
+            "Auto: Trang bị sắp hỏng - tự dùng Thổ Địa Phù hồi thành!"
+        }
+        AutoNotice::PortalBagFull => "Auto: Hành trang sắp đầy - tự dùng Thổ Địa Phù hồi thành!",
+        AutoNotice::ReturnFromPortal => "Auto: Quay lại bãi luyện công qua Thổ Địa Phù!",
+        AutoNotice::SafeZone => {
+            "Auto: Bạn đang trong khu an toàn - hãy ra ngoài thành hoặc đi Xa Phu tới bản đồ luyện công."
+        }
+        AutoNotice::LogisticsNoMoney => {
+            "Auto hậu cần: Không đủ bạc để mua thuốc - dừng bước mua."
+        }
+        AutoNotice::LogisticsNoNpc => {
+            "Auto hậu cần: Không tới được NPC cửa hàng/thợ rèn - dừng bước hậu cần."
+        }
+        AutoNotice::StashFull => "Auto rương: Rương chứa đồ đã đầy - dừng cất vật phẩm.",
+        AutoNotice::StashLocked => {
+            "Auto rương: Rương đang khóa mật khẩu - dừng thao tác rương (Auto không lưu mật khẩu)."
         }
     }
 }

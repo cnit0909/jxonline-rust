@@ -83,7 +83,7 @@ fn fengling_schedule_and_boarding_scenario() {
     // boat worlds 337, 338, 339 so `SubWorldID2Idx` resolves all three boats.
     {
         let mut root = sc.world.root.lock().unwrap();
-        let mgr = crate::mission::MissionManager::load(&mut root);
+        let mgr = jx_legacy_loader::load_mission_manager(&mut root);
         *sc.world.missions.lock().unwrap() = mgr;
     }
     for wid in [337, 338, 339] {

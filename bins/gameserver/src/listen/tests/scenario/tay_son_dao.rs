@@ -66,7 +66,7 @@ fn tay_son_dao_342_entry_combat_respawn_and_exit_scenario() {
         let worlds = load_worlds(&root);
         let slot_342 = worlds.iter().find(|w| w.id == 342).expect("map 342");
         let map_342 = load_map(&root, slot_342).expect("load_map 342");
-        let templates = NpcTemplateTable::load(&root);
+        let templates = jx_legacy_loader::load_npc_templates(&root);
         let npcs = build_npcs(&root, std::slice::from_ref(&map_342), &templates);
         (revs, def_rev, map_342, npcs)
     };

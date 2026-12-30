@@ -1,7 +1,7 @@
 //! Core PK rules: camp relations, revenge state, blow descriptors, and death penalty math.
 
 use jx_item::EQUIP_SLOT_COUNT;
-use jx_player::{faction_camp, CharacterStats, EvaluatedSkillDamage};
+use jx_player::{CharacterStats, EvaluatedSkillDamage, FactionTable};
 
 pub use jx_player::pk_config::{
     camp_relation, PkConfig, Punish, Relation, CAMP_BEGIN, CAMP_EVENT, CAMP_FREE, MAX_PK_VALUE,
@@ -26,13 +26,13 @@ pub struct Revenge {
 }
 
 /// Camp without the PK mode: the current camp, then the own camp, then the camp of the sect.
-pub fn base_camp(s: &CharacterStats) -> i32 {
+pub fn base_camp(s: &CharacterStats, factions: &FactionTable) -> i32 {
     if s.cur_camp != 0 {
         s.cur_camp
     } else if s.camp != 0 {
         s.camp
     } else {
-        faction_camp(&s.faction)
+        factions.faction_camp(&s.faction)
     }
 }
 

@@ -1527,9 +1527,9 @@ fn build_world(
     gateway: Option<Gateway>,
 ) -> Arc<World> {
     let (spawn_world, spawn_x, spawn_y) = spawn_of(maps, start);
-    let templates = NpcTemplateTable::load(&root);
-    let gold_templates = NpcGoldTemplateTable::load(&root);
-    let item_catalog = ItemCatalog::load(&root);
+    let templates = jx_legacy_loader::load_npc_templates(&root);
+    let gold_templates = jx_legacy_loader::load_npc_gold_templates(&root);
+    let item_catalog = jx_legacy_loader::load_item_catalog(&root);
     let npc_instances = people_of(&root, maps, &templates, &player_tables);
     let npc_script_params = placed_params(maps, &npc_instances);
     let map_objs = build_map_objs(&root, maps);
@@ -1619,8 +1619,8 @@ fn build_world(
     }
 
     let mut root = root;
-    let repair_params = crate::item::RepairParams::load(&root);
-    let mission_mgr = crate::mission::MissionManager::load(&mut root);
+    let repair_params = jx_legacy_loader::load_repair_params(&root);
+    let mission_mgr = jx_legacy_loader::load_mission_manager(&mut root);
     let map_info_files = crate::battle::load_map_info_files(&root);
     let mut tong_mgr = crate::tong::TongManager::with_config(crate::tong::TongConfig::load(&root));
     if let Some(g) = goddess.as_deref() {

@@ -262,13 +262,13 @@ fn scenario_tong_kim_classic_map44_528() {
     // 1. Verify mission table strips inline "--" comment on Mission 1.
     let m1_script = {
         let mut root = sc.world.root.lock().unwrap();
-        let mgr = crate::mission::MissionManager::load(&mut root);
+        let mgr = jx_legacy_loader::load_mission_manager(&mut root);
         mgr.mission_scripts.get(&1).cloned()
     };
     let m1_expected = r"\script\missions\tong_kim_chien_truong_pk_chien\tong_kim_chien_truong_pk_dai_chien.lua";
     let (t4_script, t5_script) = {
         let mut root = sc.world.root.lock().unwrap();
-        let mgr = crate::mission::MissionManager::load(&mut root);
+        let mgr = jx_legacy_loader::load_mission_manager(&mut root);
         (
             mgr.timer_scripts.get(&4).cloned(),
             mgr.timer_scripts.get(&5).cloned(),

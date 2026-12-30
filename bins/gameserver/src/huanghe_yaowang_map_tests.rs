@@ -172,7 +172,7 @@ fn huanghe_yaowang_maps_load_levels_and_two_way_reachability() {
 fn huanghe_trap_to_unloaded_125_is_safe() {
     let root =
         DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let stats = CharacterStats::new_wood(&tables);
     let mut player = ScriptPlayerView {
         name: "test_hh".to_string(),

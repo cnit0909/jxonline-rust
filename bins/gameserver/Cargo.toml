@@ -12,9 +12,10 @@ simbot = ["dep:jx-simbot", "dep:jx-nav"]
 [dependencies]
 jx-aura = { path = "../../crates/jx-aura" }
 jx-combat = { path = "../../crates/jx-combat" }
-jx-data = { path = "../../crates/jx-data" }
+jx-data = { path = "../../crates/jx-data", features = ["script-source"] }
 jx-events = { path = "../../crates/jx-events" }
 jx-item = { path = "../../crates/jx-item" }
+jx-legacy-loader = { path = "../../crates/jx-legacy-loader" }
 jx-lua = { path = "../../crates/jx-lua" }
 jx-pak = { path = "../../crates/jx-pak" }
 jx-player = { path = "../../crates/jx-player" }

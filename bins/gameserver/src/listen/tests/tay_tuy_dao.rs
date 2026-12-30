@@ -246,7 +246,7 @@ fn tay_tuy_dao_scripts_are_shxt_clean_and_compile_in_lua_vm_843() {
     }
 
     // 2. Biên dịch và nạp toàn bộ 21 script Tẩy Tủy đảo qua Lua VM để đảm bảo không lỗi cú pháp/Include.
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let worlds = HashMap::new();
     let mut player = crate::lua_vm::ScriptPlayerView {
         name: "TayTuyCheck".into(),
@@ -328,8 +328,8 @@ fn make_city_player(tables: &PlayerTables, world: i32, level: i32, camp: i32) ->
 fn tay_tuy_dao_seven_cities_gates_free_and_jewel_entries_844() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let root = DataRoot::open(&data).expect("data/server");
-    let tables = PlayerTables::load(&root);
-    let catalog = ItemCatalog::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
 
     let mut worlds: HashMap<i32, (i32, i32)> = HashMap::new();
     for (city, island, _) in SEVEN_CITIES {

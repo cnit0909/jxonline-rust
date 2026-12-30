@@ -159,8 +159,8 @@ impl ScenarioWorld {
             return None;
         }
         let root = DataRoot::open(path).ok()?;
-        let tables = PlayerTables::load(&root);
-        let catalog = ItemCatalog::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
+        let catalog = jx_legacy_loader::load_item_catalog(&root);
         let mut obstacles = HashMap::new();
         let ((rx, ry), _, _, _) = jx_data::locate_with_offset(1000, 1000);
         for dx in -1..=1 {
@@ -170,7 +170,7 @@ impl ScenarioWorld {
         }
         let map_info_files = crate::battle::load_map_info_files(&root);
         let mut root = root;
-        let mission_mgr = crate::mission::MissionManager::load(&mut root);
+        let mission_mgr = jx_legacy_loader::load_mission_manager(&mut root);
         let world = World {
             accounts: Default::default(),
             spawn_world: world_id,
@@ -256,10 +256,17 @@ impl ScenarioWorld {
             .map(|(id, level)| PlayerSkill { id, level, exp: 0 })
             .collect();
         if let Some(particular) = cfg.weapon_particular {
-            let mut weapon: ItemInstance =
-                ItemCatalog::make_sect_gold_weapons("天忍教", &mut || self.world.next_uid.fetch_add(1, Ordering::Relaxed))
-                    .remove(0);
-            weapon.particular = particular;
+            let weapon = ItemInstance {
+                uid: self.world.next_uid.fetch_add(1, Ordering::Relaxed),
+                detail: 0,
+                particular,
+                quality: 2,
+                min_dmg: 85,
+                max_dmg: 145,
+                durability: 80,
+                max_durability: 80,
+                ..Default::default()
+            };
             stats.equipped[2] = Some(weapon);
             stats.recalc_equip_bonuses(&self.world.player_tables);
             stats.life = cfg.life;
@@ -426,7 +433,7 @@ fn scenario_boss_gold_ai_movement_586() {
     let p = "p_boss".to_string();
 
     let root = sc.world.root.lock().unwrap();
-    let npc_templates = crate::combat::NpcTemplateTable::load(&root);
+    let npc_templates = jx_legacy_loader::load_npc_templates(&root);
     let mut boss = crate::combat::build_npc_from_template(
         &root,
         &npc_templates,
@@ -702,7 +709,7 @@ fn scenario_boss_ha_nhan_nga_server_missiles() {
 
     let npc_templates = {
         let root = sc.world.root.lock().unwrap();
-        crate::combat::NpcTemplateTable::load(&root)
+        jx_legacy_loader::load_npc_templates(&root)
     };
     let gold = crate::combat::NpcGoldTemplateTable::default();
     let mut obs = HashMap::new();
@@ -1171,7 +1178,7 @@ fn scenario_friend_social_system_727() {
         && g_ren.contains("ok friend_group_rename")
         && bob_grp_after_ren.as_deref() == Some("ChiCot")
         && g_del.contains("ok friend_group_delete")
-        && bob_grp_after_del.as_deref() == Some(jx_role::DEFAULT_FRIEND_GROUP);
+        && bob_grp_after_del.as_deref() == Some(crate::social::DEFAULT_FRIEND_GROUP);
     report.record(
         "Hàng đợi 10 lời mời chờ + tạo/đổi tên/xóa nhóm & chuyển bạn",
         "Lời mời thứ 11 đẩy P1 (fail no_invite), P11 thành công; nhóm ChiCot xóa thì Bob về Hảo hữu",

@@ -40,7 +40,7 @@ fn assert_emei_shxt_grants_vuwa(root: &DataRoot, tables: &PlayerTables, script: 
 fn emei_runtime_lua_grants_stop_at_shxt_vuwa() {
     let Some(root) = server_data() else { return };
     if !root.exists(r"\script\global\skills_table.lua") { return; }
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     assert_emei_shxt_grants_vuwa(&root, &tables, r"\script\global\skills_table.lua");
 }
 
@@ -50,7 +50,7 @@ fn emei_original_client_lua_grants_stop_at_shxt_vuwa() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
     let Ok(client) = DataRoot::open(path) else { return };
     let Ok(source) = client.read_text(r"\script\global\skills_table.lua") else { return };
-    let tables = PlayerTables::load(&client);
+    let tables = jx_legacy_loader::load_player_tables(&client);
     let directory = std::env::temp_dir().join(format!("jx-vuwa-client-{}", std::process::id()));
     std::fs::create_dir_all(directory.join("script")).unwrap();
     // A distinct virtual path prevents reusing the server script's cached VM.
@@ -69,7 +69,7 @@ fn uk2n_real_data_emei_passives_77_79_252_and_aura_86() {
     }
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
     let root = DataRoot::open(path).expect("data/client required");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
 
     let eval = |id: u16, level: i32| {
         let def = tables.skill_def(id).unwrap_or_else(|| panic!("missing skill {id}"));
@@ -156,7 +156,7 @@ SkillId\tIsAura\tSkillStyle\tLvlSetScript\tLvlSetting1\tLvlData1\tLvlSetting2\tL
     std::fs::write(dir.join("zero.lua"), zero_lua).unwrap();
 
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut stats = CharacterStats::new_wood(&tables);
     let base_run_speed = stats.run_speed;
     let base_eb = stats.compute_equip_bonuses();
@@ -201,7 +201,7 @@ fn emei_join_grants_only_entry_skills_at_any_level() {
         jx_data::Layer { dir: dir.clone(), ..Default::default() },
         jx_data::Layer { dir: root.root().to_path_buf(), ..Default::default() },
     ]).unwrap();
-    let tables = PlayerTables::load(&overlay);
+    let tables = jx_legacy_loader::load_player_tables(&overlay);
     for level in [10, 60, 90] {
         let mut stats = CharacterStats::new_wood(&tables);
         stats.level = level;
@@ -241,7 +241,7 @@ function verify_none()
 end
 "#).unwrap();
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut player = ScriptPlayerView {
         name: String::new(), team: Default::default(), world: 13, x: 0, y: 0,
         stats: CharacterStats::new_wood(&tables),

@@ -110,7 +110,7 @@ fn relog(w: &mut Walk) {
     let loaded = Role::from_role_data(
         &saved,
         &w.tables,
-        &crate::item::ItemCatalog::load(&w.root),
+        &jx_legacy_loader::load_item_catalog(&w.root),
         &HashMap::new(),
         (p.world, p.x, p.y),
     );

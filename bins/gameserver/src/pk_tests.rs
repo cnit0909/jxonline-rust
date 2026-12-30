@@ -5,7 +5,7 @@ use std::path::Path;
 
 pub(crate) fn tables() -> PlayerTables {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
-    PlayerTables::load(&DataRoot::open(path).expect("server data"))
+    jx_legacy_loader::load_player_tables(&DataRoot::open(path).expect("server data"))
 }
 
 pub(crate) fn person(tables: &PlayerTables, name: &str, camp: i32, pk_mode: u8) -> Role {
@@ -528,7 +528,7 @@ fn dynamic_magic_shield_pvp_350() {
     use crate::player::AuraStateBonus;
 
     let root = DataRoot::open(std::env::temp_dir()).unwrap();
-    let mut t = PlayerTables::load(&root);
+    let mut t = jx_legacy_loader::load_player_tables(&root);
     t.pk.rate = 100;
 
     let (rphy, _, rlight, _, rpois) = person(&t, "B", 2, 1).stats.resistances(&t);
@@ -609,7 +609,7 @@ fn kunlun_630_real_data_pve_and_pvp_350() {
 
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let root = DataRoot::open(path).expect("server data");
-    let mut t = PlayerTables::load(&root);
+    let mut t = jx_legacy_loader::load_player_tables(&root);
     let mut ground = Vec::new();
     let next_uid = AtomicU32::new(1);
     let leaders = HashMap::new();
@@ -713,7 +713,7 @@ fn player_stagger_uses_hurt_frame_of_base_value_ini_297() {
 fn level_resistances_and_speeds_survive_a_save_and_reload_297() {
     let t = tables();
     let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).expect("server data");
-    let catalog = crate::item::ItemCatalog::load(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
     let mut a = person(&t, "A", 1, 1);
     for level in [77, 33] {
         a.stats.set_level(level, &t);
@@ -734,7 +734,7 @@ fn tianren_six_curse_helpers_wired_into_pvp_and_combat_284() {
     use crate::player::{AttackRatingSnapshot, EvaluatedCurse};
 
     let root = DataRoot::open(std::env::temp_dir()).unwrap();
-    let mut t = PlayerTables::load(&root);
+    let mut t = jx_legacy_loader::load_player_tables(&root);
     t.pk.rate = 100;
 
     // 1. `curse_phys_dmg_p` lowers physical damage in PvP (`143` Lịch Ma Đoạt Hồn).
@@ -794,7 +794,7 @@ fn forbid_enmity_blocks_open_revenge_529() {
     let dir = std::env::temp_dir().join(format!("jx_pk_enmity_529_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let root = jx_data::DataRoot::open(&dir).expect("temp root");
-    let t = PlayerTables::load(&root);
+    let t = jx_legacy_loader::load_player_tables(&root);
     let mut a = person(&t, "A", 1, 1);
     let b = person(&t, "B", 2, 1);
     a.stats.forbid_enmity = true;
@@ -812,7 +812,7 @@ fn revenge_shxt_messages_and_world_change_close_806() {
     let dir = std::env::temp_dir().join(format!("jx_pk_revenge_806_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let root = jx_data::DataRoot::open(&dir).expect("temp root");
-    let t = PlayerTables::load(&root);
+    let t = jx_legacy_loader::load_player_tables(&root);
     let mut acc = accounts(vec![("a", person(&t, "A", 1, 0)), ("b", person(&t, "B", 1, 0))]);
 
     open_revenge(&mut acc, "a", "b", 100).unwrap();

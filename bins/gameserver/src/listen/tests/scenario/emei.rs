@@ -558,9 +558,14 @@ fn scenario_targeted_ally_cast_716() {
         sc.with_role_mut("caster", |r| {
             r.stats.mana = 10_000;
             if sid == 178 {
-                let mut blade = ItemCatalog::make_sect_gold_weapons("昆仑派", &mut || 601).remove(0);
-                blade.particular = 1;
-                r.stats.equipped[2] = Some(blade);
+                r.stats.equipped[2] = Some(crate::item::ItemInstance {
+                    uid: 601,
+                    detail: 0,
+                    particular: 1,
+                    min_dmg: 85,
+                    max_dmg: 145,
+                    ..Default::default()
+                });
             }
             r.reset_action_timers();
         });

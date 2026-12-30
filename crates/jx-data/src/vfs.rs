@@ -243,6 +243,24 @@ pub fn normalize(virtual_path: &str) -> String {
         .to_ascii_lowercase()
 }
 
+#[cfg(feature = "script-source")]
+impl jx_lua::ScriptSource for DataRoot {
+    fn cache_scope(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for dir in self.folders() {
+            dir.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    fn read_script(&self, path: &str) -> Option<String> {
+        let trimmed = path.trim();
+        let rel = trimmed.trim_start_matches(['\\', '/']).replace('\\', "/");
+        self.read_text(&rel).or_else(|_| self.read_text(trimmed)).ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

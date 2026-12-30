@@ -18,7 +18,7 @@ use crate::ui::{load_spr_frame, load_spr_frames, Ini, Rect4};
 use crate::ui_kit::{hit_test, hit_test_opt, wheel_line_delta};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
-use jx_data::quest_coord::{self, Waypoint};
+use jx_legacy_loader::quest_coord::{self, Waypoint};
 use crate::jx_features::WorldMapState;
 use crate::minimap::MinimapState;
 

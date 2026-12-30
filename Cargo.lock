@@ -1777,6 +1777,7 @@ dependencies = [
  "icu_provider",
  "jx-auto",
  "jx-data",
+ "jx-legacy-loader",
  "jx-lua",
  "jx-nav",
  "jx-pak",
@@ -2430,6 +2431,7 @@ dependencies = [
  "jx-data",
  "jx-events",
  "jx-item",
+ "jx-legacy-loader",
  "jx-lua",
  "jx-nav",
  "jx-pak",
@@ -2923,7 +2925,7 @@ name = "jx-aura"
 version = "0.1.0"
 dependencies = [
  "jx-combat",
- "jx-data",
+ "jx-lua",
  "jx-player",
 ]
 
@@ -2939,7 +2941,6 @@ dependencies = [
 name = "jx-combat"
 version = "0.1.0"
 dependencies = [
- "jx-data",
  "jx-item",
  "jx-lua",
  "jx-player",
@@ -2950,6 +2951,7 @@ name = "jx-data"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "jx-lua",
  "serde_json",
 ]
 
@@ -2957,15 +2959,25 @@ dependencies = [
 name = "jx-events"
 version = "0.1.0"
 dependencies = [
- "jx-data",
  "libc",
 ]
 
 [[package]]
 name = "jx-item"
 version = "0.1.0"
+
+[[package]]
+name = "jx-legacy-loader"
+version = "0.1.0"
 dependencies = [
+ "jx-combat",
  "jx-data",
+ "jx-events",
+ "jx-item",
+ "jx-lua",
+ "jx-player",
+ "jx-role",
+ "serde_json",
 ]
 
 [[package]]
@@ -2999,11 +3011,9 @@ dependencies = [
 name = "jx-player"
 version = "0.1.0"
 dependencies = [
- "jx-data",
  "jx-item",
  "jx-lua",
  "jx-role",
- "serde_json",
 ]
 
 [[package]]

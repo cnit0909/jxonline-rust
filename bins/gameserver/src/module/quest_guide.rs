@@ -102,7 +102,7 @@ impl DatauTables {
 /// displayed point, which may be on the outdoor side of an indoor doorway.
 fn quest_protocol_entry(q: &QuestEntry, normalized_names: &[(i32, String)]) -> String {
     let sanitize = |s: &str| s.replace(['\r', '\n', '|'], " ");
-    let waypoints = jx_data::quest_coord::mapped_coordinates_normalized(&q.location, normalized_names)
+    let waypoints = jx_legacy_loader::quest_coord::mapped_coordinates_normalized(&q.location, normalized_names)
         .into_iter()
         .filter_map(|(p, world)| world.map(|w| format!("{w}:{},{}", p.x, p.y)))
         .collect::<Vec<_>>()
@@ -733,7 +733,7 @@ impl QuestGuideIndex {
         }
 
         let datau_tables = DatauTables::load(root);
-        let normalized_world_names = jx_data::quest_coord::normalize_map_names(&world_names.iter().map(|(&id, name)| (id, name.clone())).collect::<Vec<_>>());
+        let normalized_world_names = jx_legacy_loader::quest_coord::normalize_map_names(&world_names.iter().map(|(&id, name)| (id, name.clone())).collect::<Vec<_>>());
         Self {
             by_script,
             all_by_script,
@@ -5034,7 +5034,7 @@ pub(crate) mod tests {
 
     #[test]
     fn quest_protocol_metadata_uses_displayed_outdoor_door_and_all_points() {
-        let names = jx_data::quest_coord::normalize_map_names(&[
+        let names = jx_legacy_loader::quest_coord::normalize_map_names(&[
             (81, "Võ Đang Phái".into()),
             (84, "Tử Tiêu Đại Điện".into()),
             (90, "Phục Ngưu Sơn Đông".into()),
@@ -5057,7 +5057,7 @@ pub(crate) mod tests {
     pub(crate) fn build_index_for_worlds(world_ids: &[i32]) -> Option<(DataRoot, PlayerTables, QuestGuideIndex)> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let root = DataRoot::open(path).ok()?;
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let slots = load_worlds(&root);
         let maps: Vec<LoadedMap> = slots
             .iter()
@@ -5466,7 +5466,7 @@ pub(crate) mod tests {
         let Some(root) = DataRoot::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).ok() else {
             return;
         };
-        let tables = crate::player::PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let slots = crate::world::load_worlds(&root);
         let mut maps = Vec::new();
         for wid in [183i32, 186, 174, 195] {
@@ -5516,7 +5516,7 @@ pub(crate) mod tests {
     fn uworld1000_city_steps_route_by_faction_camp() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let slots = load_worlds(&root);
         let mut maps: Vec<LoadedMap> = slots
             .iter()
@@ -5604,7 +5604,7 @@ pub(crate) mod tests {
     fn uworld1003_xiepai_main_quest_guide_tracks_all_steps_with_coords() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let slots = load_worlds(&root);
         let mut maps: Vec<LoadedMap> = slots
             .iter()
@@ -6108,7 +6108,7 @@ pub(crate) mod tests {
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn datau_guide_covers_all_task_types_and_findmaps_teleport() {
         let Some((root, tables, idx)) = build_index_for_worlds(&[1, 53, 78, 193]) else { return };
-        let catalog = crate::item::ItemCatalog::load(&root);
+        let catalog = jx_legacy_loader::load_item_catalog(&root);
 
         let mut stats = CharacterStats::new_wood(&tables);
         // Not started -> no Dã Tẩu entry

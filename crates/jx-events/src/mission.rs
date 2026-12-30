@@ -5,8 +5,6 @@
 
 use std::collections::HashMap;
 
-use jx_data::DataRoot;
-
 pub const MAX_MISSION_VALUE_COUNT: usize = 100;
 pub const MAX_TIMER_PERMISSION: usize = 3;
 
@@ -322,14 +320,18 @@ pub struct MissionManager {
 }
 
 impl MissionManager {
-    pub fn load(root: &mut DataRoot) -> Self {
+    pub fn from_parts(
+        timer_scripts: HashMap<u32, String>,
+        mission_scripts: HashMap<u32, String>,
+        system_time_tasks: Vec<SystemTimeTask>,
+    ) -> Self {
         Self {
             active: HashMap::new(),
             world_values: HashMap::new(),
             world_strings: HashMap::new(),
-            timer_scripts: load_id_script_table(root, r"\settings\TimerTask.txt"),
-            mission_scripts: load_id_script_table(root, r"\settings\task\missions.txt"),
-            system_time_tasks: load_system_time_tasks(root),
+            timer_scripts,
+            mission_scripts,
+            system_time_tasks,
             last_system_time_slot: None,
         }
     }
@@ -497,77 +499,6 @@ impl MissionManager {
     }
 }
 
-/// Parses a two-column tab-separated file (`ID\tSCRIPT`), handling UTF-8 BOM or GBK bytes.
-pub fn load_id_script_table(root: &mut DataRoot, vpath: &str) -> HashMap<u32, String> {
-    let mut out = HashMap::new();
-    let Ok(bytes) = root.read(vpath) else {
-        return out;
-    };
-    let text = String::from_utf8(bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    for line in text.lines().skip(1) {
-        let mut cols = line.split('\t');
-        let Some(id_s) = cols.next().map(str::trim) else {
-            continue;
-        };
-        let Some(script_raw) = cols.next() else {
-            continue;
-        };
-        let script_s = script_raw
-            .split_once("--")
-            .map(|(head, _)| head)
-            .unwrap_or(script_raw)
-            .trim();
-        let Ok(id) = id_s.parse::<u32>() else {
-            continue;
-        };
-        if !script_s.is_empty() {
-            out.insert(id, jx_data::ten_file::to_new(script_s).replace('/', "\\"));
-        }
-    }
-    out
-}
-
-/// Parses `\settings\systemtimetask.txt` (`HOUR\tMIN\tSCRIPT\t...`).
-pub fn load_system_time_tasks(root: &mut DataRoot) -> Vec<SystemTimeTask> {
-    let mut out = Vec::new();
-    let Ok(bytes) = root.read(r"\settings\systemtimetask.txt") else {
-        return out;
-    };
-    let text = String::from_utf8(bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    for line in text.lines().skip(1) {
-        let mut cols = line.split('\t');
-        let Some(hour_s) = cols.next().map(str::trim) else {
-            continue;
-        };
-        let Some(min_s) = cols.next().map(str::trim) else {
-            continue;
-        };
-        let Some(script_raw) = cols.next() else {
-            continue;
-        };
-        let script_s = script_raw
-            .split_once("--")
-            .map(|(head, _)| head)
-            .unwrap_or(script_raw)
-            .trim();
-        let (Ok(hour), Ok(min)) = (hour_s.parse::<u8>(), min_s.parse::<u8>()) else {
-            continue;
-        };
-        if hour < 24 && min < 60 && !script_s.is_empty() {
-            out.push(SystemTimeTask {
-                hour,
-                min,
-                script: jx_data::ten_file::to_new(script_s).replace('/', "\\"),
-            });
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,25 +585,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn loads_real_timer_task_and_missions_tables() {
-        let root_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("data")
-            .join("server");
-        if !root_dir.exists() {
-            return;
-        }
-        let mut root = DataRoot::open(&root_dir).expect("open data/server");
-        let mgr = MissionManager::load(&mut root);
-        assert!(mgr.timer_scripts.contains_key(&1));
-        assert!(mgr.timer_scripts.contains_key(&20));
-        assert!(mgr.mission_scripts.contains_key(&1));
-        assert!(mgr.mission_scripts.contains_key(&10));
-    }
-
-    #[test]
     fn system_time_task_fires_once_per_minute_slot() {
         let mut mgr = MissionManager::default();
         mgr.system_time_tasks.push(SystemTimeTask {
@@ -707,32 +619,5 @@ mod tests {
         });
         assert_eq!(mgr2.take_due_system_time_tasks(1_700_000_000).len(), 1);
         assert!(mgr2.take_due_system_time_tasks(1_700_000_010).is_empty());
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn loads_real_system_time_tasks_for_fengling() {
-        let root_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("data")
-            .join("server");
-        if !root_dir.exists() {
-            return;
-        }
-        let mut root = DataRoot::open(&root_dir).expect("open data/server");
-        let mgr = MissionManager::load(&mut root);
-        let fld_hours: Vec<u8> = mgr
-            .system_time_tasks
-            .iter()
-            .filter(|t| t.script.to_ascii_lowercase().contains("fldmap_boat1.lua"))
-            .map(|t| {
-                assert_eq!(t.min, 0);
-                t.hour
-            })
-            .collect();
-        let mut sorted = fld_hours;
-        sorted.sort();
-        assert_eq!(sorted, (0..24).collect::<Vec<u8>>());
     }
 }

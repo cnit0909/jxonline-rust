@@ -14,7 +14,7 @@ fn load_tw40_world(ids: &[i32]) -> Option<ScenarioWorld> {
             crate::region::load_map(root, slot).expect("load map")
         })
         .collect();
-    let templates = crate::combat::NpcTemplateTable::load(root);
+    let templates = jx_legacy_loader::load_npc_templates(root);
     let npcs = crate::combat::build_npcs(root, &maps, &templates);
     let trap_scripts = index_trap_scripts(root);
     let (revive_positions, default_revive) = load_revive_positions(root);
@@ -704,7 +704,7 @@ fn add_npc_builds_from_template_and_never_clones_kind3_talker() {
     let Some(mut sc) = ScenarioWorld::from_server_data(59) else {
         return;
     };
-    sc.world.npc_templates = crate::combat::NpcTemplateTable::load(sc.world.root.get_mut().unwrap());
+    sc.world.npc_templates = jx_legacy_loader::load_npc_templates(sc.world.root.get_mut().unwrap());
     let acct = "addnpc_tester";
     sc.spawn_player(PlayerCfg {
         acct,

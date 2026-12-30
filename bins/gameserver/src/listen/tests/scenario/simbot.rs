@@ -314,7 +314,7 @@ fn load_real_maps(sc: &mut ScenarioWorld, ids: &[i32]) {
         .iter()
         .map(|id| crate::region::load_map(root, slots.iter().find(|s| s.id == *id).expect("slot")).expect("map"))
         .collect();
-    let templates = crate::combat::NpcTemplateTable::load(root);
+    let templates = jx_legacy_loader::load_npc_templates(root);
     let mut npcs = crate::combat::build_npcs(root, &maps, &templates);
     npcs.retain(|n| n.kind == 3);
     w.trap_scripts = index_trap_scripts(root);

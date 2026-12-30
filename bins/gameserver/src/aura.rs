@@ -427,7 +427,7 @@ pub(crate) mod tests {
         let root = jx_data::DataRoot::open(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/uk2n"),
         ).unwrap();
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let mut role = make_test_role("Nga My", &tables, 1, 0, 0);
         let base = role.stats.run_speed;
         role.stats.learn_magic(86, 20);
@@ -458,7 +458,7 @@ pub(crate) mod tests {
         std::fs::write(path.join("settings/Skills.txt"), skills).unwrap();
         std::fs::write(path.join("settings/Missles.txt"), "MissleId\tDmgRange\n101\t10\n102\t14\n103\t4\n").unwrap();
         let root = jx_data::DataRoot::open(&path).unwrap();
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let stats = CharacterStats::new_wood(&tables);
         for (id, range) in [(86, 10), (89, 10), (92, 10), (282, 10), (332, 14)] {
             let spec = resolve_aura_spec(&tables, &root, &stats, id, 1).unwrap();
@@ -491,7 +491,7 @@ pub(crate) mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
         )
         .expect("data/server");
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let stats = CharacterStats::new_wood(&tables);
         for (id, expected_cells) in [
             (86, 10),
@@ -647,7 +647,7 @@ pub(crate) mod tests {
     fn aura_pauses_in_safe_zone_resumes_outside_and_clears_on_death() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = jx_data::DataRoot::open(path) else { return };
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         if tables.skill_def(69).is_none() {
             return;
         }

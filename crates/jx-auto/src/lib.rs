@@ -8,37 +8,29 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "datau")]
 pub mod datau;
 pub mod storage;
 
-pub const MSG_EMERGENCY_PORTAL: &str =
-    "Auto: Sinh lực nguy kịch & hết thuốc — tự dùng Thổ Địa Phù hồi thành!";
-pub const MSG_PORTAL_LIFE_LESS: &str =
-    "Auto: Sinh lực dưới ngưỡng cài đặt — tự dùng Thổ Địa Phù hồi thành!";
-pub const MSG_PORTAL_MANA_LESS: &str =
-    "Auto: Nội lực dưới ngưỡng cài đặt — tự dùng Thổ Địa Phù hồi thành!";
-pub const MSG_PORTAL_NO_BLOOD: &str =
-    "Auto: Hết bình sinh lực — tự dùng Thổ Địa Phù hồi thành!";
-pub const MSG_PORTAL_NO_MANA: &str =
-    "Auto: Hết bình nội lực — tự dùng Thổ Địa Phù hồi thành!";
-pub const MSG_PORTAL_HIGH_MONEY: &str =
-    "Auto: Ngân lượng vượt ngưỡng — tự dùng Thổ Địa Phù hồi thành!";
-pub const MSG_PORTAL_DAMAGED_EQUIP: &str =
-    "Auto: Trang bị sắp hỏng — tự dùng Thổ Địa Phù hồi thành!";
-pub const MSG_PORTAL_BAG_FULL: &str =
-    "Auto: Hành trang sắp đầy — tự dùng Thổ Địa Phù hồi thành!";
-pub const MSG_RETURN_FROM_PORTAL: &str =
-    "Auto: Quay lại bãi luyện công qua Thổ Địa Phù!";
-pub const MSG_SAFE_ZONE: &str =
-    "Auto: Bạn đang trong khu an toàn — hãy ra ngoài thành hoặc đi Xa Phu tới bản đồ luyện công.";
-pub const MSG_LOGISTICS_NO_MONEY: &str =
-    "Auto hậu cần: Không đủ bạc để mua thuốc — dừng bước mua.";
-pub const MSG_LOGISTICS_NO_NPC: &str =
-    "Auto hậu cần: Không tới được NPC cửa hàng/thợ rèn — dừng bước hậu cần.";
-pub const MSG_STASH_FULL: &str =
-    "Auto rương: Rương chứa đồ đã đầy — dừng cất vật phẩm.";
-pub const MSG_STASH_LOCKED: &str =
-    "Auto rương: Rương đang khóa mật khẩu — dừng thao tác rương (Auto không lưu mật khẩu).";
+/// Typed status/warning notices emitted by the auto-play planner.
+/// Callers format localized UI strings from these variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoNotice {
+    EmergencyPortal,
+    PortalLifeLess,
+    PortalManaLess,
+    PortalNoBlood,
+    PortalNoMana,
+    PortalHighMoney,
+    PortalDamagedEquip,
+    PortalBagFull,
+    ReturnFromPortal,
+    SafeZone,
+    LogisticsNoMoney,
+    LogisticsNoNpc,
+    StashFull,
+    StashLocked,
+}
 
 pub const POTION_COOLDOWN_SECS: f32 = 0.85;
 pub const ANTI_POISON_COOLDOWN_SECS: f32 = 1.0;
@@ -531,14 +523,14 @@ pub struct StashPlan {
     pub deposit_uids: Vec<u32>,
     pub deposit_money: i32,
     pub withdraw_money: i32,
-    pub warning: Option<&'static str>,
+    pub warning: Option<AutoNotice>,
 }
 
 /// Plans stash deposits and silver transfers without ever storing or bypassing stash passwords.
 pub fn plan_stash(cfg: &AutoConfig, inp: &StashPlanInput) -> StashPlan {
     let mut out = StashPlan::default();
     if inp.stash_locked && (cfg.stash_items || cfg.stash_money || cfg.withdraw_money) {
-        out.warning = Some(MSG_STASH_LOCKED);
+        out.warning = Some(AutoNotice::StashLocked);
         return out;
     }
 
@@ -553,7 +545,7 @@ pub fn plan_stash(cfg: &AutoConfig, inp: &StashPlanInput) -> StashPlan {
                 out.deposit_uids.push(uid);
                 free -= need;
             } else {
-                out.warning = Some(MSG_STASH_FULL);
+                out.warning = Some(AutoNotice::StashFull);
                 break;
             }
         }
@@ -656,7 +648,7 @@ pub fn plan_sell_trash(cfg: &AutoConfig, items: &[LogisticsItem]) -> Vec<u32> {
         .collect()
 }
 
-/// Computes `(buy_hp_qty, buy_mp_qty, warning_msg)` for `VTMuaThuoc*` (clamped `1..=200`).
+/// Computes `(buy_hp_qty, buy_mp_qty, warning_notice)` for `VTMuaThuoc*` (clamped `1..=200`).
 pub fn plan_buy_potions(
     cfg: &AutoConfig,
     hp_count: i32,
@@ -664,7 +656,7 @@ pub fn plan_buy_potions(
     money: i32,
     hp_unit_price: i32,
     mp_unit_price: i32,
-) -> (Option<u16>, Option<u16>, Option<&'static str>) {
+) -> (Option<u16>, Option<u16>, Option<AutoNotice>) {
     let mut rem_money = money.max(0) as i64;
     let mut warn = None;
 
@@ -677,7 +669,7 @@ pub fn plan_buy_potions(
                 rem_money -= cost;
                 Some(need as u16)
             } else {
-                warn = Some(MSG_LOGISTICS_NO_MONEY);
+                warn = Some(AutoNotice::LogisticsNoMoney);
                 None
             }
         } else {
@@ -695,7 +687,7 @@ pub fn plan_buy_potions(
             if cost <= rem_money {
                 Some(need as u16)
             } else {
-                warn = Some(MSG_LOGISTICS_NO_MONEY);
+                warn = Some(AutoNotice::LogisticsNoMoney);
                 None
             }
         } else {
@@ -722,16 +714,16 @@ pub enum PortalTrigger {
 }
 
 impl PortalTrigger {
-    pub fn message(self) -> &'static str {
+    pub fn notice(self) -> AutoNotice {
         match self {
-            Self::EmergencyLowHp => MSG_EMERGENCY_PORTAL,
-            Self::LifeLess => MSG_PORTAL_LIFE_LESS,
-            Self::ManaLess => MSG_PORTAL_MANA_LESS,
-            Self::NoBloodPotion => MSG_PORTAL_NO_BLOOD,
-            Self::NoManaPotion => MSG_PORTAL_NO_MANA,
-            Self::HighMoney => MSG_PORTAL_HIGH_MONEY,
-            Self::DamagedEquip => MSG_PORTAL_DAMAGED_EQUIP,
-            Self::BagFull => MSG_PORTAL_BAG_FULL,
+            Self::EmergencyLowHp => AutoNotice::EmergencyPortal,
+            Self::LifeLess => AutoNotice::PortalLifeLess,
+            Self::ManaLess => AutoNotice::PortalManaLess,
+            Self::NoBloodPotion => AutoNotice::PortalNoBlood,
+            Self::NoManaPotion => AutoNotice::PortalNoMana,
+            Self::HighMoney => AutoNotice::PortalHighMoney,
+            Self::DamagedEquip => AutoNotice::PortalDamagedEquip,
+            Self::BagFull => AutoNotice::PortalBagFull,
         }
     }
 }
@@ -1033,7 +1025,7 @@ pub enum AutoAction {
     },
     MoveAway([f32; 2]),
     MoveToAnchor([f32; 2]),
-    SystemMessage(&'static str),
+    SystemMessage(AutoNotice),
 }
 
 fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -1146,7 +1138,7 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
             }
             state.warned_safe_zone = false;
             actions.push(AutoAction::ReturnFromPortal);
-            actions.push(AutoAction::SystemMessage(MSG_RETURN_FROM_PORTAL));
+            actions.push(AutoAction::SystemMessage(AutoNotice::ReturnFromPortal));
         }
         return actions;
     }
@@ -1163,7 +1155,7 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
             state.enabled = false;
         }
         actions.push(AutoAction::UsePortal);
-        actions.push(AutoAction::SystemMessage(trigger.message()));
+        actions.push(AutoAction::SystemMessage(trigger.notice()));
         return actions;
     }
 
@@ -1354,7 +1346,7 @@ pub fn tick(state: &mut AutoState, input: &AutoInput<'_>) -> Vec<AutoAction> {
     if p.fight_state == 0 {
         if !state.warned_safe_zone {
             state.warned_safe_zone = true;
-            actions.push(AutoAction::SystemMessage(MSG_SAFE_ZONE));
+            actions.push(AutoAction::SystemMessage(AutoNotice::SafeZone));
         }
         return actions;
     }
@@ -1613,7 +1605,7 @@ mod tests {
             acts,
             vec![
                 AutoAction::UsePortal,
-                AutoAction::SystemMessage(MSG_EMERGENCY_PORTAL)
+                AutoAction::SystemMessage(AutoNotice::EmergencyPortal)
             ]
         );
 
@@ -1802,7 +1794,7 @@ mod tests {
 
         // Safe zone warns once and resets after leaving safe zone
         p.fight_state = 0;
-        assert_eq!(tick(&mut st, &input(&cfg, &p, &[], &[], &[])), vec![AutoAction::SystemMessage(MSG_SAFE_ZONE)]);
+        assert_eq!(tick(&mut st, &input(&cfg, &p, &[], &[], &[])), vec![AutoAction::SystemMessage(AutoNotice::SafeZone)]);
         assert!(tick(&mut st, &input(&cfg, &p, &[], &[], &[])).is_empty());
         p.fight_state = 1;
         let _ = tick(&mut st, &input(&cfg, &p, &[], &[], &[]));
@@ -1856,7 +1848,7 @@ mod tests {
 
         // Buying potions: stops cleanly with warning when out of money
         let (hp, mp, warn) = plan_buy_potions(&cfg, 2, 3, 2_000, 100, 100);
-        assert_eq!((hp, mp, warn), (Some(18), None, Some(MSG_LOGISTICS_NO_MONEY)));
+        assert_eq!((hp, mp, warn), (Some(18), None, Some(AutoNotice::LogisticsNoMoney)));
 
         let (hp2, mp2, warn2) = plan_buy_potions(&cfg, 2, 3, 5_000, 100, 100);
         assert_eq!((hp2, mp2, warn2), (Some(18), Some(17), None));
@@ -1959,7 +1951,7 @@ mod tests {
         }];
         assert_eq!(
             tick(&mut st, &input(&cfg, &p, &[], &near_drop, &[])),
-            vec![AutoAction::SystemMessage(MSG_SAFE_ZONE)]
+            vec![AutoAction::SystemMessage(AutoNotice::SafeZone)]
         );
         cfg.pick_fight_none = true;
         let mut st2 = state_on();
@@ -2345,7 +2337,7 @@ mod tests {
             acts,
             vec![
                 AutoAction::UsePortal,
-                AutoAction::SystemMessage(MSG_PORTAL_NO_BLOOD)
+                AutoAction::SystemMessage(AutoNotice::PortalNoBlood)
             ]
         );
 
@@ -2360,7 +2352,7 @@ mod tests {
             tick(&mut st, &inp),
             vec![
                 AutoAction::ReturnFromPortal,
-                AutoAction::SystemMessage(MSG_RETURN_FROM_PORTAL)
+                AutoAction::SystemMessage(AutoNotice::ReturnFromPortal)
             ]
         );
         assert!(!st.waiting_portal_return);
@@ -2387,7 +2379,7 @@ mod tests {
             depositable_items: vec![(1, true, 2)],
         };
         let p_locked = plan_stash(&cfg, &locked);
-        assert_eq!(p_locked.warning, Some(MSG_STASH_LOCKED));
+        assert_eq!(p_locked.warning, Some(AutoNotice::StashLocked));
         assert!(p_locked.deposit_uids.is_empty());
         assert_eq!(p_locked.deposit_money, 0);
 
@@ -2402,7 +2394,7 @@ mod tests {
         let p_dep = plan_stash(&cfg, &dep);
         assert_eq!(p_dep.deposit_uids, vec![1]);
         assert_eq!(p_dep.deposit_money, 30_000);
-        assert_eq!(p_dep.warning, Some(MSG_STASH_FULL));
+        assert_eq!(p_dep.warning, Some(AutoNotice::StashFull));
         assert_eq!(
             (dep.bag_money - p_dep.deposit_money) + (dep.stash_money + p_dep.deposit_money),
             dep.bag_money + dep.stash_money

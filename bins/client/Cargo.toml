@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 jx-spr = { path = "../../crates/jx-spr" }
 jx-data = { path = "../../crates/jx-data" }
+jx-legacy-loader = { path = "../../crates/jx-legacy-loader" }
 jx-lua = { path = "../../crates/jx-lua" }
 jx-pak = { path = "../../crates/jx-pak" }
 jx-role = { path = "../../crates/jx-role" }

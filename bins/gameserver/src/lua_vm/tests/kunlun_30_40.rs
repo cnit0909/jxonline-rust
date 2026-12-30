@@ -33,7 +33,7 @@ fn kunlun_player(tables: &PlayerTables, level: i32, task9: i32, world: i32) -> S
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn kunlun_level30_and_level40_quests_full_lua_vm_flow() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let empty = HashMap::new();
 
     // --- Chặn sai phái / sai cấp / sai bước ở cấp 30 ---

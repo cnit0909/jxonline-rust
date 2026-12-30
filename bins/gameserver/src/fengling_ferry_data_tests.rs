@@ -102,7 +102,7 @@ fn fengling_ferry_maps_and_spawn_table_valid() {
 fn fengling_ferry_scripts_clean_and_tabfile_loads_via_lua() {
     let root =
         DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let scripts = [
         r"\script\missions\fengling_ferry\bossdeath.lua",
         r"\script\missions\fengling_ferry\fld_death.lua",

@@ -1143,7 +1143,7 @@ mod tests {
     fn load_tables() -> Option<PlayerTables> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let root = DataRoot::open(path).ok()?;
-        Some(PlayerTables::load(&root))
+        Some(jx_legacy_loader::load_player_tables(&root))
     }
 
     #[test]

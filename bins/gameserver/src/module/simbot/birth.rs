@@ -2,7 +2,8 @@
 
 use std::sync::atomic::Ordering;
 
-use jx_role::{faction_id_from_str, starter_role_data};
+use crate::player::faction_id_u8 as faction_id_from_str;
+use jx_role::starter_role_data;
 use jx_simbot::{ArchetypeConfig, BotProfile};
 use jx_simbot::companion_paths::CompanionPath;
 
@@ -276,7 +277,7 @@ mod companion_tests {
             std::env::temp_dir().join("jx-companion-paths-test-no-config.json"),
         );
         let mut world = crate::listen::new_simbot_test_world(host);
-        world.item_catalog = crate::item::ItemCatalog::load(&world.root.lock().unwrap());
+        world.item_catalog = jx_legacy_loader::load_item_catalog(&world.root.lock().unwrap());
         let tables = &world.player_tables;
         for (n, path) in companion_paths().iter().enumerate() {
             let allowed = crate::player::sect_skill_list(&path.faction);
@@ -287,7 +288,7 @@ mod companion_tests {
                 .collect();
             assert_eq!(raw.len(), raw.iter().collect::<HashSet<_>>().len(), "{}", path.id);
             for id in raw {
-                assert!(!crate::player::is_trap_skill(id), "{}: trap {id}", path.id);
+                assert!(!tables.is_trap_skill(id), "{}: trap {id}", path.id);
                 assert!(allowed.contains(&id), "{}: {id}", path.id);
                 assert!(tables.skill_def(id).is_some(), "{}: {id}", path.id);
                 assert!(tables.skill_limits(id).0 <= 90, "{}: {id}", path.id);

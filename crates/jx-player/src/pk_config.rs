@@ -1,19 +1,18 @@
-//! `PKRate.ini` and `PKPunish.txt` configuration types.
+//! Camp relations and PK config (`PKRate.ini`, `PKPunish.txt`).
 
-use jx_data::{DataRoot, IniFile, TabFile};
-
-/// `NPCCAMP` in `GameDataDef.h`.
 pub const CAMP_BEGIN: i32 = 0;
 pub const CAMP_FREE: i32 = 4;
 pub const CAMP_EVENT: i32 = 6;
 
+/// `NPC_RELATION` in `KCore.h`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relation {
     None,
-    Ally,
     Enemy,
+    Ally,
 }
 
+/// `g_Relation` (`0x082a5440` in `jx_linux_y`): row = attacker, col = defender.
 pub fn camp_relation(a: i32, b: i32) -> Relation {
     if a == CAMP_EVENT || b == CAMP_EVENT {
         Relation::None
@@ -26,19 +25,17 @@ pub fn camp_relation(a: i32, b: i32) -> Relation {
     }
 }
 
-/// `MAX_DEATH_PUNISH_PK_VALUE`.
+/// Maximum PK value in `PKPunish.txt`.
 pub const MAX_PK_VALUE: i32 = 10;
 
-/// One row of `PKPunish.txt`. All columns are in 1/1000.
+/// One row of `PKPunish.txt`. Rates are in parts per thousand (`0..=1000`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Punish {
     pub exp: i32,
     pub money: i32,
-    /// Chance of each bag item.
     pub item: i32,
-    /// Chance that one worn item falls.
     pub equip: i32,
-    /// `死亡掉落经验上限` (`0` = no cap).
+    /// `死亡掉落经验上限`: cap on the EXP lost on death (`0` = no cap).
     pub max_exp_loss: i32,
 }
 
@@ -58,40 +55,24 @@ pub struct PkConfig {
     pub punish: [Punish; MAX_PK_VALUE as usize + 1],
 }
 
-impl PkConfig {
-    pub fn load(root: &DataRoot) -> Self {
-        let ini = IniFile::parse(&root.read_text(r"\settings\npc\PKRate.ini").unwrap_or_default());
-        let mut punish = [Punish::default(); MAX_PK_VALUE as usize + 1];
-        match root.read_text(r"\settings\npc\player\PKPunish.txt") {
-            Ok(txt) => {
-                let tab = TabFile::parse(&txt);
-                for (i, p) in punish.iter_mut().enumerate() {
-                    let col = |name| tab.get_int(i + 2, name, 0).clamp(0, 1000);
-                    *p = Punish {
-                        exp: col("升级经验"),
-                        money: col("携带金钱"),
-                        item: col("道具物品"),
-                        equip: col("身上装备"),
-                        max_exp_loss: tab.get_int(i + 2, "死亡掉落经验上限", 0).max(0),
-                    };
-                }
-            }
-            Err(err) => eprintln!("PKPunish.txt: {err}"),
-        }
+impl Default for PkConfig {
+    fn default() -> Self {
         Self {
-            rate: ini.get_int("PK", "rate", 20).max(0),
-            faction_add: ini.get_int("PK", "FactionPKFaction", 1),
-            killer_add: ini.get_int("PK", "KillerPKFaction", 1),
-            enmity_add: ini.get_int("PK", "EnmityPK", 2),
-            be_killed_add: ini.get_int("PK", "BeKilled", -1),
-            butcher_pk_exercise: ini.get_int("PK", "ButcherPKExercise", 1),
-            not_sub_pk_exp_pct: ini.get_int("PK", "NotSubPKExpPercent", -50),
-            not_enmity_exp_pct: ini.get_int("PK", "NotEnmityExpPercent", -50),
-            not_fight_exp_pct: ini.get_int("PK", "NotFightExpPercent", -80),
-            punish,
+            rate: 20,
+            faction_add: 1,
+            killer_add: 1,
+            enmity_add: 2,
+            be_killed_add: -1,
+            butcher_pk_exercise: 1,
+            not_sub_pk_exp_pct: -50,
+            not_enmity_exp_pct: -50,
+            not_fight_exp_pct: -80,
+            punish: [Punish::default(); MAX_PK_VALUE as usize + 1],
         }
     }
+}
 
+impl PkConfig {
     /// `KNpc::CalcDamage`: damage between players times `rate`. A hit takes at least 1.
     pub fn scale(&self, dmg: i32) -> i32 {
         ((dmg as i64 * self.rate as i64 / 100) as i32).max(1)

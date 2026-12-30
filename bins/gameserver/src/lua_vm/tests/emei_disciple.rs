@@ -40,7 +40,7 @@ fn emei_disciple_questions_drop_and_reward_114() {
         jx_data::Layer { dir: dir.clone(), ..Default::default() },
         jx_data::Layer { dir: root.root().to_path_buf(), ..Default::default() },
     ]).unwrap();
-    let tables = PlayerTables::load(&overlay);
+    let tables = jx_legacy_loader::load_player_tables(&overlay);
     let mut stats = CharacterStats::new_wood(&tables);
     stats.level = 10;
     stats.series = 2;

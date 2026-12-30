@@ -11,10 +11,10 @@ pub(crate) fn new_real_test_world(host: crate::module::simbot::SimbotHost, map_i
         .iter()
         .map(|id| crate::region::load_map(root, slots.iter().find(|s| s.id == *id).expect("slot")).expect("map"))
         .collect();
-    w.npc_templates = NpcTemplateTable::load(root);
-    w.gold_templates = NpcGoldTemplateTable::load(root);
-    w.item_catalog = ItemCatalog::load(root);
-    w.repair_params = crate::item::RepairParams::load(root);
+    w.npc_templates = jx_legacy_loader::load_npc_templates(root);
+    w.gold_templates = jx_legacy_loader::load_npc_gold_templates(root);
+    w.item_catalog = jx_legacy_loader::load_item_catalog(root);
+    w.repair_params = jx_legacy_loader::load_repair_params(root);
     let mut npcs = build_npcs(root, &maps, &w.npc_templates);
     for npc in &mut npcs {
         crate::combat::apply_npc_passive_skill(npc, root, &w.player_tables);
@@ -56,8 +56,8 @@ pub(crate) fn new_simbot_test_world(host: crate::module::simbot::SimbotHost) -> 
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
     )
     .expect("data/server");
-    let player_tables = PlayerTables::load(&root);
-    let missions = crate::mission::MissionManager::load(&mut root);
+    let player_tables = jx_legacy_loader::load_player_tables(&root);
+    let missions = jx_legacy_loader::load_mission_manager(&mut root);
     let map_names = MapNames::of_jx(&root, &[]);
     let modules = Modules::of_jx(&root);
     crate::module::admin_card::set_admins(&modules, &["gm"]);

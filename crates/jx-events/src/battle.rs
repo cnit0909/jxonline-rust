@@ -7,8 +7,6 @@
 
 use std::collections::HashMap;
 
-use jx_data::DataRoot;
-
 /// Valid `BATTLE_DATA_TYPE` range is `1..=49` (`type - 1 <= 0x30` in
 /// `KBattlePlayerData::SetType2TaskID`, `0x0815df30`).
 pub const MAX_BATTLE_DATA_TYPE: usize = 50;
@@ -249,42 +247,6 @@ pub fn normalize_jx_path(raw: &str) -> String {
         } else {
             out.push(c);
             prev_slash = false;
-        }
-    }
-    out
-}
-
-/// Loads `<world_id>_MapInfo` paths from `\settings\MapList.ini` `[List]`, mirroring
-/// `KSubWorld::LoadMap` (`KSubWorld.c:2031`) and `LuaGetMapInfoFile` (`0x08119ae0`).
-pub fn load_map_info_files(root: &DataRoot) -> HashMap<i32, String> {
-    let mut out = HashMap::new();
-    let Ok(text) = root.read_text(r"\settings\MapList.ini") else {
-        return out;
-    };
-    let mut in_list = false;
-    for raw in text.lines() {
-        let line = raw.trim().trim_start_matches('\u{feff}');
-        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
-            continue;
-        }
-        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            in_list = sec.trim().eq_ignore_ascii_case("list");
-            continue;
-        }
-        if !in_list {
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let lower = k.trim().to_ascii_lowercase();
-        if let Some(id_str) = lower.strip_suffix("_mapinfo") {
-            if let Ok(world_id) = id_str.trim().parse::<i32>() {
-                let norm = normalize_jx_path(v);
-                if !norm.is_empty() {
-                    out.insert(world_id, norm);
-                }
-            }
         }
     }
     out

@@ -56,7 +56,7 @@ macro_rules! runtime_test {
         #[cfg_attr(no_server_data, ignore = "cần data/server")]
         fn $name() {
             let root = server_data().expect("cần data/server");
-            let tables = PlayerTables::load(&root);
+            let tables = jx_legacy_loader::load_player_tables(&root);
             assert_grants(&root, &tables, r"\script\global\skills_table.lua", $index);
         }
     };
@@ -73,7 +73,7 @@ runtime_test!(six_sects_kunlun_lua_keeps_630_and_stops_at_90, 5);
 fn six_sects_original_client_lua_stops_at_90() {
     let client = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client")).unwrap();
     let source = client.read_text(r"\script\global\skills_table.lua").unwrap();
-    let tables = PlayerTables::load(&client);
+    let tables = jx_legacy_loader::load_player_tables(&client);
     let directory = std::env::temp_dir().join(format!("jx-321-client-{}", std::process::id()));
     std::fs::create_dir_all(directory.join("script")).unwrap();
     // Đường dẫn riêng tránh cache VM lẫn với bản server.

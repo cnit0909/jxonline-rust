@@ -3304,7 +3304,7 @@ pub(super) fn resolve_starter_spawn(
 }
 
 fn is_emei_later_skill(faction: &str, id: u16) -> bool {
-    jx_role::faction_id_from_str(faction) == Some(4) && matches!(id, 712 | 1061 | 1062 | 1114)
+    crate::player::faction_id_u8(faction) == Some(4) && matches!(id, 712 | 1061 | 1062 | 1114)
 }
 
 pub(super) fn has_vip_skillbook(stats: &CharacterStats, faction: &str) -> bool {
@@ -3539,41 +3539,84 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
             s.recalc_equip_bonuses(&world.player_tables);
             if s.equipped[10].is_none() {
                 let horse_uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
-                let horse_item = crate::item::ItemCatalog::make_horse(
-                    horse_uid,
-                    "照夜玉狮子",
-                    80,
-                    r"\spr\item\equip\horse\horse012.spr",
-                );
-                if s.add_to_bag(horse_item).is_ok() {
-                    let _ = s.equip_from_bag(horse_uid, &world.player_tables);
-                }
-            }
-            if !has_gold {
-                let gold_set = crate::item::ItemCatalog::make_gold_set(s.sex as u8, &mut || {
-                    world.next_uid.fetch_add(1, Ordering::Relaxed)
-                });
-                for it in gold_set {
-                    let uid = it.uid;
-                    if s.add_to_bag(it).is_ok() {
-                        let _ = s.equip_from_bag(uid, &world.player_tables);
+                if let Some(horse_item) = world
+                    .item_catalog
+                    .templates
+                    .iter()
+                    .find(|t| t.detail == 10 && t.particular == 5 && t.req_level >= 80)
+                    .or_else(|| world.item_catalog.templates.iter().find(|t| t.detail == 10 && t.req_level >= 80))
+                    .and_then(|t| {
+                        world.item_catalog.make_lua_item(
+                            crate::item::ITEM_GENRE_EQUIP,
+                            10,
+                            u16::from(t.particular),
+                            t.level,
+                            0,
+                            horse_uid,
+                        )
+                    })
+                {
+                    if s.add_to_bag(horse_item).is_ok() {
+                        let _ = s.equip_from_bag(horse_uid, &world.player_tables);
                     }
                 }
             }
-            // Ensure sect-specific Hoàng Kim weapons (e.g. Phi Đao + Nỏ + Phi Tiêu for Đường Môn)
-            let sect_wps = crate::item::ItemCatalog::make_sect_gold_weapons(vip_faction, &mut || {
-                world.next_uid.fetch_add(1, Ordering::Relaxed)
-            });
-            for (idx, wp) in sect_wps.into_iter().enumerate() {
-                let wc = (wp.detail as i32) * 100 + wp.particular as i32;
+            if !has_gold {
+                // Grant Định Quốc (set 33) + An Bang (set 34) from `004/goldequip.txt` via catalog.
+                let gold_ids: Vec<i32> = world
+                    .item_catalog
+                    .gold_equips
+                    .iter()
+                    .filter(|tpl| tpl.set_id == 33 || tpl.set_id == 34)
+                    .map(|tpl| i32::from(tpl.gold_id))
+                    .collect();
+                for gid in gold_ids {
+                    let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                    if let Some(it) = world.item_catalog.make_gold_equip_by_id(gid, uid, u64::from(uid)) {
+                        if s.add_to_bag(it).is_ok() {
+                            let _ = s.equip_from_bag(uid, &world.player_tables);
+                        }
+                    }
+                }
+            }
+            // Ensure sect-specific Hoàng Kim weapons from `004/goldequip.txt` (fallback to level-10 weapon template).
+            let vip_fid = u8::try_from(crate::player::faction_id(vip_faction)).ok();
+            for (idx, &wc) in required_weapon_codes.iter().enumerate() {
                 let already = s.equipped[2]
                     .as_ref()
                     .is_some_and(|w| (w.detail as i32) * 100 + w.particular as i32 == wc)
                     || s.bag
                         .iter()
                         .any(|it| it.quality == 2 && (it.detail as i32) * 100 + it.particular as i32 == wc);
-                if !already {
-                    let uid = wp.uid;
+                if already {
+                    continue;
+                }
+                let detail = (wc / 100) as u16;
+                let particular = (wc % 100) as u16;
+                let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+                let wp = world
+                    .item_catalog
+                    .gold_equips
+                    .iter()
+                    .find(|tpl| tpl.detail == detail && tpl.particular == particular && tpl.req_faction == vip_fid)
+                    .or_else(|| {
+                        world
+                            .item_catalog
+                            .gold_equips
+                            .iter()
+                            .find(|tpl| tpl.detail == detail && tpl.particular == particular)
+                    })
+                    .and_then(|tpl| {
+                        world
+                            .item_catalog
+                            .make_gold_equip_by_id(i32::from(tpl.gold_id), uid, u64::from(uid))
+                    })
+                    .or_else(|| {
+                        world
+                            .item_catalog
+                            .make_lua_item(crate::item::ITEM_GENRE_EQUIP, detail, particular, 10, vip_series, uid)
+                    });
+                if let Some(wp) = wp {
                     if s.add_to_bag(wp).is_ok() && idx == 0 {
                         let _ = s.equip_from_bag(uid, &world.player_tables);
                     }
@@ -4054,12 +4097,13 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
             if d.is_aura {
                 return "msg Kỹ năng vòng sáng chỉ hỗ trợ, không thể dùng để tấn công trực tiếp.\nfail aura_skill\n".to_string();
             }
-            if let Err(err_msg) = d.check_horse(attacker.stats.horse) {
-                return format!("msg {err_msg}\nfail horse_limit\n");
+            if let Err(err) = d.check_horse(attacker.stats.horse) {
+                return format!("msg {}\nfail horse_limit\n", crate::player::horse_check_msg(err));
             }
-            if let Err(req_wp) = d.check_weapon(attacker.stats.equipped_weapon_code()) {
+            if let Err(eqt_limit) = d.check_weapon(attacker.stats.equipped_weapon_code()) {
                 return format!(
-                    "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
+                    "msg Kỹ năng này yêu cầu vũ khí: {}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n",
+                    crate::player::weapon_limit_name(eqt_limit)
                 );
             }
             let tgt = crate::player::SkillTarget::Entity {
@@ -4067,8 +4111,8 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
                 is_dialoger: false,
                 relation: crate::player::SkillRelation::Enemy,
             };
-            if let Err(code) = d.check_target(tgt) {
-                return format!("fail {code}\n");
+            if let Err(err) = d.check_target(tgt) {
+                return format!("fail {}\n", err.code());
             }
         }
     }
@@ -4568,12 +4612,13 @@ fn cast_on_ally(world: &World, name: &str, skill_id: u16, target_pid: u32) -> St
         if d.is_aura || !d.target_ally {
             return "fail not_ally_skill\n".to_string();
         }
-        if let Err(err_msg) = d.check_horse(role.stats.horse) {
-            return format!("msg {err_msg}\nfail horse_limit\n");
+        if let Err(err) = d.check_horse(role.stats.horse) {
+            return format!("msg {}\nfail horse_limit\n", crate::player::horse_check_msg(err));
         }
-        if let Err(req_wp) = d.check_weapon(role.stats.equipped_weapon_code()) {
+        if let Err(eqt_limit) = d.check_weapon(role.stats.equipped_weapon_code()) {
             return format!(
-                "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
+                "msg Kỹ năng này yêu cầu vũ khí: {}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n",
+                crate::player::weapon_limit_name(eqt_limit)
             );
         }
         let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
@@ -4691,12 +4736,13 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
     let Some(sdef) = world.player_tables.skill_def(skill_id) else {
         return "fail skill_not_learned\n".to_string();
     };
-    if let Err(err_msg) = sdef.check_horse(role.stats.horse) {
-        return format!("msg {err_msg}\nfail horse_limit\n");
+    if let Err(err) = sdef.check_horse(role.stats.horse) {
+        return format!("msg {}\nfail horse_limit\n", crate::player::horse_check_msg(err));
     }
-    if let Err(req_wp) = sdef.check_weapon(role.stats.equipped_weapon_code()) {
+    if let Err(eqt_limit) = sdef.check_weapon(role.stats.equipped_weapon_code()) {
         return format!(
-            "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
+            "msg Kỹ năng này yêu cầu vũ khí: {}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n",
+            crate::player::weapon_limit_name(eqt_limit)
         );
     }
     let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
@@ -5621,8 +5667,8 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(d) = world.player_tables.skill_def(skill_id) else {
                 return "fail unknown_skill\n".to_string();
             };
-            if let Err(err_msg) = d.check_horse(role.stats.horse) {
-                return format!("msg {err_msg}\nfail horse_limit\n");
+            if let Err(err) = d.check_horse(role.stats.horse) {
+                return format!("msg {}\nfail horse_limit\n", crate::player::horse_check_msg(err));
             }
             let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
             let (cost_type, skill_cost) = {
@@ -5963,7 +6009,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             if let Some(target_pid) = target_player_id {
                 return cast_on_ally(world, &name, skill_id, target_pid);
             }
-            if crate::player::is_trap_skill(skill_id) {
+            if world.player_tables.is_trap_skill(skill_id) {
                 return lay_trap(world, &name, skill_id);
             }
             let mut accounts = world.accounts.lock().expect("accounts");
@@ -5985,17 +6031,18 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     return "fail skill_not_learned\n".to_string();
                 }
                 let lv = caster_ref.stats.effective_skill_level(skill_id, &world.player_tables);
-                if let Err(err_msg) = sdef_ref.check_horse(caster_ref.stats.horse) {
-                    return format!("msg {err_msg}\nfail horse_limit\n");
+                if let Err(err) = sdef_ref.check_horse(caster_ref.stats.horse) {
+                    return format!("msg {}\nfail horse_limit\n", crate::player::horse_check_msg(err));
                 }
-                if let Err(req_wp) = sdef_ref.check_weapon(caster_ref.stats.equipped_weapon_code()) {
+                if let Err(eqt_limit) = sdef_ref.check_weapon(caster_ref.stats.equipped_weapon_code()) {
                     return format!(
-                        "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
+                        "msg Kỹ năng này yêu cầu vũ khí: {}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n",
+                        crate::player::weapon_limit_name(eqt_limit)
                     );
                 }
                 if ground_xy.is_some() {
-                    if let Err(code) = sdef_ref.check_target(crate::player::SkillTarget::Coord) {
-                        return format!("fail {code}\n");
+                    if let Err(err) = sdef_ref.check_target(crate::player::SkillTarget::Coord) {
+                        return format!("fail {}\n", err.code());
                     }
                 }
                 // `KSkill::CanCastSkill` (`0x08101010`) + `KNpcSet::GetRelation` (`0x080b63d0`):
@@ -6029,12 +6076,12 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     let Some((t_acct, tx, ty, rel)) = found else {
                         return "fail no_target\n".to_string();
                     };
-                    if let Err(code) = sdef_ref.check_target(crate::player::SkillTarget::Entity {
+                    if let Err(err) = sdef_ref.check_target(crate::player::SkillTarget::Entity {
                         is_player: true,
                         is_dialoger: false,
                         relation: rel,
                     }) {
-                        return format!("fail {code}\n");
+                        return format!("fail {}\n", err.code());
                     }
                     if t_acct != name && sdef_ref.checks_cast_range(true) {
                         let max_range = {
@@ -6701,11 +6748,12 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         role.active_aura = None;
                         let ids = active_visual_state_ids(role, &world.player_tables, now);
                         ("ok aura 0\n".to_string(), role.world, format!("pcurse {self_hash} {}\n", format_curses_field(&ids)))
-                    } else if let Some(err_msg) = sdef.and_then(|d| d.check_horse(role.stats.horse).err()) {
-                        return format!("msg {err_msg}\nfail horse_limit\n");
-                    } else if let Some(req_wp) = sdef.and_then(|d| d.check_weapon(role.stats.equipped_weapon_code()).err()) {
+                    } else if let Some(err) = sdef.and_then(|d| d.check_horse(role.stats.horse).err()) {
+                        return format!("msg {}\nfail horse_limit\n", crate::player::horse_check_msg(err));
+                    } else if let Some(eqt_limit) = sdef.and_then(|d| d.check_weapon(role.stats.equipped_weapon_code()).err()) {
                         return format!(
-                            "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
+                            "msg Kỹ năng này yêu cầu vũ khí: {}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n",
+                            crate::player::weapon_limit_name(eqt_limit)
                         );
                     } else {
                         let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
@@ -6756,7 +6804,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             if skill_id == 210 {
                 return "fail not_attack_skill\n".to_string();
             }
-            if crate::player::is_trap_skill(skill_id) {
+            if world.player_tables.is_trap_skill(skill_id) {
                 return lay_trap(world, &name, skill_id);
             }
             let now = world.frames.load(Ordering::Relaxed);
@@ -6824,12 +6872,13 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         if d.is_aura {
                             return "msg Kỹ năng vòng sáng chỉ hỗ trợ, không thể dùng để tấn công trực tiếp.\nfail aura_skill\n".to_string();
                         }
-                        if let Err(err_msg) = d.check_horse(role.stats.horse) {
-                            return format!("msg {err_msg}\nfail horse_limit\n");
+                        if let Err(err) = d.check_horse(role.stats.horse) {
+                            return format!("msg {}\nfail horse_limit\n", crate::player::horse_check_msg(err));
                         }
-                        if let Err(req_wp) = d.check_weapon(role.stats.equipped_weapon_code()) {
+                        if let Err(eqt_limit) = d.check_weapon(role.stats.equipped_weapon_code()) {
                             return format!(
-                                "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
+                                "msg Kỹ năng này yêu cầu vũ khí: {}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n",
+                                crate::player::weapon_limit_name(eqt_limit)
                             );
                         }
                         let tgt = crate::player::SkillTarget::Entity {
@@ -6837,8 +6886,8 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                             is_dialoger: false,
                             relation: crate::player::SkillRelation::Enemy,
                         };
-                        if let Err(code) = d.check_target(tgt) {
-                            return format!("fail {code}\n");
+                        if let Err(err) = d.check_target(tgt) {
+                            return format!("fail {}\n", err.code());
                         }
                     }
                 }
@@ -7675,7 +7724,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     .iter()
                     .flatten()
                     .any(|i| i.quality >= 2 && i.detail != 10);
-                let camp = crate::pk::base_camp(&other.stats);
+                let camp = crate::pk::base_camp(&other.stats, &world.player_tables.factions);
                 let curse_ids = active_visual_state_ids(other, &world.player_tables, now);
                 let curses_field = format_curses_field(&curse_ids);
                 let sflags = role_status_flags(other, now);
@@ -9630,7 +9679,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     let res = crate::social::add_friend(
                         &mut r.stats.social,
                         &req_name,
-                        jx_role::DEFAULT_FRIEND_GROUP,
+                        crate::social::DEFAULT_FRIEND_GROUP,
                     );
                     if res.is_ok() {
                         r.stat_dirty = true;
@@ -9647,7 +9696,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                     let res = crate::social::add_friend(
                         &mut r.stats.social,
                         &my_name,
-                        jx_role::DEFAULT_FRIEND_GROUP,
+                        crate::social::DEFAULT_FRIEND_GROUP,
                     );
                     if res.is_ok() {
                         r.stat_dirty = true;
@@ -9665,7 +9714,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 .lock()
                 .expect("social")
                 .clear_pending_delete_pair(&my_name, &req_name);
-            let grp_tok = crate::social::wire_token(jx_role::DEFAULT_FRIEND_GROUP);
+            let grp_tok = crate::social::wire_token(crate::social::DEFAULT_FRIEND_GROUP);
             let req_ev = format!(
                 "friend_added {} {grp_tok} {}",
                 crate::social::wire_token(&my_name),

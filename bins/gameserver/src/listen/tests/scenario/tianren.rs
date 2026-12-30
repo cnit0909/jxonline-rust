@@ -33,9 +33,14 @@ fn scenario_pve_tianren_outer_skills_500() {
 
     // Wrong weapon (blade particular=1).
     sc.with_role_mut("tr", |r| {
-        let mut w = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 100).remove(0);
-        w.particular = 1;
-        r.stats.equipped[2] = Some(w);
+        r.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 100,
+            detail: 0,
+            particular: 1,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        });
     });
     let out_blade = sc.exec("tr", "cast 141");
     report.record(
@@ -52,9 +57,14 @@ fn scenario_pve_tianren_outer_skills_500() {
 
     // Equip spear (particular=3).
     sc.with_role_mut("tr", |r| {
-        let mut w = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 101).remove(0);
-        w.particular = 3;
-        r.stats.equipped[2] = Some(w);
+        r.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 101,
+            detail: 0,
+            particular: 3,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        });
         r.stats.mana = 5_000;
     });
 

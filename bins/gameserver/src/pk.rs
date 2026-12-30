@@ -37,7 +37,10 @@ pub fn relation(a: &Role, b: &Role, b_acct: &str) -> Relation {
     if a.revenge.as_ref().is_some_and(|r| r.active && r.aim == b_acct) {
         return Relation::Enemy;
     }
-    let (ca, cb) = (base_camp(&a.stats), base_camp(&b.stats));
+    let (ca, cb) = (
+        base_camp(&a.stats, crate::player::shxt_factions()),
+        base_camp(&b.stats, crate::player::shxt_factions()),
+    );
     let fighting = a.stats.fight_state != 0 && b.stats.fight_state != 0;
     if a.team_id != 0 && a.team_id == b.team_id {
         return Relation::Ally;
@@ -65,7 +68,10 @@ pub fn can_attack(a: &Role, b: &Role, b_acct: &str) -> Result<(), &'static str> 
     if relation(a, b, b_acct) == Relation::Enemy {
         return Ok(());
     }
-    let (ca, cb) = (base_camp(&a.stats), base_camp(&b.stats));
+    let (ca, cb) = (
+        base_camp(&a.stats, crate::player::shxt_factions()),
+        base_camp(&b.stats, crate::player::shxt_factions()),
+    );
     Err(if ca == CAMP_BEGIN || cb == CAMP_BEGIN {
         "Không thể tấn công người chơi chữ trắng (tân thủ)!"
     } else if a.stats.pk_mode == 0 {

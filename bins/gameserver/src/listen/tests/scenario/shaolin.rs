@@ -22,9 +22,14 @@ fn scenario_shaolin_at_firer_11_14_20_319() {
     });
     // Equip a melee blade/staff (particular=2 = staff, matches Thiếu Lâm skills needing weapon).
     sc.with_role_mut("sl", |r| {
-        let mut w = ItemCatalog::make_sect_gold_weapons("少林派", &mut || 501).remove(0);
-        w.particular = 2;
-        r.stats.equipped[2] = Some(w);
+        r.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 501,
+            detail: 0,
+            particular: 2,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        });
     });
 
     // 8 dummies inside radius 4 around caster (1000, 1000), plus 1 far dummy at (1000 + 12*32, 1000).
@@ -126,9 +131,14 @@ fn scenario_shaolin_at_firer_11_14_20_319() {
         }
     }
     sc.with_role_mut("sl", |r| {
-        let mut w = ItemCatalog::make_sect_gold_weapons("少林派", &mut || 502).remove(0);
-        w.particular = 2;
-        r.stats.equipped[2] = Some(w);
+        r.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 502,
+            detail: 0,
+            particular: 2,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        });
         r.stats.dexterity = 500;
         r.stats.mana = 10_000;
         r.reset_action_timers();

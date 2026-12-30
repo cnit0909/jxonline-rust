@@ -2,16 +2,15 @@
 
 use std::collections::HashMap;
 use std::ffi::CStr;
-use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
-use jx_data::DataRoot;
 use jx_lua::vm::{MiniLua, LUA_TNUMBER, LUA_TSTRING};
+use jx_lua::ScriptSource;
 
-/// Evaluates a skill's `LvlSetScript` (`GetSkillLevelData(setting, data, level)`) from `DataRoot`,
+/// Evaluates a skill's `LvlSetScript` (`GetSkillLevelData(setting, data, level)`) from `ScriptSource`,
 /// returning a map of `setting_name -> (v1, v2, v3)` for the requested skill level.
-pub fn eval_skill_script_attribs(
-    root: &DataRoot,
+pub fn eval_skill_script_attribs<S: ScriptSource + ?Sized>(
+    root: &S,
     script_vpath: &str,
     settings: &[(String, String)],
     level: i32,
@@ -22,14 +21,13 @@ pub fn eval_skill_script_attribs(
 }
 
 /// Evaluates `GetSkillLevelData` preserving the exact `LvlSetting1..N` declaration order.
-pub fn eval_skill_script_attribs_ordered(
-    root: &DataRoot,
+pub fn eval_skill_script_attribs_ordered<S: ScriptSource + ?Sized>(
+    root: &S,
     script_vpath: &str,
     settings: &[(String, String)],
     level: i32,
 ) -> Vec<(String, (i32, i32, i32))> {
-    type Known =
-        HashMap<(Vec<PathBuf>, String, Vec<(String, String)>, i32), Vec<(String, (i32, i32, i32))>>;
+    type Known = HashMap<(u64, String, Vec<(String, String)>, i32), Vec<(String, (i32, i32, i32))>>;
     static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
 
     let lv = level.max(1);
@@ -37,12 +35,7 @@ pub fn eval_skill_script_attribs_ordered(
     if script.is_empty() || settings.is_empty() {
         return Vec::new();
     }
-    let key = (
-        root.folders().map(|dir| dir.to_path_buf()).collect(),
-        script.to_string(),
-        settings.to_vec(),
-        lv,
-    );
+    let key = (root.cache_scope(), script.to_string(), settings.to_vec(), lv);
     if let Some(found) = KNOWN.lock().expect("skill attributes").get(&key) {
         return found.clone();
     }
@@ -54,15 +47,15 @@ pub fn eval_skill_script_attribs_ordered(
     out
 }
 
-fn run_skill_script(
-    root: &DataRoot,
+fn run_skill_script<S: ScriptSource + ?Sized>(
+    root: &S,
     trimmed: &str,
     settings: &[(String, String)],
     lv: i32,
 ) -> Vec<(String, (i32, i32, i32))> {
     let mut out = Vec::new();
     let rel = trimmed.trim_start_matches(['\\', '/']).replace('\\', "/");
-    let Ok(code) = root.read_text(&rel).or_else(|_| root.read_text(trimmed)) else {
+    let Some(code) = root.read_script(trimmed) else {
         return out;
     };
     let Some(st) = MiniLua::new() else {

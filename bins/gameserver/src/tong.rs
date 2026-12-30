@@ -931,11 +931,11 @@ mod tests {
     fn test_tables() -> crate::player::PlayerTables {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         if path.is_dir() {
-            crate::player::PlayerTables::load(&DataRoot::open(path).expect("server data"))
+            jx_legacy_loader::load_player_tables(&DataRoot::open(path).expect("server data"))
         } else {
             let empty = std::env::temp_dir().join("jx-tong-test-empty");
             let _ = std::fs::create_dir_all(&empty);
-            crate::player::PlayerTables::load(&DataRoot::open(&empty).expect("empty root"))
+            jx_legacy_loader::load_player_tables(&DataRoot::open(&empty).expect("empty root"))
         }
     }
 

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use crate::item::{ItemInstance, ITEM_GENRE_EQUIP, ITEM_GENRE_MAGIC};
 use crate::listen::{broadcast_global_news, save_account_snapshot, ActiveDialog, Role, World};
 use crate::module::{Call, Choice, ModuleDialog, Modules, ServerModule};
-use jx_role::faction_id_from_str;
+use crate::player::faction_id_u8 as faction_id_from_str;
 
 const ID: &str = "admin-card";
 const DETAIL: u16 = 1;
@@ -1097,10 +1097,10 @@ fn grant(role: &mut Role, world: &World, action: Action) -> (String, bool) {
             .filter(|horse| horse.req_level >= 80)
             .map(|horse| vec![horse]),
         Action::Blue(detail) => catalog
-            .make_card_blue(detail, role.stats.series, next_uid(world))
+            .roll_random_blue(detail, 10, role.stats.series, next_uid(world))
             .map(|item| vec![item]),
         Action::Purple { detail, filled } => catalog
-            .make_card_purple(detail, role.stats.series, filled, next_uid(world))
+            .roll_random_purple(detail, 10, role.stats.series, filled, next_uid(world))
             .map(|item| vec![item]),
         Action::Stones(level) => {
             (0..3).map(|_| catalog.make_ore(1, 147, level, 0, 0, next_uid(world))).collect()
@@ -1109,7 +1109,7 @@ fn grant(role: &mut Role, world: &World, action: Action) -> (String, bool) {
             (149..=154).map(|kind| catalog.make_ore(1, kind, 1, role.stats.series, 0, next_uid(world))).collect()
         }
         Action::AttributeOres(detail) => {
-            Some(catalog.make_card_ores(detail, role.stats.series, || next_uid(world)))
+            Some(catalog.roll_matching_ores(detail, 10, role.stats.series, 200, || next_uid(world)))
         }
         _ => unreachable!(),
     };
