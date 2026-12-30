@@ -77,8 +77,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
-use bevy::prelude::*;
-use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::{
+    prelude::*,
+    render::{
+        view::screenshot::{save_to_disk, Screenshot},
+        settings::{WgpuSettings, Backends},
+        RenderPlugin,
+    },
+    window::WindowMode,
+};
 
 use files::Files;
 use module::ClientSet;
@@ -342,6 +349,7 @@ pub(crate) struct NpcMark {
     template: usize,
     pub(crate) kind: i16,
     level: i16,
+    pub(crate) series: u8,
     pub(crate) elite: u8,
     pub(crate) hp: i32,
     pub(crate) hp_max: i32,
@@ -362,6 +370,7 @@ impl NpcMark {
             template: 0,
             kind: 0,
             level: 1,
+            series: 0,
             elite: 0,
             hp,
             hp_max,
@@ -501,6 +510,48 @@ struct NpcLabel {
 }
 
 #[derive(Component)]
+struct NpcSeriesIcon {
+    id: u32,
+    label_y: f32,
+}
+
+/// Authentic SHXT 2006 18x18 five-element icons (`\spr\ui3\npc\series0..4.spr`).
+pub const SERIES_SPR_PATHS: [&str; 5] = [
+    r"\spr\ui3\npc\series0.spr",
+    r"\spr\ui3\npc\series1.spr",
+    r"\spr\ui3\npc\series2.spr",
+    r"\spr\ui3\npc\series3.spr",
+    r"\spr\ui3\npc\series4.spr",
+];
+
+pub const NPC_SERIES_ICON_PX: f32 = 18.0;
+pub const NPC_SERIES_ICON_GAP: f32 = 3.0;
+
+#[derive(Resource, Default)]
+pub(crate) struct SeriesIcons {
+    pub handles: [Option<Handle<Image>>; 5],
+}
+
+impl SeriesIcons {
+    pub fn load(files: &Files, images: &mut Assets<Image>) -> Self {
+        let handles = std::array::from_fn(|i| ui::load_spr_frame(files, images, SERIES_SPR_PATHS[i], 0));
+        Self { handles }
+    }
+
+    pub fn for_series(&self, series: u8) -> Option<Handle<Image>> {
+        self.handles.get(series as usize).and_then(|h| h.clone())
+    }
+}
+
+/// Center `[18px element icon + 3px gap + name]` horizontally at `x = 0`.
+/// Returns `(icon_x, label_x)` rounded to integer pixels.
+pub(crate) fn npc_series_icon_layout(text_w: f32) -> (f32, f32) {
+    let icon_x = -((text_w + NPC_SERIES_ICON_GAP) * 0.5);
+    let label_x = (NPC_SERIES_ICON_PX + NPC_SERIES_ICON_GAP) * 0.5;
+    (icon_x.round(), label_x.round())
+}
+
+#[derive(Component)]
 struct NpcHpBg(u32);
 
 #[derive(Component)]
@@ -625,12 +676,51 @@ struct NetNpc {
     cur_frame: i16,
     kind: i16,
     level: i16,
+    series: u8,
     hp: i32,
     hp_max: i32,
     action: NpcAction,
     status_flags: u8,
     curse_state_ids: Vec<u16>,
     name: String,
+}
+
+fn parse_npc_status_and_series(parts: &[&str]) -> (u8, Vec<u16>, u8, usize) {
+    let (status_flags, curse_state_ids, next_idx) = if parts.len() >= 12 {
+        let raw = parts[11];
+        if let Some((f_str, ids_str)) = raw.split_once(':') {
+            if let Ok(flags) = f_str.parse::<u8>() {
+                let ids = ids_str
+                    .split(',')
+                    .filter_map(|s| s.parse::<u16>().ok())
+                    .filter(|&id| id > 0)
+                    .collect();
+                (flags, ids, 12)
+            } else {
+                (0, Vec::new(), 11)
+            }
+        } else if let Ok(flags) = raw.parse::<u8>() {
+            (flags, Vec::new(), 12)
+        } else {
+            (0, Vec::new(), 11)
+        }
+    } else {
+        (0, Vec::new(), 11)
+    };
+    let (series, name_start) = if parts.len() > next_idx + 1 {
+        if let Some(s) = parts[next_idx]
+            .strip_prefix('s')
+            .and_then(|d| d.parse::<u8>().ok())
+            .filter(|&v| v <= 4)
+        {
+            (s, next_idx + 1)
+        } else {
+            (0, next_idx)
+        }
+    } else {
+        (0, next_idx)
+    };
+    (status_flags, curse_state_ids, series, name_start)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -819,6 +909,20 @@ impl Drop for Leave {
 /// Ba Lăng Huyện
 const DEFAULT_START_MAP: i32 = 53;
 
+/// Returns `true` when a hardware GPU adapter is available on a primary backend
+/// (Vulkan/Metal/DX12/WebGPU). Machines without one fall back to `Backends::all()` and
+/// windowed mode at startup.
+fn has_hardware_gpu() -> bool {
+    let instance = wgpu::Instance::default();
+    let adapters = bevy::tasks::block_on(instance.enumerate_adapters(Backends::PRIMARY));
+    adapters.into_iter().any(|adapter| {
+        matches!(
+            adapter.get_info().device_type,
+            wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+        )
+    })
+}
+
 fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: Option<LocalGame>) {
     let start_map = pack.as_ref().map_or(DEFAULT_START_MAP, |pack| pack.start.map);
     let name = pack.as_ref().map(|pack| pack.name.clone());
@@ -861,25 +965,42 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
     let options = options::Options::load();
     let forced_size = std::env::var("JX_WINDOW").ok().and_then(|v| options::parse_size(&v));
     let (window_mode, window_size) = options.start_window(forced_size);
+    let (start_mode, render_backends) = if has_hardware_gpu() {
+        (window_mode, Backends::PRIMARY)
+    } else {
+        (WindowMode::Windowed, Backends::all())
+    };
 
     let (moved_windows, saved_chat) = window_drag::load_saved_layout();
     let mut initial_chat = chat_ui::ChatState::welcome(name.as_deref().unwrap_or("Võ Lâm Truyền Kỳ"));
     initial_chat.apply_saved(saved_chat.moved, saved_chat.height);
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
-            // the text shaper warns once per Chinese string; it is harmless
-            filter: "info,wgpu=error,naga=warn,icu_provider=off,symphonia_core=error,symphonia_bundle_mp3=error".into(),
-            ..default()
-        }).set(WindowPlugin {
-            primary_window: Some(Window {
-                title: name.clone().unwrap_or_else(|| "JX Online".into()),
-                resolution: window_size.into(),
-                mode: window_mode,
-                resizable: true,
+    app.add_plugins(
+        DefaultPlugins
+            .set(bevy::log::LogPlugin {
+                // the text shaper warns once per Chinese string; it is harmless
+                filter: "info,wgpu=error,naga=warn,icu_provider=off,symphonia_core=error,symphonia_bundle_mp3=error".into(),
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: name.clone().unwrap_or_else(|| "JX Online".into()),
+                    resolution: window_size.into(),
+                    mode: start_mode,
+                    resizable: true,
+                    ..default()
+                }),
+                ..default()
+            })
+            .set(RenderPlugin {
+                render_creation: WgpuSettings {
+                    backends: Some(render_backends),
+                    ..default()
+                }
+                .into(),
                 ..default()
             }),
-            ..default()
-        }))
+    )
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(files)
         .insert_resource(form)
@@ -959,6 +1080,12 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .init_resource::<bitmap_font::WorldTextImages>()
         .add_systems(PostUpdate, bitmap_font::sync_bitmap_texts.before(bevy::ui::UiSystems::Content))
         .add_systems(PostUpdate, bitmap_font::sync_world_texts.before(bevy::camera::visibility::VisibilitySystems::CalculateBounds))
+        .add_systems(
+            PostUpdate,
+            sync_npc_series_icons
+                .after(bitmap_font::sync_world_texts)
+                .before(pixel_snap::snap_world_to_pixels),
+        )
         .add_systems(
             PostUpdate,
             pixel_snap::snap_world_to_pixels
@@ -1513,7 +1640,9 @@ fn network(
             continue;
         }
         if team.handle_line(&msg) {
-            menu_states.sync_team_open(team.open);
+            if !team.is_building() {
+                menu_states.sync_team_open(team.is_synced_leader_open(&f.role));
+            }
             if let Some((leader_id, leader_name)) = team.invite.take() {
                 if sysmsg.push_team_invite(leader_id, leader_name, now_s) {
                     audio.play_ui(audio::UiSound::PopupOutgameWnd);
@@ -2088,27 +2217,7 @@ fn network(
         }
         if parts.first() == Some(&"npc") && parts.len() >= 11 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
-            let (status_flags, curse_state_ids, name_start) = if parts.len() >= 12 {
-                let raw = parts[11];
-                if let Some((f_str, ids_str)) = raw.split_once(':') {
-                    if let Ok(flags) = f_str.parse::<u8>() {
-                        let ids = ids_str
-                            .split(',')
-                            .filter_map(|s| s.parse::<u16>().ok())
-                            .filter(|&id| id > 0)
-                            .collect();
-                        (flags, ids, 12)
-                    } else {
-                        (0, Vec::new(), 11)
-                    }
-                } else if let Ok(flags) = raw.parse::<u8>() {
-                    (flags, Vec::new(), 12)
-                } else {
-                    (0, Vec::new(), 11)
-                }
-            } else {
-                (0, Vec::new(), 11)
-            };
+            let (status_flags, curse_state_ids, series, name_start) = parse_npc_status_and_series(&parts);
             sync.incoming.push(NetNpc {
                 id: parts[1].parse::<u32>().unwrap_or(0),
                 x: n(2),
@@ -2117,6 +2226,7 @@ fn network(
                 cur_frame: n(5) as i16,
                 kind: n(6) as i16,
                 level: n(7) as i16,
+                series,
                 hp: n(8),
                 hp_max: n(9).max(1),
                 action: NpcAction::parse(parts[10]),
@@ -2440,6 +2550,8 @@ fn enter_game(
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
     let icons = menu_state_ui::MenuStateIcons::load(&files, &mut images);
     commands.insert_resource(icons);
+    let series_icons = SeriesIcons::load(&files, &mut images);
+    commands.insert_resource(series_icons);
     ui_kit::spawn_modal_prompt(&mut commands);
     ui_kit::spawn_context_menu(&mut commands);
     team_ui::spawn_team_ui(&mut commands);
@@ -5237,6 +5349,7 @@ fn show_npcs(
                     mark.move_speed = mark.move_speed * 0.5 + est * 0.5;
                 }
                 mark.level = n.level;
+                mark.series = n.series;
                 mark.hp = n.hp;
                 mark.hp_max = n.hp_max;
                 mark.action = n.action;
@@ -5290,11 +5403,8 @@ fn show_npcs(
                 .round();
             let phase = ((n.x.wrapping_mul(31) ^ n.y.wrapping_mul(17)) as u32 % 100) as f32 * 0.02;
             let elite = p0_ui::elite_rank_of(&n.name);
-            let label_str = if n.kind == 0 {
-                format!("{} Lv.{}", n.name, n.level)
-            } else {
-                n.name.clone()
-            };
+            // Authentic SHXT 2006: monster names do not show `Lv.X` (five-element icon sits to the left).
+            let label_str = n.name.clone();
             let base_color = if n.kind == 0 {
                 if elite > 0 {
                     Color::srgb(1.0, 0.86, 0.22)
@@ -5315,6 +5425,7 @@ fn show_npcs(
                         template: n.template,
                         kind: n.kind,
                         level: n.level,
+                        series: n.series,
                         elite,
                         hp: n.hp,
                         hp_max: n.hp_max,
@@ -5386,6 +5497,12 @@ fn show_npcs(
                             Visibility::Hidden,
                             NpcHpFill { id: n.id, max_w: SHOW_LIFE_WIDTH },
                         ));
+                        parent.spawn((
+                            Sprite::default(),
+                            Transform::from_xyz(0.0, label_y, 150.0),
+                            Visibility::Hidden,
+                            NpcSeriesIcon { id: n.id, label_y },
+                        ));
                     }
                     parent.spawn((
                         WorldText::new(label_str, bitmap_font::UiFont::XS, base_color),
@@ -5410,6 +5527,7 @@ fn show_npcs(
             .map(|(m, _)| hud_ui::TargetInfo {
                 name: m.name.clone(),
                 level: m.level,
+                series: m.series,
                 hp: m.hp,
                 hp_max: m.hp_max,
             })
@@ -5543,6 +5661,80 @@ fn show_npcs(
                 }
                 spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, "Miss".into(), Color::srgb(0.80, 0.90, 1.0), 16);
             }
+        }
+    }
+}
+
+fn sync_npc_series_icons(
+    series_icons: Option<Res<SeriesIcons>>,
+    images: Res<Assets<Image>>,
+    npcs: Query<&NpcMark>,
+    mut labels: Query<(&NpcLabel, Option<&Sprite>, &mut Transform), Without<NpcSeriesIcon>>,
+    mut icons: Query<(&NpcSeriesIcon, &mut Sprite, &mut Transform, &mut Visibility), Without<NpcLabel>>,
+) {
+    let Some(series_icons) = series_icons else {
+        return;
+    };
+    let npc_info: HashMap<u32, (i16, u8, NpcAction, usize)> = npcs
+        .iter()
+        .map(|m| (m.id, (m.kind, m.series, m.action, m.name.chars().count())))
+        .collect();
+    let mut text_widths: HashMap<u32, f32> = HashMap::new();
+    for (lbl, sp_opt, mut tf) in &mut labels {
+        let Some(&(kind, series, _, char_len)) = npc_info.get(&lbl.id) else {
+            continue;
+        };
+        if kind != 0 || series_icons.for_series(series).is_none() {
+            if tf.translation.x != 0.0 {
+                tf.translation.x = 0.0;
+            }
+            continue;
+        }
+        let text_w = sp_opt
+            .and_then(|sp| images.get(&sp.image))
+            .map(|im| im.width() as f32)
+            .unwrap_or_else(|| (char_len as f32 * 7.0).max(16.0));
+        let (_, label_x) = npc_series_icon_layout(text_w);
+        if tf.translation.x != label_x {
+            tf.translation.x = label_x;
+        }
+        text_widths.insert(lbl.id, text_w);
+    }
+    for (ic, mut sp, mut tf, mut vis) in &mut icons {
+        let Some(&(kind, series, action, char_len)) = npc_info.get(&ic.id) else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        if kind != 0 {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        if let Some(handle) = series_icons.for_series(series) {
+            if sp.image != handle {
+                sp.image = handle;
+            }
+            let color = if action == NpcAction::Dead {
+                Color::srgba(0.65, 0.65, 0.65, 0.7)
+            } else {
+                Color::WHITE
+            };
+            if sp.color != color {
+                sp.color = color;
+            }
+            let text_w = text_widths
+                .get(&ic.id)
+                .copied()
+                .unwrap_or_else(|| (char_len as f32 * 7.0).max(16.0));
+            let (icon_x, _) = npc_series_icon_layout(text_w);
+            let want = Vec3::new(icon_x, ic.label_y, 150.0);
+            if tf.translation != want {
+                tf.translation = want;
+            }
+            if *vis != Visibility::Inherited {
+                *vis = Visibility::Inherited;
+            }
+        } else {
+            *vis = Visibility::Hidden;
         }
     }
 }
@@ -5970,11 +6162,11 @@ fn toggle_player_overhead_keys(mut p: OverheadToggleParams) {
 const PLAYER_HP_BASE_Y: f32 = 71.0;
 const PLAYER_NAME_BASE_Y: f32 = 82.0;
 const PLAYER_HORSE_LIFT: f32 = 22.0;
-const PLAYER_SIT_DROP: f32 = 26.0;
+pub(crate) const PLAYER_SIT_DROP: f32 = 26.0;
 
 /// Computes local `(hp_y, name_y)` above a player's feet for `(horse, sit_drop, jump_h)`.
 /// Sitting cannot apply while mounted, so `sit_drop` is ignored when `horse == true`.
-fn player_overhead_y(horse: bool, sit_drop: f32, jump_h: f32) -> (f32, f32) {
+pub(crate) fn player_overhead_y(horse: bool, sit_drop: f32, jump_h: f32) -> (f32, f32) {
     let lift = if horse { PLAYER_HORSE_LIFT } else { 0.0 };
     let drop = if horse { 0.0 } else { sit_drop.max(0.0) };
     let delta = lift - drop + jump_h;
@@ -7278,6 +7470,46 @@ mod tests {
         assert_eq!(player_overhead_y(true, PLAYER_SIT_DROP, 0.0), (93.0, 104.0));
         // Jump height still adds when mounted.
         assert_eq!(player_overhead_y(true, 0.0, 40.0), (133.0, 144.0));
+    }
+
+    #[test]
+    fn parse_npc_status_and_series_handles_new_and_legacy_wire_formats() {
+        let with_series: Vec<&str> =
+            "npc 42 100 200 7 0 0 15 300 300 stand 4:50 s3 Lợn_Rừng".split_whitespace().collect();
+        let (flags, curses, series, name_start) = parse_npc_status_and_series(&with_series);
+        assert_eq!((flags, curses, series, name_start), (4, vec![50], 3, 13));
+        assert_eq!(with_series[name_start..].join(" ").replace('_', " "), "Lợn Rừng");
+
+        let legacy: Vec<&str> =
+            "npc 42 100 200 7 0 0 15 300 300 stand 0 Lợn_Rừng".split_whitespace().collect();
+        let (flags2, curses2, series2, name_start2) = parse_npc_status_and_series(&legacy);
+        assert_eq!((flags2, curses2, series2, name_start2), (0, Vec::<u16>::new(), 0, 12));
+        assert_eq!(legacy[name_start2..].join(" ").replace('_', " "), "Lợn Rừng");
+    }
+
+    #[test]
+    fn npc_series_icon_layout_centers_icon_and_name_with_gap() {
+        let text_w = 80.0;
+        let (icon_x, label_x) = npc_series_icon_layout(text_w);
+        let icon_right = icon_x + NPC_SERIES_ICON_PX * 0.5;
+        let text_left = label_x - text_w * 0.5;
+        assert!((text_left - icon_right - NPC_SERIES_ICON_GAP).abs() <= 1.0);
+        let total_left = icon_x - NPC_SERIES_ICON_PX * 0.5;
+        let total_right = label_x + text_w * 0.5;
+        assert!((total_left + total_right).abs() <= 1.0);
+    }
+
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    #[test]
+    fn decodes_all_five_npc_series_spr_files() {
+        let client_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        for i in 0..5 {
+            let path = client_dir.join(format!("spr/ui3/npc/series{i}.spr"));
+            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+            let spr = jx_spr::decode(&bytes).unwrap_or_else(|e| panic!("decode series{i}.spr: {e:?}"));
+            assert_eq!((spr.width, spr.height), (18, 18), "series{i}.spr must be 18x18");
+            assert!(spr.frame(0).is_some(), "series{i}.spr missing frame 0");
+        }
     }
 
     #[test]

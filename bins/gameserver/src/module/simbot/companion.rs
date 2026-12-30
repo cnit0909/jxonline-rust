@@ -254,7 +254,7 @@ fn build_custom_companion(
         crate::module::admin_card::join_faction(&mut role, world, fid);
         // Reset any skills that `join_faction` granted above 0 so all skill points stay free
         // and ensure every SHXT skill of this sect is visible at level 0 to allocate manually.
-        let _ = role.stats.reset_skill_levels();
+        let _ = role.stats.reset_skill_levels(&world.player_tables);
         for &id in sect_skill_list(faction) {
             if world.player_tables.skill_def(id).is_some()
                 && world.player_tables.skill_limits(id).0 <= MAX_SHXT_SKILL_REQ
@@ -981,7 +981,7 @@ fn cmd_reset_skills(world: &World, args: &[&str]) -> String {
         let Some(role) = accounts.get_mut(&key).and_then(|a| a.role.as_mut()).filter(|r| r.is_simbot) else {
             return "fail companion_not_found\n".into();
         };
-        let refunded = role.stats.reset_skill_levels();
+        let refunded = role.stats.reset_skill_levels(&world.player_tables);
         role.stats.skill_points = role.stats.skill_points.saturating_add(refunded).max(0);
         role.stats.recalc_equip_bonuses(&world.player_tables);
         let mut reply = format_stat(bot_id, role);

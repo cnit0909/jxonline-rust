@@ -7,6 +7,7 @@ use bevy::prelude::*;
 
 use crate::bag_layout::{self, tab_rect, BagBtn, BtnSpec, GRID_LEFT, GRID_ROWS, GRID_TOP, GRID_W, CELL, SCALE, TAB_COUNT};
 use crate::chat_ui::ChatState;
+use crate::companion_ui::{self, CompanionRoot, CompanionState};
 use crate::enchase_ui::{self, EnchaseRoot};
 use crate::hud_ui::{InGameUiState, StatusPanel};
 use crate::inv_ui::{InventoryPanel, InventoryState};
@@ -53,10 +54,11 @@ pub enum MovableWindow {
     Trade,
     Ktc,
     KtcCart,
+    Companion,
 }
 
 impl MovableWindow {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 16;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Status,
         Self::Bag,
@@ -73,6 +75,7 @@ impl MovableWindow {
         Self::Trade,
         Self::Ktc,
         Self::KtcCart,
+        Self::Companion,
     ];
 
     fn config_key(self) -> &'static str {
@@ -92,6 +95,7 @@ impl MovableWindow {
             Self::Trade => "Trade",
             Self::Ktc => "Ktc",
             Self::KtcCart => "KtcCart",
+            Self::Companion => "Companion",
         }
     }
 
@@ -112,6 +116,7 @@ impl MovableWindow {
             Self::Trade => UiSurfaceKind::TradePanel,
             Self::Ktc => UiSurfaceKind::KtcPanel,
             Self::KtcCart => UiSurfaceKind::KtcCart,
+            Self::Companion => UiSurfaceKind::CompanionPanel,
         }
     }
 
@@ -132,6 +137,7 @@ impl MovableWindow {
             Self::Trade => Vec2::new(trade_ui::MAIN.2, trade_ui::MAIN.3) * SCALE,
             Self::Ktc => Vec2::new(ktc_ui::MAIN.2, ktc_ui::MAIN.3) * SCALE,
             Self::KtcCart => Vec2::new(ktc_ui::CART.2, ktc_ui::CART.3) * SCALE,
+            Self::Companion => Vec2::new(companion_ui::PANEL_W, companion_ui::PANEL_H),
         }
     }
 
@@ -157,6 +163,7 @@ impl MovableWindow {
             Self::Trade => return Vec2::new(trade_ui::MAIN.0, trade_ui::MAIN.1) * SCALE,
             Self::Ktc => return Vec2::new(ktc_ui::MAIN.0, ktc_ui::MAIN.1) * SCALE,
             Self::KtcCart => return Vec2::new(ktc_ui::CART.0, ktc_ui::CART.1) * SCALE,
+            Self::Companion => return Vec2::new((m.win_w - 14.0 - companion_ui::PANEL_W).max(0.0), 190.0),
             // The place of the ini, but never under the bag.
             Self::Enchase => {
                 let room = m.win_w - m.right_dock_right - INV_PANEL_W - self.size().x;
@@ -180,6 +187,7 @@ impl MovableWindow {
             Self::Activity => return activity_ui::is_bare_at(p_logical),
             Self::AutoSettings => return p0_ui::auto_is_bare_at(p_logical),
             Self::DaTau => return p0_ui::datau_is_bare_at(p_logical),
+            Self::Companion => return companion_ui::is_bare_at(p_logical),
             _ => {}
         }
         let p = p_logical / SCALE;
@@ -216,7 +224,7 @@ impl MovableWindow {
                     || SkillBtn::ALL.into_iter().any(|b| on_btn(b.spec()))
                     || (0..skill_layout::CELLS).any(|i| inside(skill_layout::cell_rect(i)) || inside(skill_layout::plus_rect(i)))
             }
-            Self::Quest | Self::Team | Self::Rank | Self::Activity | Self::AutoSettings | Self::DaTau => unreachable!(),
+            Self::Quest | Self::Team | Self::Rank | Self::Activity | Self::AutoSettings | Self::DaTau | Self::Companion => unreachable!(),
         };
         !on_child
     }
@@ -375,6 +383,7 @@ pub struct DragWindowsState<'w> {
     rank: Option<Res<'w, RankState>>,
     activity: Option<Res<'w, ActivityUiState>>,
     chat: Res<'w, ChatState>,
+    companion: Option<Res<'w, CompanionState>>,
     rank_layout: Option<Res<'w, RankLayout>>,
 }
 
@@ -407,6 +416,7 @@ pub fn drag_windows(
             MovableWindow::Trade => state.p0.trade.open,
             MovableWindow::Ktc => state.shop.ktc_open(),
             MovableWindow::KtcCart => state.shop.ktc_open() && state.p0.ktc.cart_open,
+            MovableWindow::Companion => state.companion.as_ref().is_some_and(|c| c.open),
         };
         // The chest comes after the bag that it opens, so it is over it.
         windows.set_open(w, f.in_game && open);
@@ -446,21 +456,26 @@ pub fn place_windows(
     mut roots: Query<
         (&mut Node, &mut GlobalZIndex, &mut UiSurface),
         Or<(
-            With<StatusPanel>,
-            With<InventoryPanel>,
-            With<StoreBoxPanelRoot>,
-            With<SkillsPanel>,
-            With<QuestPanel>,
-            With<TeamPanelRoot>,
-            With<RankPanel>,
-            With<ActivityPanel>,
-            With<AutoSettingsPanelRoot>,
-            With<DaTauPanelRoot>,
-            With<EnchaseRoot>,
-            With<ShopOverlay>,
-            With<TradeRoot>,
-            With<KtcRoot>,
-            With<KtcCartRoot>,
+            Or<(
+                With<StatusPanel>,
+                With<InventoryPanel>,
+                With<StoreBoxPanelRoot>,
+                With<SkillsPanel>,
+                With<QuestPanel>,
+                With<TeamPanelRoot>,
+                With<RankPanel>,
+                With<ActivityPanel>,
+            )>,
+            Or<(
+                With<AutoSettingsPanelRoot>,
+                With<DaTauPanelRoot>,
+                With<EnchaseRoot>,
+                With<ShopOverlay>,
+                With<TradeRoot>,
+                With<KtcRoot>,
+                With<KtcCartRoot>,
+                With<CompanionRoot>,
+            )>,
         )>,
     >,
 ) {
@@ -512,6 +527,9 @@ mod tests {
             activity.open = true;
             world.insert_resource(activity);
             world.init_resource::<ChatState>();
+            let mut companion = CompanionState::default();
+            companion.open = true;
+            world.insert_resource(companion);
             world.init_resource::<InventoryState>();
             world.insert_resource(ShopState { open: true, shop_id: 1, ..Default::default() });
             world.insert_resource(crate::ui_manager::compute_layout(1280.0, 720.0, true, false, true));
@@ -568,7 +586,7 @@ mod tests {
             let mut c = Client::with(w);
             let others = MovableWindow::ALL.map(|o| (o, c.place(o))).into_iter().filter(|(o, _)| *o != w).collect::<Vec<_>>();
             let (start, by) = (c.place(w), Vec2::new(-200.0, 50.0));
-            let grab = if matches!(w, MovableWindow::Quest | MovableWindow::Team | MovableWindow::Activity | MovableWindow::AutoSettings | MovableWindow::DaTau) {
+            let grab = if matches!(w, MovableWindow::Quest | MovableWindow::Team | MovableWindow::Activity | MovableWindow::AutoSettings | MovableWindow::DaTau | MovableWindow::Companion) {
                 Vec2::new(60.0, 12.0)
             } else {
                 TITLE
@@ -608,6 +626,7 @@ mod tests {
             (MovableWindow::Ktc, [(40.0, 60.0), (370.0, 88.0), (100.0, 150.0), (300.0, 510.0)].map(|(x, y)| Vec2::new(x, y) * SCALE)),
             (MovableWindow::KtcCart, [(300.0, 90.0), (165.0, 90.0), (100.0, 250.0), (270.0, 450.0)].map(|(x, y)| Vec2::new(x, y) * SCALE)),
             (MovableWindow::Trade, [(100.0, 60.0), (100.0, 330.0), (300.0, 100.0), (300.0, 355.0)].map(|(x, y)| Vec2::new(x, y) * SCALE)),
+            (MovableWindow::Companion, [(220.0, 16.0), (240.0, 16.0), (100.0, 80.0), (240.0, 120.0)].map(|(x, y)| Vec2::new(x, y))),
         ];
         for (w, points) in windows {
             for p in points {

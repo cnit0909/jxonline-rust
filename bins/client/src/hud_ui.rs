@@ -1508,6 +1508,7 @@ pub fn is_basic_attack(skill_id: u16) -> bool {
 pub struct TargetInfo {
     pub name: String,
     pub level: i16,
+    pub series: u8,
     pub hp: i32,
     pub hp_max: i32,
 }
@@ -1571,6 +1572,9 @@ pub struct UiBlocker;
 
 #[derive(Component)]
 pub struct TargetPanel;
+
+#[derive(Component)]
+pub struct TargetSeriesIcon;
 
 #[derive(Component)]
 pub struct StatusPanel;
@@ -2207,10 +2211,28 @@ pub fn spawn_in_game_ui(
                 TargetPanel,
             ))
             .with_children(|tp| {
-                tp.spawn((
-                    BitmapText::label("", UiFont::SM_F32, TEXT_MAIN),
-                    HudTextTag(HudTextKind::TargetTitle),
-                ));
+                tp.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(5.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn((
+                        Node {
+                            width: Val::Px(18.0),
+                            height: Val::Px(18.0),
+                            display: Display::None,
+                            ..default()
+                        },
+                        ImageNode::default(),
+                        TargetSeriesIcon,
+                    ));
+                    row.spawn((
+                        BitmapText::label("", UiFont::SM_F32, TEXT_MAIN),
+                        HudTextTag(HudTextKind::TargetTitle),
+                    ));
+                });
                 spawn_bar_row(tp, BarKind::TargetLife, HudTextKind::TargetHp, BAR_HP, 15.0, UiFont::XS_F32, "");
             });
         });
@@ -2873,6 +2895,7 @@ pub struct HudSyncAssets<'w> {
     inv: Res<'w, crate::inv_ui::InventoryState>,
     files: Res<'w, Files>,
     options: Option<Res<'w, crate::options::Options>>,
+    series_icons: Option<Res<'w, crate::SeriesIcons>>,
 }
 
 pub fn sync_top_and_bars(
@@ -2891,10 +2914,20 @@ pub fn sync_top_and_bars(
         (&mut Node, Option<&TargetPanel>, Option<&StatusPanel>),
         (Without<BarFill>, Or<(With<TargetPanel>, With<StatusPanel>)>),
     >,
-    mut slot_icons: Query<(&HotbarSlotIcon, &mut ImageNode, &mut Visibility), Without<QuickPotionIcon>>,
-    mut quick_pot_icons: Query<(&QuickPotionIcon, &mut ImageNode, &mut Visibility), Without<HotbarSlotIcon>>,
+    mut slot_icons: Query<
+        (&HotbarSlotIcon, &mut ImageNode, &mut Visibility),
+        (Without<QuickPotionIcon>, Without<TargetSeriesIcon>),
+    >,
+    mut quick_pot_icons: Query<
+        (&QuickPotionIcon, &mut ImageNode, &mut Visibility),
+        (Without<HotbarSlotIcon>, Without<TargetSeriesIcon>),
+    >,
+    mut target_series_icon: Query<
+        (&mut Node, &mut ImageNode),
+        (With<TargetSeriesIcon>, Without<BarFill>, Without<TargetPanel>, Without<StatusPanel>, Without<HudTextTag>, Without<HotbarSlotIcon>, Without<QuickPotionIcon>),
+    >,
 ) {
-    let HudSyncAssets { catalog, potions, magics, inv, files, options } = assets;
+    let HudSyncAssets { catalog, potions, magics, inv, files, options, series_icons } = assets;
     let shortcut_set = crate::hotkeys::active_set(options.as_deref());
     if !f.in_game {
         return;
@@ -2945,7 +2978,7 @@ pub fn sync_top_and_bars(
                 quick_count_text(stats.quick_potions[idx].is_some(), stats.potions[idx])
             }
             HudTextKind::TargetTitle => match &ui_state.target {
-                Some(tg) => format!("{}  Lv.{}", tg.name, tg.level),
+                Some(tg) => tg.name.clone(),
                 None => continue,
             },
             HudTextKind::TargetHp => match &ui_state.target {
@@ -2956,6 +2989,23 @@ pub fn sync_top_and_bars(
         // Writing the same text again would redraw the label every frame.
         if t.text != want {
             t.text = want;
+        }
+    }
+
+    for (mut node, mut img) in &mut target_series_icon {
+        let icon = ui_state
+            .target
+            .as_ref()
+            .and_then(|tg| series_icons.as_deref().and_then(|si| si.for_series(tg.series)));
+        if let Some(handle) = icon {
+            if img.image != handle {
+                img.image = handle;
+            }
+            if node.display != Display::Flex {
+                node.display = Display::Flex;
+            }
+        } else if node.display != Display::None {
+            node.display = Display::None;
         }
     }
 

@@ -2195,6 +2195,65 @@ fn legacy_portals_counter_migrates_to_bag_items() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn useitem_townportal_s_passes_item_uid_updates_param_warps_and_consumes_at_100_942() {
+    let Some(mut world) = world_with_role("acc") else { return };
+    world.revive_positions.insert((53, 19), (51200, 102400));
+    world.loaded_worlds.insert(53, (51200, 102400));
+    let uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+        let item = world
+            .item_catalog
+            .make_lua_item(ITEM_GENRE_MAGIC, 1, 1082, 1, 0, uid)
+            .expect("Hồi thành phù (nhỏ) 6,1,1082");
+        role.stats.add_to_bag(item).unwrap();
+        role.stats.rev_pos = (53, 19);
+        role.stats.fight_state = 1;
+        role.stats.disabled_use_town_p = false;
+        uid
+    };
+    let mut acct = Some("acc".to_string());
+
+    // First use: increments ma_levels[0] = 1, syncs inv, warps to town 53 with real revival coords.
+    let res1 = command(&format!("useitem {uid}"), &mut acct, 1, &world);
+    assert!(res1.contains(&format!("ok useitem {uid}")), "use 1: {res1}");
+    assert!(!res1.contains("fail lua"), "must not fail lua: {res1}");
+    assert!(res1.contains("warp 53 51200 102400\n"), "must resolve real revival coords: {res1}");
+    assert!(res1.contains("inv_end\n"), "SyncItem must resend inv_lines: {res1}");
+    assert!(res1.contains("99"), "expected remaining 99 uses msg: {res1}");
+
+    // Verify persistence of ma_levels[0] through RoleData round-trip and set up 100th use.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        assert_eq!(role.stats.fight_state, 0);
+        let saved = role.to_role_data("acc");
+        let saved_it = saved.bag.iter().find(|i| i.particular == 1082).expect("saved talisman");
+        assert_eq!(saved_it.ma_levels[0], 1, "ma_levels must persist in RoleData");
+
+        let it = role.stats.bag.iter_mut().find(|i| i.uid == uid).expect("talisman kept");
+        assert_eq!(it.ma_levels[0], 1);
+        it.ma_levels[0] = 99;
+        role.stats.fight_state = 1;
+    }
+
+    // 100th use: removes talisman via RemoveItemByIndex and warps to town.
+    let res100 = command(&format!("useitem {uid}"), &mut acct, 1, &world);
+    assert!(res100.contains(&format!("ok useitem {uid}")), "use 100: {res100}");
+    assert!(res100.contains("warp 53 "), "use 100 warp: {res100}");
+    assert!(res100.contains("inv_end\n"), "use 100 inv sync: {res100}");
+    assert!(res100.contains("100"), "expected 100-uses exhausted msg: {res100}");
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts["acc"].role.as_ref().unwrap();
+    assert!(
+        !role.stats.bag.iter().any(|i| i.uid == uid),
+        "talisman must be removed after 100th use"
+    );
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn stunned_player_shows_status50_and_cannot_move_cast_or_attack() {
     let Some(world) = world_with_role("acc") else { return };
     let (x, y) = {
@@ -6181,6 +6240,7 @@ fn shop_sell_475_partial_stack_validation_and_rounding() {
             outcome,
             role,
             &world.player_tables,
+            &world.root,
             &world.modules,
             &world.item_catalog,
             &world.next_uid,
@@ -7824,6 +7884,7 @@ fn legacy_numeric_event_items_migrate_into_bag_and_temp_uid_reassigned_636() {
         crate::lua_vm::ScriptOutcome::default(),
         &mut role,
         &world.player_tables,
+        &world.root,
         &world.modules,
         &world.item_catalog,
         &world.next_uid,
@@ -8026,4 +8087,42 @@ fn trade_open_close_banner_auto_closes_team_and_syncs_nearby_621() {
     assert!(out.contains(&expected_close) && out.contains("ok trade_close_flag"), "{out}");
     let bob_ev = world.accounts.lock().unwrap().get("bob").unwrap().role.as_ref().unwrap().pending_events.clone();
     assert!(bob_ev.contains(&expected_close), "bob must receive menu_state 0: {bob_ev:?}");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_tool_grants_and_uses_than_hanh_phu() {
+    let Some(world) = world_with_role("acc") else { return };
+    let mut acct = Some("acc".to_string());
+
+    // Non-admin is denied.
+    assert_eq!(command("test_tool than_hanh_phu", &mut acct, 1, &world), "fail admin_card_denied\n");
+
+    // Admin receives Thần Hành Phù (6, 1, 1266) directly into bag.
+    crate::module::admin_card::set_admins(&world.modules, &["acc"]);
+    let reply = command("test_tool than_hanh_phu", &mut acct, 1, &world);
+    assert!(reply.contains("ok test_tool than_hanh_phu"), "{reply}");
+    assert!(reply.contains("inv_end\n"), "{reply}");
+    let uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.level = 10; // shenxingfu.lua requires level >= 5
+        let it = role
+            .stats
+            .bag
+            .iter()
+            .find(|i| i.genre == ITEM_GENRE_MAGIC && i.detail == 1 && i.particular == 1266)
+            .expect("Thần Hành Phù in bag");
+        assert_eq!(it.price, 0);
+        it.uid
+    };
+
+    // Using Thần Hành Phù runs shenxingfu.lua cleanly and opens the teleport dialog.
+    let use_reply = command(&format!("useitem {uid}"), &mut acct, 1, &world);
+    assert!(use_reply.contains(&format!("ok useitem {uid}")), "{use_reply}");
+    assert!(!use_reply.contains("fail lua"), "shenxingfu must not fail lua: {use_reply}");
+    assert!(
+        use_reply.contains("dlg_select") || use_reply.contains("Thần Hành") || use_reply.contains("điểm hồi sinh"),
+        "expected Thần Hành Phù dialog, got: {use_reply}"
+    );
 }

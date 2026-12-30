@@ -53,11 +53,17 @@ mod tong;
 mod region;
 #[cfg(test)]
 mod sect_room_tests;
+#[cfg(test)]
+mod tay_son_dao_tests;
 mod world;
 #[cfg(test)]
 mod wudang_quest_tests;
 #[cfg(test)]
+mod kiem_cac_map_tests;
+#[cfg(test)]
 mod xishan_liangshui_map_tests;
+#[cfg(test)]
+mod truong_giang_map_tests;
 #[cfg(test)]
 mod tangmen_data_tests;
 #[cfg(test)]

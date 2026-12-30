@@ -604,4 +604,54 @@ mod tests {
         assert!(p10.distance(m.start) > p0.distance(m.start));
         assert!(p20.distance(m.start) > p10.distance(m.start));
     }
+
+    #[test]
+    fn reads_cuiyan_105_grid_skydrop_and_337_382_131() {
+        // 105 Vũ Đả Lê Hoa: 4x4 CastZone grid spaced 32 px apart, sky-drop from height=450 with z_acc=1024.
+        let mut grid = Vec::new();
+        for row in 0..4 {
+            for col in 0..4 {
+                let mid = 100 + row * 4 + col;
+                let x = 936 + col * 32;
+                let y = 936 + row * 32;
+                let line = format!("mnew {mid} 77 105 20 {x} {y} 0.00 0.00 1 0 30 0");
+                let m = new(&line);
+                assert_eq!(m.skill_id, 105);
+                grid.push((m.start.x as i32, m.start.y as i32, m));
+            }
+        }
+        assert_eq!(grid.len(), 16);
+        let mut xs: Vec<i32> = grid.iter().map(|(x, _, _)| *x).collect();
+        let mut ys: Vec<i32> = grid.iter().map(|(_, y, _)| *y).collect();
+        xs.sort_unstable();
+        xs.dedup();
+        ys.sort_unstable();
+        ys.dedup();
+        assert_eq!(xs, vec![936, 968, 1000, 1032]);
+        assert_eq!(ys, vec![936, 968, 1000, 1032]);
+        let h0 = grid[0].2.height(0.0, 450, 0, 1024);
+        let h15 = grid[0].2.height(15.0, 450, 0, 1024);
+        let h30 = grid[0].2.height(30.0, 450, 0, 1024);
+        let h31 = grid[0].2.height(31.0, 450, 0, 1024);
+        assert_eq!(h0, 450);
+        assert!(h15 < h0 && h15 > h30, "mid sky-drop height={h15}");
+        assert_eq!(h30, 15, "450 - 30*29/2 = 15");
+        assert_eq!(h31, h30, "flown clamps at life=30");
+
+        // 337 Băng Tâm Tiên Tử (linear) + 382 Băng Tâm Tuyết Liên (stationary).
+        let m337 = new("mnew 201 77 337 20 1000 1000 32.00 0.00 1 0 16 0");
+        assert_eq!(m337.skill_id, 337);
+        assert_eq!(m337.position(5.0), Vec2::new(1160.0, 1000.0));
+        assert_eq!(
+            parse("mend 201 1512 1000 expire"),
+            Some(MissileOp::End { mid: 201, at: Vec2::new(1512.0, 1000.0), reason: EndReason::Expire })
+        );
+        let m382 = new("mnew 202 77 382 20 1160 1000 0.00 0.00 0 0 22 0");
+        assert_eq!(m382.skill_id, 382);
+        assert_eq!(m382.position(13.0), Vec2::new(1160.0, 1000.0));
+        assert_eq!(
+            parse("mend 202 1160 1000 expire"),
+            Some(MissileOp::End { mid: 202, at: Vec2::new(1160.0, 1000.0), reason: EndReason::Expire })
+        );
+    }
 }

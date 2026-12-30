@@ -332,7 +332,7 @@ fn scenario_tong_kim_classic_map44_528() {
     let exec_tk = |sc: &mut ScenarioWorld, acct: &str, script: &str, func: &str| {
         let now = sc.world.frames.load(Ordering::Relaxed);
         let outcome = {
-            let (mut pv, snap) = {
+            let mut pv = {
                 let accounts = sc.world.accounts.lock().unwrap();
                 let role = accounts.get(acct).unwrap().role.as_ref().unwrap();
                 let pv = crate::lua_vm::ScriptPlayerView {
@@ -343,9 +343,9 @@ fn scenario_tong_kim_classic_map44_528() {
                     y: role.y,
                     stats: role.stats.clone(),
                 };
-                let snap = crate::listen::commands::build_lua_world_snapshot(&sc.world, acct);
-                (pv, snap)
+                pv
             };
+            let snap = crate::listen::commands::build_lua_world_snapshot(&sc.world, acct);
             let out = {
                 let _g = crate::lua_vm::push_world_snapshot(snap);
                 let root = sc.world.root.lock().unwrap();

@@ -206,6 +206,37 @@ impl TeamManager {
         out
     }
 
+    /// `team_create` (`KPlayerTeam::CreateTeam` `0x080e53a0` -> `0x080e5528` calling `KTeam::SetTeamOpen`).
+    /// Creates a new party for `leader` and immediately opens recruitment (`open = true`, `menu_state = 1`).
+    pub fn create_team(
+        &mut self,
+        leader: &str,
+        facts: &dyn Fn(&str) -> Option<Facts>,
+    ) -> Result<Vec<Effect>, TeamError> {
+        if self.index_of(leader).is_some() {
+            return Err(err("team_already_in", "Bạn đã ở trong một đội ngũ."));
+        }
+        let leader_facts = facts(leader).ok_or_else(|| err("no_target", "Không tìm thấy người chơi đó."))?;
+        if member_cap(&leader_facts) == 0 {
+            return Err(err("team_full", "Đội ngũ đã đủ người."));
+        }
+        let id = self.alloc_id();
+        self.teams.push(Team {
+            id,
+            leader: leader.to_string(),
+            members: Vec::new(),
+            invites: Default::default(),
+            invite_pos: 0,
+            open: true,
+            applications: Vec::new(),
+        });
+        Ok(vec![
+            Effect::RestoreCamp(leader.to_string()),
+            Effect::MenuState(leader.to_string(), 1),
+            Effect::Snapshot(id),
+        ])
+    }
+
     /// `team_invite`: creates the party when the inviter has none (UiGame.cpp ACTION_INVITETEAM),
     /// then records the invite and asks the target (KPlayerTeam::InviteAdd).
     pub fn invite(
@@ -240,7 +271,8 @@ impl TeamManager {
                 if member_cap(&inviter_facts) == 0 {
                     return Err(full());
                 }
-                // KPlayerTeam::CreateTeam: the new leader keeps the own camp.
+                // `KPlayerTeam::CreateTeam` (`0x080e53a0`): keeps own camp and calls
+                // `KTeam::SetTeamOpen()` (`0x080e5528`) so the captain's team flag appears immediately.
                 let id = self.alloc_id();
                 self.teams.push(Team {
                     id,
@@ -248,10 +280,11 @@ impl TeamManager {
                     members: Vec::new(),
                     invites: Default::default(),
                     invite_pos: 0,
-                    open: false,
+                    open: true,
                     applications: Vec::new(),
                 });
                 fx.push(Effect::RestoreCamp(inviter.to_string()));
+                fx.push(Effect::MenuState(inviter.to_string(), 1));
                 fx.push(Effect::Snapshot(id));
                 self.teams.len() - 1
             }
@@ -565,15 +598,19 @@ impl TeamManager {
             ));
         }
         let was_open = t.open;
+        let new_open = was_open && t.members.len() < member_cap(&target_facts);
         t.members[slot] = leader.to_string();
         t.leader = target.to_string();
         t.invites = Default::default();
         t.invite_pos = 0;
-        t.open = false;
+        t.open = new_open;
         t.applications.clear();
         let mut fx = vec![Effect::RestoreCamp(target.to_string())];
         if was_open {
             fx.push(Effect::MenuState(leader.to_string(), 0));
+        }
+        if new_open {
+            fx.push(Effect::MenuState(target.to_string(), 1));
         }
         for m in &t.members {
             fx.push(Effect::SetCamp(m.clone(), target_facts.camp));
@@ -868,18 +905,24 @@ mod tests {
     fn team_open_apply_reply_and_auto_close_620() {
         let w = world(&[("a", 1, 1), ("b", 1, 3), ("c", 1, 3)]);
         let mut m = TeamManager::default();
-        // Create party for "a" (cap = 1)
-        m.invite("a", "b", &lookup(&w)).unwrap();
-        assert!(!m.team_of("a").unwrap().open);
+        // Create party for "a" (cap = 1): `KPlayerTeam::CreateTeam` auto-opens recruitment (`0x080e5528`)
+        let fx_create = m.invite("a", "b", &lookup(&w)).unwrap();
+        assert!(m.team_of("a").unwrap().open);
+        assert!(m.is_leader_open("a"));
+        assert!(fx_create.contains(&Effect::MenuState("a".into(), 1)));
 
-        // Non-leader cannot open
+        // Non-leader cannot open or close
         assert_eq!(m.set_open("b", true, &lookup(&w)).unwrap_err().code, "team_not_leader");
         // Leader cannot apply to self
         assert_eq!(m.apply("a", "a", &lookup(&w)).unwrap_err().code, "team_self");
-        // Apply before open fails
+
+        // Closing recruitment emits MenuState("a", 0) and blocks applications
+        let fx_close = m.set_open("a", false, &lookup(&w)).unwrap();
+        assert!(!m.team_of("a").unwrap().open);
+        assert!(fx_close.contains(&Effect::MenuState("a".into(), 0)));
         assert_eq!(m.apply("b", "a", &lookup(&w)).unwrap_err().code, "team_not_open");
 
-        // Leader opens party -> emits MenuState("a", 1)
+        // Leader re-opens party -> emits MenuState("a", 1)
         let fx = m.set_open("a", true, &lookup(&w)).unwrap();
         assert!(m.team_of("a").unwrap().open);
         assert!(m.is_leader_open("a"));
@@ -911,18 +954,19 @@ mod tests {
         assert!(fx.contains(&Effect::MenuState("a".into(), 0)));
         assert!(!m.team_of("a").unwrap().open);
 
-        // Transferring captain clears old leader's open state and emits MenuState("a", 0)
+        // Transferring captain clears old leader's open state and transfers flag to new leader (`0x080d0603`)
         let w2 = world(&[("a", 1, 3), ("b", 1, 3)]);
+        m.dismiss("a").unwrap();
         m.invite("a", "b", &lookup(&w2)).unwrap();
         m.reply("b", "a", true, &lookup(&w2)).unwrap();
-        m.set_open("a", true, &lookup(&w2)).unwrap();
+        assert!(m.is_leader_open("a"));
         let fx = m.change_leader("a", "b", &lookup(&w2)).unwrap();
         assert!(fx.contains(&Effect::MenuState("a".into(), 0)));
+        assert!(fx.contains(&Effect::MenuState("b".into(), 1)));
         assert!(!m.is_leader_open("a"));
-        assert!(!m.is_leader_open("b"));
+        assert!(m.is_leader_open("b"));
 
         // Dismissing an open party emits MenuState(leader, 0)
-        m.set_open("b", true, &lookup(&w2)).unwrap();
         let fx = m.dismiss("b").unwrap();
         assert!(fx.contains(&Effect::MenuState("b".into(), 0)));
         assert!(!m.is_leader_open("b"));

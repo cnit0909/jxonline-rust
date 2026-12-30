@@ -129,6 +129,7 @@ pub enum TestToolBtn {
     SkillsReset,
     Skills90,
     GoldSet(u8),
+    ThanHanhPhu,
     Warp(u32),
     SpawnBoss,
 }
@@ -159,6 +160,7 @@ fn format_btn_cmd(btn: TestToolBtn, state: &TestToolState, current_level: i32) -
         TestToolBtn::SkillsReset => Some("test_tool skills_reset".to_string()),
         TestToolBtn::Skills90 => Some("test_tool skills_90".to_string()),
         TestToolBtn::GoldSet(idx) => Some(format!("test_tool gold_set {idx}")),
+        TestToolBtn::ThanHanhPhu => Some("test_tool than_hanh_phu".to_string()),
         TestToolBtn::Warp(world_id) => Some(format!("map {world_id}")),
         TestToolBtn::SpawnBoss => Some("test_tool boss".to_string()),
         TestToolBtn::Close | TestToolBtn::Tab(_) | TestToolBtn::CycleFaction => None,
@@ -460,9 +462,18 @@ fn rebuild_test_tool_ui(
                                 );
                             }
                         });
+                        spawn_row(body, "Vật phẩm", |r| {
+                            spawn_tool_btn(
+                                r,
+                                "Thần Hành Phù",
+                                TestToolBtn::ThanHanhPhu,
+                                FLAT_BTN_ACTIVE,
+                                FLAT_BTN_ACTIVE_BORDER,
+                            );
+                        });
                         body.spawn(
                             BitmapText::label(
-                                "Chọn bộ đồ Hoàng Kim để nhận trực tiếp vào hành trang.",
+                                "Chọn bộ đồ Hoàng Kim hoặc Thần Hành Phù để nhận trực tiếp vào hành trang.",
                                 10.0,
                                 FLAT_TEXT_MUTED,
                             )
@@ -522,6 +533,7 @@ mod tests {
         s.faction_idx = 2;
         assert_eq!(format_btn_cmd(TestToolBtn::SwitchFaction, &s, 1), Some("test_tool faction 2".into()));
         assert_eq!(format_btn_cmd(TestToolBtn::GoldSet(0), &s, 1), Some("test_tool gold_set 0".into()));
+        assert_eq!(format_btn_cmd(TestToolBtn::ThanHanhPhu, &s, 1), Some("test_tool than_hanh_phu".into()));
         assert_eq!(format_btn_cmd(TestToolBtn::Warp(53), &s, 1), Some("map 53".into()));
         assert_eq!(format_btn_cmd(TestToolBtn::SpawnBoss, &s, 1), Some("test_tool boss".into()));
     }

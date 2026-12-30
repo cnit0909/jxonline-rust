@@ -33,33 +33,58 @@ pub const MENUSTATE_SPR_PATHS: [&str; 4] = [
     r"\spr\npcres\style\menustate04.spr",
 ];
 
-/// Vertical offset above the player's anchor (above name/HP bars at y=82 on foot, +22 mounted).
-pub const ICON_OFFSET_Y: f32 = 106.0;
-pub const HORSE_LIFT_Y: f32 = 22.0;
-pub const BANNER_OFFSET_Y: f32 = 124.0;
+/// Vertical offset above the player's overhead name (`name_y + 24.0` -> 106 on foot, 128 mounted, 80 sitting).
+pub const ICON_ABOVE_NAME_Y: f32 = 24.0;
+pub const BANNER_ABOVE_ICON_Y: f32 = 18.0;
 /// Z offset matching overhead nameplate layer (`150.0` local).
 const OVERHEAD_Z: f32 = 151.0;
 
-/// Loaded handles for `menustate01.spr..04.spr`.
+#[derive(Clone, Default)]
+pub struct MenuStateClip {
+    pub frames: Vec<Handle<Image>>,
+    pub frame_secs: f32,
+}
+
+impl MenuStateClip {
+    pub fn frame_at(&self, elapsed_s: f32) -> Option<Handle<Image>> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        let step = self.frame_secs.max(0.05);
+        let idx = ((elapsed_s.max(0.0) / step) as usize) % self.frames.len();
+        Some(self.frames[idx].clone())
+    }
+}
+
+/// Loaded animated clips for `menustate01.spr..04.spr`.
 #[derive(Resource, Default)]
 pub struct MenuStateIcons {
-    pub handles: [Option<Handle<Image>>; 4],
+    pub clips: [MenuStateClip; 4],
 }
 
 impl MenuStateIcons {
     pub fn load(files: &Files, images: &mut Assets<Image>) -> Self {
-        let handles = std::array::from_fn(|i| load_spr_frames(files, images, MENUSTATE_SPR_PATHS[i]).into_iter().next());
-        Self { handles }
+        let clips = std::array::from_fn(|i| {
+            let path = MENUSTATE_SPR_PATHS[i];
+            let frame_secs = files
+                .spr(path)
+                .map(|s| (s.interval.max(50) as f32) / 1000.0)
+                .unwrap_or(0.15);
+            let frames = load_spr_frames(files, images, path);
+            MenuStateClip { frames, frame_secs }
+        });
+        Self { clips }
     }
 
-    pub fn for_state(&self, state: u8) -> Option<Handle<Image>> {
-        match state {
-            MENU_STATE_TEAM_OPEN => self.handles[0].clone(),
-            MENU_STATE_TRADE_OPEN => self.handles[1].clone(),
-            MENU_STATE_TRADING => self.handles[2].clone(),
-            4 => self.handles[3].clone(),
-            _ => None,
-        }
+    pub fn for_state_at(&self, state: u8, elapsed_s: f32) -> Option<Handle<Image>> {
+        let idx = match state {
+            MENU_STATE_TEAM_OPEN => 0,
+            MENU_STATE_TRADE_OPEN => 1,
+            MENU_STATE_TRADING => 2,
+            4 => 3,
+            _ => return None,
+        };
+        self.clips[idx].frame_at(elapsed_s)
     }
 }
 
@@ -199,14 +224,15 @@ pub struct MenuStateBannerMarker {
     pub owner_id: u32,
 }
 
-/// Spawns/updates overhead `menustate01..04.spr` icons and trade-open banners for self & remotes.
+/// Spawns/updates animated overhead `menustate01..04.spr` icons and trade-open banners for self & remotes.
 pub fn sync_menu_state_overhead(
     mut commands: Commands,
+    time: Res<Time>,
     icons: Option<Res<MenuStateIcons>>,
     states: Res<MenuStates>,
     stats: Res<PlayerStats>,
     form: Res<Form>,
-    local_q: Query<&Transform, With<Player>>,
+    local_q: Query<(&Transform, &Player)>,
     remote_q: Query<(&RemotePlayerMark, &Transform)>,
     mut icon_q: Query<
         (Entity, &MenuStateIconMarker, &mut Sprite, &mut Transform, &mut Visibility),
@@ -229,26 +255,40 @@ pub fn sync_menu_state_overhead(
     let Some(icons) = icons else {
         return;
     };
+    let elapsed_s = time.elapsed_secs();
     let my_id = fnv1a_acct(&form.account);
-    let mut active: HashMap<u32, (Vec3, bool, u8, &str)> = HashMap::new();
+    // owner_id -> (world_pos, icon_y_offset, state, banner)
+    let mut active: HashMap<u32, (Vec3, f32, u8, &str)> = HashMap::new();
     if states.self_state != MENU_STATE_NORMAL {
-        if let Ok(tf) = local_q.single() {
-            active.insert(my_id, (tf.translation, stats.horse, states.self_state, states.self_banner.as_str()));
+        if let Ok((tf, player)) = local_q.single() {
+            let sit_drop = if player.sitting && !player.moving && player.attack_anim_t <= 0.0 && player.jump.is_none() && !stats.horse {
+                crate::PLAYER_SIT_DROP
+            } else {
+                0.0
+            };
+            let jump_h = player.jump.as_ref().map_or(0.0, |j| j.height());
+            let (_, name_y) = crate::player_overhead_y(stats.horse, sit_drop, jump_h);
+            active.insert(
+                my_id,
+                (tf.translation, name_y + ICON_ABOVE_NAME_Y, states.self_state, states.self_banner.as_str()),
+            );
         }
     }
     for (mark, tf) in &remote_q {
         if let Some((st, banner)) = states.others.get(&mark.id) {
             if *st != MENU_STATE_NORMAL {
-                active.insert(mark.id, (tf.translation, mark.horse, *st, banner.as_str()));
+                let sit_drop = if mark.mstate == "sit" && !mark.horse { crate::PLAYER_SIT_DROP } else { 0.0 };
+                let jump_h = mark.jump.as_ref().map_or(0.0, |j| j.height());
+                let (_, name_y) = crate::player_overhead_y(mark.horse, sit_drop, jump_h);
+                active.insert(mark.id, (tf.translation, name_y + ICON_ABOVE_NAME_Y, *st, banner.as_str()));
             }
         }
     }
 
     let mut seen_icons = std::collections::HashSet::new();
     for (ent, marker, mut sprite, mut tf, mut vis) in &mut icon_q {
-        if let Some(&(pos, horse, st, _)) = active.get(&marker.owner_id) {
-            if let Some(handle) = icons.for_state(st) {
-                let y_off = ICON_OFFSET_Y + if horse { HORSE_LIFT_Y } else { 0.0 };
+        if let Some(&(pos, y_off, st, _)) = active.get(&marker.owner_id) {
+            if let Some(handle) = icons.for_state_at(st, elapsed_s) {
                 if sprite.image != handle {
                     sprite.image = handle;
                 }
@@ -263,13 +303,13 @@ pub fn sync_menu_state_overhead(
 
     let mut seen_banners = std::collections::HashSet::new();
     for (ent, marker, mut text, mut tf, mut vis) in &mut banner_q {
-        if let Some(&(pos, horse, st, banner)) = active.get(&marker.owner_id) {
+        if let Some(&(pos, y_off, st, banner)) = active.get(&marker.owner_id) {
             if st == MENU_STATE_TRADE_OPEN && !banner.is_empty() {
-                let y_off = BANNER_OFFSET_Y + if horse { HORSE_LIFT_Y } else { 0.0 };
+                let banner_y = y_off + BANNER_ABOVE_ICON_Y;
                 if text.0 != banner {
                     text.0 = banner.to_string();
                 }
-                tf.translation = Vec3::new(pos.x.round(), (pos.y + y_off).round(), pos.z + OVERHEAD_Z + 1.0);
+                tf.translation = Vec3::new(pos.x.round(), (pos.y + banner_y).round(), pos.z + OVERHEAD_Z + 1.0);
                 *vis = Visibility::Visible;
                 seen_banners.insert(marker.owner_id);
                 continue;
@@ -278,10 +318,9 @@ pub fn sync_menu_state_overhead(
         commands.entity(ent).despawn();
     }
 
-    for (owner_id, (pos, horse, st, banner)) in active {
+    for (owner_id, (pos, y_off, st, banner)) in active {
         if !seen_icons.contains(&owner_id) {
-            if let Some(handle) = icons.for_state(st) {
-                let y_off = ICON_OFFSET_Y + if horse { HORSE_LIFT_Y } else { 0.0 };
+            if let Some(handle) = icons.for_state_at(st, elapsed_s) {
                 commands.spawn((
                     Sprite::from_image(handle),
                     Transform::from_xyz(pos.x.round(), (pos.y + y_off).round(), pos.z + OVERHEAD_Z),
@@ -291,12 +330,12 @@ pub fn sync_menu_state_overhead(
             }
         }
         if !seen_banners.contains(&owner_id) && st == MENU_STATE_TRADE_OPEN && !banner.is_empty() {
-            let y_off = BANNER_OFFSET_Y + if horse { HORSE_LIFT_Y } else { 0.0 };
+            let banner_y = y_off + BANNER_ABOVE_ICON_Y;
             commands.spawn((
                 Text2d::new(banner.to_string()),
                 TextFont::from_font_size(12.0),
                 TextColor(Color::srgb_u8(255, 232, 128)),
-                Transform::from_xyz(pos.x.round(), (pos.y + y_off).round(), pos.z + OVERHEAD_Z + 1.0),
+                Transform::from_xyz(pos.x.round(), (pos.y + banner_y).round(), pos.z + OVERHEAD_Z + 1.0),
                 Visibility::Visible,
                 MenuStateBannerMarker { owner_id },
             ));
@@ -379,7 +418,21 @@ mod tests {
             let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
             let spr = jx_spr::decode(&bytes).unwrap_or_else(|e| panic!("decode {name}: {e:?}"));
             assert!(spr.width > 0 && spr.height > 0, "{name} has empty dimensions");
+            assert!(spr.frames.len() >= 9, "{name} should have full animation frames");
             assert!(spr.frame(0).is_some(), "{name} missing frame 0");
         }
+    }
+
+    #[test]
+    fn menu_state_clip_cycles_frames_by_elapsed_time() {
+        let mut images = Assets::<Image>::default();
+        let f0 = images.add(Image::default());
+        let f1 = images.add(Image::default());
+        let f2 = images.add(Image::default());
+        let clip = MenuStateClip { frames: vec![f0.clone(), f1.clone(), f2.clone()], frame_secs: 0.15 };
+        assert_eq!(clip.frame_at(0.0), Some(f0.clone()));
+        assert_eq!(clip.frame_at(0.16), Some(f1));
+        assert_eq!(clip.frame_at(0.31), Some(f2));
+        assert_eq!(clip.frame_at(0.46), Some(f0));
     }
 }

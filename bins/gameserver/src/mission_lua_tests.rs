@@ -18,6 +18,16 @@ fn run_inline(
     loaded_worlds: &HashMap<i32, (i32, i32)>,
     snap: LuaWorldSnapshot,
 ) -> (ScriptPlayerView, crate::lua_vm::ScriptOutcome) {
+    run_inline_with_items(code, world_id, loaded_worlds, snap, Vec::new())
+}
+
+fn run_inline_with_items(
+    code: &str,
+    world_id: i32,
+    loaded_worlds: &HashMap<i32, (i32, i32)>,
+    snap: LuaWorldSnapshot,
+    items: Vec<crate::item::ItemInstance>,
+) -> (ScriptPlayerView, crate::lua_vm::ScriptOutcome) {
     let dir = std::env::temp_dir().join(format!(
         "jx_mission_lua_test_{}_{}",
         std::process::id(),
@@ -40,11 +50,59 @@ fn run_inline(
         y: 0,
         stats: CharacterStats::new_wood(&tables),
     };
+    player.stats.bag = items;
     let _guard = push_world_snapshot(snap);
     let out = run_script(&root, &tables, loaded_worlds, "test.lua", "main", &mut player)
         .expect("run inline mission lua");
     let _ = std::fs::remove_dir_all(&dir);
     (player, out)
+}
+
+#[test]
+fn equipment_room_item_count_and_consume_respect_level_and_stack_540() {
+    let mut token = crate::pk::tests::item(1, 6);
+    token.detail = 1;
+    token.particular = 400;
+    token.level = 50;
+    token.count = 2;
+    let code = r#"
+function main()
+    SetTask(9101, CalcEquiproomItemCount(6, 1, 400, 50))
+    SetTask(9102, ConsumeEquiproomItem(3, 6, 1, 400, 50))
+    SetTask(9103, ConsumeEquiproomItem(1, 6, 1, 400, 50))
+    SetTask(9104, CalcEquiproomItemCount(6, 1, 400, 50))
+    SetTask(9105, CalcEquiproomItemCount(6, 1, 400, 90))
+end
+"#;
+    let (player, out) = run_inline_with_items(code, 1, &HashMap::new(), LuaWorldSnapshot::default(), vec![token]);
+    for (task, expected) in [(9101, 2), (9102, 0), (9103, 1), (9104, 1), (9105, 0)] {
+        assert_eq!(player.stats.tasks.get(&task), Some(&expected));
+    }
+    assert!(out.bag_changed);
+}
+
+#[test]
+fn map_player_list_and_item_drop_use_the_requested_map_540() {
+    let mut snap = LuaWorldSnapshot::default();
+    snap.map_players.insert(464, vec![42, 21]);
+    snap.map_players.insert(480, vec![99]);
+    let code = r#"
+function main()
+    local players = GetMapPlayerList(464, 1)
+    SetTask(9110, getn(players))
+    SetTask(9111, players[1])
+    DropItem(464, 100, 200, -1, 6, 1, 400, 50, 0)
+end
+"#;
+    let (player, out) = run_inline(code, 1, &HashMap::new(), snap);
+    assert_eq!(player.stats.tasks.get(&9110), Some(&2));
+    assert_eq!(player.stats.tasks.get(&9111), Some(&21));
+    assert!(out.npc_ops.iter().any(|op| matches!(op,
+        crate::lua_vm::NpcOp::DropItem {
+            world_id: 464, x: 100, y: 200, genre: 6, detail: 1,
+            particular: 400, level: 50, series: 0
+        }
+    )));
 }
 
 #[test]

@@ -1080,9 +1080,9 @@ impl Life {
         let is_custom = me.bot.archetype == "custom";
         self.herd
             .on_map(map, scene.npcs)
-            // Companion bots only attack monsters engaged with their team (never neutral).
-            .filter(|(_, n)| !is_custom || party_priority(n) < 2)
-            // Alone, a player leaves Hoàng Kim bosses.
+            // Companion bots prioritize monsters engaged with their team (0/1),
+            // and proactively scan nearby unaggroed monsters inside the party area (2) when outside safe zones.
+            .filter(|(_, n)| !is_custom || party_priority(n) < 2 || me.role.stats.fight_state != 0)
             .filter(|(_, n)| (n.elite < 2 || party_priority(n) < 2 || !self.quests.hunt_scripts(id).is_empty()) && may_attack(scene, me, n) && within_party_area(scene, me, n))
             .filter(|(_, n)| self.quests.hunt_scripts(id).is_empty() || super::sect::matches_any(&n.script, self.quests.hunt_scripts(id)))
             .filter(|(_, n)| party_priority(n) < 2 || self.herd.claims.get(&n.id).is_none_or(|c| c.0 == id || c.1 <= scene.now))
@@ -1092,9 +1092,55 @@ impl Life {
             .map(|(_, index, n)| Prey { index, id: n.id, hp: n.hp, hurt_at: scene.now })
     }
 
-    /// Walk around in the first town when there is nothing to hunt.
-    fn stroll(&mut self, scene: &Scene, me: &mut Me) -> Act {
-        if me.role.team_id != 0 { return Act::Pass; }
+    /// Walk around in the first town when there is nothing to hunt,
+    /// or patrol around the party leader for custom companions to actively spot enemies.
+    pub(super) fn stroll(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        if me.role.team_id != 0 {
+            if me.bot.archetype != "custom" || me.role.stats.fight_state == 0 {
+                return Act::Pass;
+            }
+            let orders = scene
+                .squad_orders
+                .get(&me.role.team_id)
+                .copied()
+                .unwrap_or_default();
+            if !orders.follow || !orders.attack {
+                return Act::Pass;
+            }
+            let Some(&(lw, lx, ly)) = scene.leaders.get(me.key).and_then(|k| scene.positions.get(k)) else {
+                return Act::Pass;
+            };
+            if lw != me.role.world {
+                return Act::Pass;
+            }
+            let w = scene.world;
+            let mind = self.minds.entry(me.bot.bot_id).or_default();
+            if me.every(scene.now, 2) || mind.stroll_to.is_none() {
+                // Pseudo-random angle around the leader so multiple companions fan out and scan.
+                let step_salt = if mind.stroll_to.is_none() {
+                    scene.now
+                } else {
+                    scene.now / (2 * SECOND)
+                };
+                let seed = step_salt
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(u64::from(me.bot.bot_id).wrapping_mul(1442695040888963407));
+                let angle = ((seed % 360) as f64).to_radians();
+                let radius = 120.0 + ((seed >> 16) % 140) as f64;
+                let tx = lx + (radius * angle.cos()) as i32;
+                let ty = ly + (radius * angle.sin()) as i32;
+                mind.stroll_to = is_open(w, me.role.world, tx, ty).then_some((tx, ty));
+            }
+            let Some(place) = mind.stroll_to else { return Act::Pass };
+            return match self.walker.step(w, me.bot.bot_id, me.at(), place, me.reach(scene.now)) {
+                WalkStep::Move { x, y, dir } => Act::Cmd(run_to(x, y, dir)),
+                WalkStep::Searching => Act::Wait,
+                WalkStep::Arrived | WalkStep::PathNotFound => {
+                    mind.stroll_to = None;
+                    Act::Pass
+                }
+            };
+        }
         let w = scene.world;
         let far = scene_dist(me.role.x, me.role.y, w.spawn_x, w.spawn_y) > 500.0;
         let mind = self.minds.entry(me.bot.bot_id).or_default();

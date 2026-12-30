@@ -455,14 +455,16 @@ Trích trực tiếp từ bảng `TLua_Funcs` (cặp `{const char *name, lua_CFu
 | `AddDex` | `LuaAddPlayerDexterity` | `0x812a510` | ✅ Có | `cb_add_dex` |
 | `AddVit` | `LuaAddPlayerVitality` | `0x812a410` | ✅ Có | `cb_add_vit` |
 | `AddEng` | `LuaAddPlayerEngergy` | `0x812a590` | ✅ Có | `cb_add_eng` |
-| `DisabledUseTownP` | `LuaDisabledUseTownP` | `0x8145b90` | ✅ Có | `cb_disabled_use_town_p` |
+| `DisabledUseTownP` | `LuaDisabledUseTownP` | `0x8145b90` | ✅ Có | `cb_disabled_use_town_p` (Task 135 bit `0x100000`, lưu `RoleData`) |
 | `IsDisabledUseTownP` | `LuaIsDisabledUseTownP` | `0x8132990` | ✅ Có | `cb_is_disabled_use_town_p` |
-| `DisabledUseHeart` | `LuaDisabledUseHeart` | `0x8145ab0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `DisabledStall` | `LuaDisabledStall` | `0x8145d50` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `SetPunish` | `LuaSetDeathPunish` | `0x81228f0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `SetLogoutRV` | `LuaSetPlayerRevivalOptionWhenLogout` | `0x8123a50` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `SetPKFlag` | `LuaSetPKFlag` | `0x8122aa0` | 🟡 Một phần | Stub (`cb_noop_zero`) |
-| `ForbidChangePK` | `LuaForbidChangePKFlag` | `0x8122a20` | 🟡 Một phần | Stub (`cb_noop_zero`) |
+| `DisabledUseHeart` | `LuaDisabledUseHeart` | `0x8145ab0` | ✅ Có | `cb_disabled_use_heart` (Task 135 bit `0x200000`, lưu `RoleData`) |
+| `IsDisabledUseHeart` | `LuaIsDisabledUseHeart` | `0x8145860` | ✅ Có | `cb_is_disabled_use_heart` |
+| `DisabledStall` | `LuaDisabledStall` | `0x8145d50` | ✅ Có | `cb_disabled_stall` (Task 135 bit `0x0800`, lưu `RoleData`) |
+| `IsDisabledStall` | `LuaIsDisabledStall` | `0x81456b0` | ✅ Có | `cb_is_disabled_stall` |
+| `SetPunish` | `LuaSetDeathPunish` | `0x81228f0` | ✅ Có | `cb_set_punish` |
+| `SetLogoutRV` | `LuaSetPlayerRevivalOptionWhenLogout` | `0x8123a50` | ✅ Có | `cb_set_logout_rv` (lưu `RoleData.logout_rv`, đưa về `rev_pos` khi đăng nhập lại) |
+| `SetPKFlag` | `LuaSetPKFlag` | `0x8122aa0` | ✅ Có | `cb_set_pk_flag` |
+| `ForbidChangePK` | `LuaForbidChangePKFlag` | `0x8122a20` | ✅ Có | `cb_forbid_change_pk` |
 | `AskClientForNumber` | `LuaAskClientForNumber` | `0x8138c50` | ✅ Có | `cb_ask_client_for_number` |
 | `GetPlayerRev` | `LuaGetPlayerRevival` | `0x81394b0` | ✅ Có | `cb_get_player_rev` |
 | `GetItemCountEx` | `LuaGetTaskItemCountEx` | `0x812cd80` | ✅ Có | `cb_get_item_count_ex` |
@@ -2076,6 +2078,89 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 | Buff đơn mục tiêu (`SkillStyle == 2`: `124`, `178`, `273`, `130`) | `KSkill::CastInitiativeSkill` (`0x08107a10`) | Không phóng đạn và **không** lan theo vùng: `nParam1 != -1` ép `nParam2 = nLauncher` (chỉ bản thân); `nParam1 == -1` chỉ áp `SetStateSkillEffect` lên duy nhất mục tiêu `nParam2` (`relation_self` hoặc `relation_ally`). Không ghi đè bonus khi buff cấp thấp hơn bị từ chối. |
 | Buff/hồi máu dạng đạn vùng (`SkillStyle == 0`: `15`, `93`, `171`, `173`) | `KSkill::CastMissles` (`0x081039e0`: `SKILL_MF_AtTarget` / `SKILL_MF_Circle`), `KMissle::ProcessCollision` (`0x0808c950`), `KMissle::ProcessDamage` (`0x0808c720`) | `15` (`MisslesForm=3`, đạn `76`, `DmgRange=10` ô) luôn lấy tâm ở người đánh; `93` (đạn `5`, `DmgRange=5` ô), `171` (đạn `19`, `DmgRange=3` ô), `173` (đạn `20`, `DmgRange=3` ô) có `MisslesForm=6` (`SKILL_MF_AtTarget`) nên lấy tâm ở mục tiêu `@<player_id>` (hoặc người đánh nếu không chỉ định) và áp dụng theo hình tròn ô `in_missile_damage_cells` cho đồng minh (`pk::relation == Ally`). |
 | Thuộc tính sát thương vũ khí & băng sát ngoại công | `KNpcAttribModify::AddPhysicsDamageP` (`0x080b18a0`), `KNpcAttribModify::AddColdDamageV` (`0x080ae930`) | `16`/`273` dùng `param3 = 6` (mọi vũ khí & tay không), `124` dùng `param3 = 2` (chỉ bổng), `178` dùng `param3 = 1` (chỉ đao); đổi vũ khí trong lúc đang có buff tự động tính lại qua `recalc_equip_bonuses`. |
+
+---
+
+## Phần 47 - `GetItemStackCount` và lối vào Tây Sơn đảo (`#380`)
+
+| Thành phần | Hàm / Địa chỉ gốc (`jx_linux_y`) | Hành vi xác minh & sửa trong Rust |
+|---|---|---|
+| Đếm số lượng chồng vật phẩm trong `GiveItemUI` | `LuaGetItemStackCount` (`0x08115fd0`) | Đăng ký `("GetItemStackCount", cb_get_item_stack_count)` trong `bins/gameserver/src/lua_vm/api/item.rs` và `mod.rs`: trả số lượng chồng (`>= 1`) theo `uid` trong túi đồ, hoặc `-1` nếu sai số tham số / `uid <= 0` / không tìm thấy (khớp `0x08115fd0` đẩy `-1.0`). Dùng cho `npc_buxingrenshi.lua` kiểm đủ `100` Mật đồ thần bí (`6, 1, 196`) trên nhiều chồng. |
+| Ghi đè cấp quái theo `MapList.ini` (`<id>_NpcAutoLevelFlag/Min/Max`) | `KSubWorld::LoadMap` (`KSubWorld.c:1980-1996`), `KSubWorld::GetNpcRandLevel` (`KSubWorld.c:415-426`), `KRegion::LoadServerNpc` (`KRegion.c:531-540`) | Khi `NpcAutoLevelFlag != 0`, ghi đè cấp mọi quái `kind == 0` vào `[min, max]` (mặc định `(1, 1)` nếu cấu hình sai biên), giữ nguyên NPC đối thoại (`kind != 0`). Cài đặt trong `bins/gameserver/src/world.rs` (`WorldSlot.npc_auto_level`) và `bins/gameserver/src/region.rs` (`load_map`, dùng hash tất định để `late_maps` và boot đầy đủ cho kết quả giống nhau). |
+
+---
+
+## Phần 48 - Tẩy Tủy đảo: cờ cấm chức năng (`Task 135`) và `SetLogoutRV` (`#844`)
+
+Đối chiếu trực tiếp binary `re/dump/jx_linux_y`:
+
+- **`KPlayer::GetDisabledFuncFlag` (`0x080c05e0`) & `KPlayer::SetDisabledFuncFlag` (`0x080c0720`):** đọc/ghi `KPlayerTask` **Task `135` (`0x87`)** (`KPlayerTask::GetSaveVal` `0x080e3a80`, `KPlayer::SetTaskValue` `0x080c0680`) và gửi gói đồng bộ `0xa4`. Nhờ lưu vào Task `135`, toàn bộ cờ cấm bền qua thoát/đăng nhập lại:
+  - `0x0000_0400` (`1 << 10`): `DisabledTeam` (`0x08132aa0`) / `IsDisabledTeam` (`0x08145740`)
+  - `0x0000_0800` (`1 << 11`): `DisabledStall` (`0x08145d50`) / `IsDisabledStall` (`0x081456b0`)
+  - `0x0010_0000` (`1 << 20`): `DisabledUseTownP` (`0x08145b90`) / `IsDisabledUseTownP` (`0x08132990`)
+  - `0x0020_0000` (`1 << 21`): `DisabledUseHeart` (`0x08145ab0`) / `IsDisabledUseHeart` (`0x08145860`)
+  - Các hàm `Disabled*` trả `1` khi có đủ tham số và player hợp lệ (`0` khi thiếu tham số).
+- **`LuaSetPlayerRevivalOptionWhenLogout` (`0x08123a50`, Lua `SetLogoutRV`):** ghi `KPlayer::m_bUseReviveIdWhenLogin` (offset `+0x40`).
+- **`KPlayer::SavePlayerBaseInfo` (`0x080d7b60`) & `KPlayer::Load` (`0x080d8a90`):** lưu `m_bUseReviveIdWhenLogin` vào `TRoleBaseInfo.cUseRevive` (`pRoleBuffer[0x6c]`); khi `cUseRevive != 0` lúc đăng nhập lại, `KPlayer::Load` đưa nhân vật về `m_sLoginRevivalPos` thay vì tọa độ thoát game cũ (`ientergameid/x/y`) và đặt trạng thái phi chiến đấu (`fight_state = 0`).
+- **Rust (`jx-role`, `jx-player`, `gameserver`):** lưu `disabled_use_town_p`, `disabled_use_heart`, `disabled_stall`, `logout_rv` trong `RoleData` (đồng bộ cùng Task `135`); `MapRules::apply` dùng toán tử `|=` để không xóa nhầm cờ đã lưu; cả luồng `Role::from_role_data` lẫn đăng nhập lại vào `Role` cached đều áp dụng `logout_rv` đưa nhân vật về `rev_pos`.
+
+---
+
+## Phần 49 - Tẩy Tủy đảo: tẩy điểm kỹ năng (`RollbackSkill`) và tiềm năng (`DoClearPropCore`) (`#845`)
+
+Đối chiếu trực tiếp binary `re/dump/jx_linux_y`:
+
+- **`LuaRollBackSkills` (`0x0812bff0`) & `KSkillList::ClearSkillLevel` (`0x080fdbc0`):**
+  - `LuaRollBackSkills` lấy `KSkillList` của nhân vật (`Npc[m_nIndex].m_SkillList`, offset `+0x238`), gọi `KSkillList::ClearSkillLevel()`, gửi gói đồng bộ điểm kỹ năng `0x5e` (`15` byte) và trả về tổng số điểm đã hoàn lại.
+  - Bên trong `KSkillList::ClearSkillLevel`, với từng kỹ năng trong danh sách, binary tra bảng ảo `_ZTV6KSkill`:
+    - `vptr[0x9]` (`0x08107eb0`) = **`KSkill::IsExpSkill()`** (cột `IsExpSkill == 1` trong `Skills.txt`, gồm toàn bộ kỹ năng luyện độ thuần thục 9x như `302`, `318`, `319`, `321`, `322`, `323`, `325`, `328`, `330`, `336`, `337`, `339`, `340`, `342`, `353`, `355`, `357`, `359`, `361`, `362`, `365`, `368`, `372`, `374`, `375`, ...).
+    - `vptr[0x14]` (`0x08107ee0`) = **`KSkill::IsWeaponSkill()`** (cột `WeaponSkill == 1` trong `Skills.txt`, gồm `8` kỹ năng đánh vũ khí cơ bản: `1`, `2`, `53`, `229`, `230`, `231`, `232`, `418`).
+  - Chỉ các kỹ năng thỏa đồng thời `IsExpSkill() == 0` **và** `IsWeaponSkill() == 0` mới bị đặt cấp về `0` (qua `IncreaseLevel(nIdx, -level)`) và cộng vào tổng hoàn điểm; kỹ năng 9x (`IsExpSkill`) giữ nguyên cả cấp lẫn độ thuần thục `exp`.
+  - `DoClearSkillCore` trong `lo_nhan_ban_tang.lua` lưu cấp `HaveMagic(210)` (Khinh công) và `HaveMagic(400)` (Kiếp Phú Tế Bần) trước khi gọi `RollbackSkill()`, trừ đúng phần đã học khỏi `rollback_point`, gọi `AddMagicPoint(rollback_point)`, khôi phục `AddMagic(210, i)` / `AddMagic(400, j)`, rồi gọi `Talk(1, "KickOutSelf", ...)`.
+- **`LuaKickOutSelf` (`0x081364c0`):** gọi `KPlayer::KickOut(7)` (`0x080c0580`) để buộc client đăng nhập lại nhằm đồng bộ bảng kỹ năng; trên server Rust, `cb_kick_out_self` đánh dấu `skills_changed = true` và `emit_script_outcome_inner` tắt ngay vòng sáng (`active_aura`) nếu cấp hiệu dụng về `0` (gửi `aura 0\n`), xóa buff/bị động của kỹ năng bị tẩy và gọi `refresh_passives` trước khi gửi `stat_line`.
+- **`LuaGetStrg/Dex/Vit/Eng` (`0x081247f0`, `0x081248a0`, `0x08124730`, `0x08124950`):** tham số `0` trả chỉ số hiện tại (`m_nCur*` gồm cộng trang bị); tham số `1` hoặc `2` trả chỉ số cơ bản (`m_n*`); giá trị khác trả `nil`.
+- **`LuaAddStrg/Dex/Vit/Eng` (`0x0812a490`, `0x0812a510`, `0x0812a410`, `0x0812a590`) -> `KPlayer::AddBaseStrength` (`0x080c3ae0`) & các hàm cùng họ:**
+  - Nếu `delta > m_nAttributePoint` (`+0x25c38`) thì trả về ngay (không cộng dở dang, không tạo điểm thừa).
+  - Nếu `delta < 0` (như `DoClearPropCore` tính `base[series] - Get*(1) + GetByte(Task(88), 1..4)`), giảm chỉ số cơ bản và hoàn chính xác `-actual` về `m_nAttributePoint`, giữ bất biến tổng `str + dex + vit + eng + attr_points`.
+  - Sau khi đổi chỉ số cơ bản, gọi `KPlayer::UpdataCurData(0)` (`0x080c3610` -> `ResetAttribWithoutEnhance` -> `ReCalcState` -> `ReCalcEquip` `0x080c34e0`) và `SetNpcPhysicsDamage` (`0x080c38a0`).
+  - Trong Rust (`jx-player`), `CharacterStats::active_equip_mask()` dùng điểm bất động từ dưới lên kiểm tra đủ `8` điều kiện `KItemList::EnoughAttrib` (`0x080775d0`) nên trang bị không còn đủ `req_str/dex/vit/eng` sau khi tẩy tiềm năng tự mất hiệu lực cho đến khi cộng lại đủ điểm (mà không xóa mất vật phẩm), đồng thời `add_stat` và `adjust_stat_delta` đều gọi `recalc_equip_bonuses(tables)`.
+- **`LuaAskClientForNumber` (`0x08138c50`):** yêu cầu `4` đối số `(szCallback, nMin, nMax, szTitle)`, lưu `ActionScriptID` + tên hàm callback và gửi gói `0xa3` (`sub=2, type=1`). Server Rust hỗ trợ cả cộng trực tiếp bằng F3 (`addstat`) lẫn `ActiveDialog::AskNumber` + lệnh `asknum <val>` kiểm tra biên `[min, max]` trước khi gọi `enter_*_num(n_key)`.
+
+---
+
+## Phần 50 - Tham số vật phẩm `magicscript` & Hồi thành phù (`#942`)
+
+Đối chiếu trực tiếp binary `re/dump/jx_linux_y` (`sizeof(KItem) = 0x278`):
+
+| Lua API | Hàm C++ gốc (`jx_linux_y`) | Địa chỉ | Size | Hành vi xác minh |
+|---|---|---|---|---|
+| `GetItemParam(nItemIdx, nParam)` | `LuaGetItemParamLevel` | `0x08117530` | 196 | Yêu cầu `>= 2` đối số, `nItemIdx > 0` và `nParam` theo 1-based trong `1..=6`; trả `Item[nIdx].m_GeneratorParam.nGeneratorLevel[nParam - 1]` (offset `+0x1e4 + (nParam - 1)*4`), ngược lại trả `0`. |
+| `GetItemName(nItemIdx)` | `LuaGetItemName` | `0x08118260` | 134 | Yêu cầu `>= 1` đối số, `nItemIdx > 0`; đẩy chuỗi `Item[nIdx].m_CommonAttrib.szItemName` (offset `+0x2c`), ngược lại đẩy `nil`. |
+| `SetSpecItemParam(nItemIdx, nParam, nVal)` | `LuaSetSpecItemParam` | `0x08137830` | 262 | Yêu cầu `>= 3` đối số, `nItemIdx > 0`, kiểm tra `Item[nIdx].m_CommonAttrib.nItemGenre != 0` (từ chối trang bị `genre == 0` tại `0x081378d3`), kiểm tra `1 <= nParam <= 6`; ghi `nGeneratorLevel[nParam - 1] = nVal` và trả `1`, ngược lại trả `0`. |
+| `SyncItem(nItemIdx)` | `LuaSyncItem` → `KItemList::SyncItem` | `0x08127060` → `0x080786c0` | 120 / 283 | Yêu cầu `>= 1` đối số; khi `nPlayerIdx > 0 && nItemIdx > 0` và `FindSame(nItemIdx) != 0` thì gửi gói `ITEM_SYNC` (`0x5f`, `0x50` byte) đồng bộ vật phẩm xuống client; không trả giá trị trên stack Lua (`return 0`). |
+| `EatMecidine` (gọi script `genre == 6`) | `KItemList::EatMecidine` | `0x0807c190` | 1688 | Với `genre == 6`, `detail in 1..=2`, gọi `KPlayer::ExecuteScript(..., "main", 1, "du", nIdx, nTargetNpcIdx)` — truyền `nItemIdx` làm đối số thứ nhất cho `main(nItemIdx)`. |
+| `UseTownPortal()` | `LuaUseTownPortal` → `KPlayer::UseTownPortal` | `0x08128af0` → `0x080c6c20` | — | Lưu tọa độ hiện tại vào `m_sPortalPos` (`1800` khung), gọi `KNpc::ChangeWorld(m_sLoginRevivalPos)` và `KNpc::SetFightMode(0)`. |
+
+- **Cài đặt Rust:**
+  - Đăng ký `GetItemParam`, `GetItemName`, `SetSpecItemParam`, `SyncItem` trong `bins/gameserver/src/lua_vm/api/item.rs` và `mod.rs` (đọc/ghi `ItemInstance.ma_levels[0..6]` đã được lưu bền qua `jx-role`; `SyncItem` đánh dấu `outcome.bag_changed = true` để đẩy lại `inv_lines()`).
+  - `execute_magic_script_item` (`bins/gameserver/src/listen/commands.rs`) chuyển sang `run_role_script_arg(..., "main", uid as i64)` để truyền `nItemIdx`, và dọn aggro NPC khi script dịch chuyển nhân vật sang map khác hoặc về khu an toàn.
+  - `cb_use_town_portal` (`bins/gameserver/src/lua_vm/api/world.rs`) tra tọa độ `(rw, rx, ry)` từ `revive_positions` / `loaded_worlds` và cập nhật trực tiếp `slot.view.(world, x, y)` lẫn `outcome.warped`.
+
+---
+
+## Phần 51 - Icon ngũ hành tên quái (`series0..4.spr`) & Cờ tổ đội đội trưởng (`menustate01.spr`)
+
+Đối chiếu `re/dump/jx_linux_y` và gói gốc SHXT 2006 (`update01.pak` / `spr.pak`):
+
+- **Icon ngũ hành tên quái (`SHXT 2006`):**
+  - 5 biểu tượng ngũ hành 18×18 px nằm tại `\spr\ui3\npc\series0.spr` (Kim), `series1.spr` (Mộc), `series2.spr` (Thủy), `series3.spr` (Hỏa), `series4.spr` (Thổ) trong `update01.pak` / `spr.pak`.
+  - Tên quái chiến đấu (`kind == 0`) chỉ hiển thị `[icon ngũ hành 18×18] + tên quái`, không gắn hậu tố `Lv.X`.
+  - Gameserver gửi `s<0..4>` theo `npc.series` trong dòng đồng bộ `npc`; client giải mã, hiển thị icon bên trái tên quái và trên khung mục tiêu (`TargetPanel`).
+- **Cờ tổ đội trên đầu đội trưởng (`jx_linux_y`):**
+  - `KPlayerTeam::CreateTeam` (`0x080e53a0`, 554 byte): sau khi tạo đội (`KTeamSet::CreateTeam` `0x080e4b20`) và gửi gói tạo đội, lập tức gọi `KTeam::SetTeamOpen()` (`0x080e51d0` tại `0x080e5528`) → đặt `m_nState = 1`, gọi `KPlayerMenuState::SetState(captain, 1)` và phát `NPC_SET_MENU_STATE_SYNC(captain, 1)` để hiện cờ tổ đội (`\spr\npcres\style\menustate01.spr`, 10 khung, `interval = 150ms`) ngay trên đầu đội trưởng.
+  - `KPlayer::TeamChangeCaptain` (`0x080d0260`, 1177 byte): kiểm tra `KTeam::IsOpen()` (`0x080d03e9`), đóng trạng thái ở đội trưởng cũ (`KTeam::SetTeamClose` `0x080d068b`) và nếu đội đang mở (và đội trưởng mới chưa đầy) thì gọi `KTeam::SetTeamOpen()` (`0x080d0603`) để chuyển cờ tổ đội sang đội trưởng mới.
+  - Phía client chỉ đồng bộ `MENU_STATE_TEAM_OPEN` cho bản thân khi snapshot hoàn tất và `team.is_synced_leader_open(&f.role)` đúng (tránh hiện nhầm cờ lên thành viên thường hoặc xóa nhầm cờ giữa snapshot), đồng thời phát hoạt ảnh đầy đủ mọi khung hình của `menustate01..04.spr` và bám theo tư thế đứng/ngồi/cưỡi ngựa/nhảy (`player_overhead_y`).
+
 
 
 

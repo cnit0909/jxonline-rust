@@ -403,6 +403,18 @@ pub struct RoleData {
     /// Chat forbidden flag (`KPlayer + 0x20394` bit `0x1`, Lua `SetChatFlag`).
     #[serde(default)]
     pub chat_forbidden: bool,
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0010_0000` (`DisabledUseTownP`).
+    #[serde(default)]
+    pub disabled_use_town_p: bool,
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0020_0000` (`DisabledUseHeart`).
+    #[serde(default)]
+    pub disabled_use_heart: bool,
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0000_0800` (`DisabledStall`).
+    #[serde(default)]
+    pub disabled_stall: bool,
+    /// `TRoleBaseInfo.cUseRevive` (`KPlayer::SavePlayerBaseInfo` `0x080d7b60`, `SetLogoutRV` `0x08123a50`).
+    #[serde(default)]
+    pub logout_rv: bool,
     /// Persistent social relations (friends, groups, brothers, enemies, blacklist, invisible).
     #[serde(default)]
     pub social: SocialData,
@@ -578,6 +590,10 @@ pub fn starter_role_data(account: &str, name: &str, series: u8, sex: i32, world:
         world_stat: 0,
         mate_name: String::new(),
         chat_forbidden: false,
+        disabled_use_town_p: false,
+        disabled_use_heart: false,
+        disabled_stall: false,
+        logout_rv: false,
         social: SocialData::default(),
         tong_name: String::new(),
         tong_figure: None,

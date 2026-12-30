@@ -603,6 +603,11 @@ fn stage_in(win_w: f32, win_h: f32) -> (f32, Vec2) {
     (scale, Vec2::new((win_w - W * scale) / 2.0, (win_h - H * scale) / 2.0))
 }
 
+/// Scale that fits the 800x600 stage to a window (also used by the character creation screens).
+pub fn stage_scale(win_w: f32, win_h: f32) -> f32 {
+    stage_in(win_w, win_h).0
+}
+
 fn stage_cursor(win: &Window) -> Option<Vec2> {
     let (scale, corner) = stage_in(win.width(), win.height());
     win.cursor_position().map(|p| (p - corner) / scale)
@@ -1123,6 +1128,7 @@ pub fn sync_screen(
     let has_button = f.notice.as_ref().is_none_or(|n| n.kind != NoticeKind::Busy);
     let want_scale = match (screen, f.phase, win.iter().next()) {
         (Some(_), _, Some(w)) => stage_in(w.width(), w.height()).0,
+        (None, LoginPhase::NativePlace | LoginPhase::CharCreate, Some(w)) => stage_in(w.width(), w.height()).0,
         (None, LoginPhase::InGame, Some(w)) => crate::ui_manager::in_game_ui_scale(w.width(), w.height()),
         _ => 1.0,
     };

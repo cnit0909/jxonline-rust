@@ -170,6 +170,10 @@ mod tests {
             world_stat: 0,
             mate_name: String::new(),
             chat_forbidden: false,
+            disabled_use_town_p: false,
+            disabled_use_heart: false,
+            disabled_stall: false,
+            logout_rv: false,
             social: SocialData::default(),
             tong_name: String::new(),
             tong_figure: None,
@@ -508,5 +512,32 @@ mod tests {
         assert_eq!(legacy.tong_name, "");
         assert_eq!(legacy.tong_figure, None);
         assert_eq!(legacy.tong_joined_at_unix, 0);
+    }
+
+    #[test]
+    fn disabled_func_flags_and_logout_rv_roundtrip_and_legacy_defaults_844() {
+        let mut role = sample_role();
+        role.disabled_use_town_p = true;
+        role.disabled_use_heart = true;
+        role.disabled_stall = true;
+        role.logout_rv = true;
+        let json = serde_json::to_string(&role).unwrap();
+        let back: RoleData = serde_json::from_str(&json).unwrap();
+        assert!(back.disabled_use_town_p);
+        assert!(back.disabled_use_heart);
+        assert!(back.disabled_stall);
+        assert!(back.logout_rv);
+
+        // Legacy JSON without these 4 fields must still deserialize with false defaults.
+        let mut legacy_val: serde_json::Value = serde_json::to_value(role).unwrap();
+        let obj = legacy_val.as_object_mut().unwrap();
+        for key in ["disabled_use_town_p", "disabled_use_heart", "disabled_stall", "logout_rv"] {
+            obj.remove(key);
+        }
+        let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
+        assert!(!legacy.disabled_use_town_p);
+        assert!(!legacy.disabled_use_heart);
+        assert!(!legacy.disabled_stall);
+        assert!(!legacy.logout_rv);
     }
 }

@@ -136,9 +136,19 @@ pub fn apply(people: &mut People, teams: &mut TeamManager, tables: &PlayerTables
                 people.send(&acct, "team_none".to_string());
             }
             Effect::MenuState(acct, state) => {
+                let mut applied = false;
                 if let Some(r) = people.role_mut(&acct) {
-                    r.menu_state = state;
-                    r.trade_banner.clear();
+                    // Never clobber an active trade (`MENU_STATE_TRADING == 3`) with `TEAM_OPEN`.
+                    if !(state == crate::menu_state::MENU_STATE_TEAM_OPEN
+                        && r.menu_state == crate::menu_state::MENU_STATE_TRADING)
+                    {
+                        r.menu_state = state;
+                        r.trade_banner.clear();
+                        applied = true;
+                    }
+                }
+                if !applied {
+                    continue;
                 }
                 let line = format!("menu_state {} {state}", fnv1a(&acct));
                 let world_id = people.role(&acct).map(|r| r.world);
@@ -238,6 +248,12 @@ pub fn handle(
             out.push_str("\nok team_nearby\n");
             return out;
         }
+        "team_create" => {
+            if me.stats.disabled_team || !me.stats.allow_create_team {
+                return fail("team_disabled", "Hiện tại không thể tổ đội.");
+            }
+            teams.create_team(name, &|a| people.facts(tables, a))
+        }
         "team_invite" => {
             if me.stats.disabled_team || !me.stats.allow_create_team {
                 return fail("team_disabled", "Hiện tại không thể tổ đội.");
@@ -326,7 +342,7 @@ pub fn handle(
 pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespace) -> String {
     // Original `KTeam::SetTeamOpen` (`0x080e51ee`) and `KTeam::SetTeamClose` (`0x080e50be`):
     // refuse while trading (`CheckTrading`).
-    if matches!(verb, "team_open" | "team_close") && world.modules.is_busy(name) {
+    if matches!(verb, "team_create" | "team_open" | "team_close") && world.modules.is_busy(name) {
         return fail("team_trading", "Đang giao dịch, không thể thay đổi trạng thái tuyển thành viên.");
     }
     let mut accounts = world.accounts.lock().expect("accounts");
@@ -627,7 +643,10 @@ mod glue_tests {
         let reply = run(&mut acc, &mut teams, &t, "a", "team_invite", &idb.to_string());
         assert!(!last(&reply).starts_with("fail"), "{reply}");
         assert!(reply.contains("team_begin "), "leader gets the new party snapshot: {reply}");
-        assert_eq!(drain(&mut acc, "b"), vec![format!("team_invited {ida} Role_a")]);
+        assert_eq!(
+            drain(&mut acc, "b"),
+            vec![format!("menu_state {ida} 1"), format!("team_invited {ida} Role_a")]
+        );
 
         let reply = run(&mut acc, &mut teams, &t, "b", "team_reply", &format!("{ida} 1"));
         assert!(reply.contains(&format!("team_member {ida} 1 1 53 Role_a")), "{reply}");
@@ -798,6 +817,7 @@ mod glue_tests {
             handle(&mut People::new(acc), teams, &t, "a", "team_invite", &mut fnv1a(who).to_string().split_whitespace(), at)
         };
         assert_eq!(last(&invite(&mut acc, &mut teams, "b", t0)), "ok team_invite");
+        drain(&mut acc, "c"); // clear `menu_state <a_id> 1` broadcast from party creation
         let reply = invite(&mut acc, &mut teams, "c", t0 + Duration::from_millis(500));
         assert_eq!(reply, "msg Thao tác quá nhanh, hãy đợi một giây.\nfail team_wait\n");
         assert!(drain(&mut acc, "c").is_empty(), "no prompt for c");
@@ -899,16 +919,23 @@ mod glue_tests {
             ],
         );
         let mut teams = TeamManager::default();
-        // Create party for "a"
-        run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a("b").to_string());
-        drain(&mut acc, "a");
-        drain(&mut acc, "b");
-        drain(&mut acc, "other_map");
-
-        // Leader opens recruitment -> broadcasts `menu_state <a_id> 1` to self and same-map players
-        let out = run(&mut acc, &mut teams, &t, "a", "team_open", "");
         let open_line = format!("menu_state {} 1", fnv1a("a"));
         let close_line = format!("menu_state {} 0", fnv1a("a"));
+
+        // Creating party via `team_invite` immediately opens recruitment and broadcasts `menu_state <a_id> 1`
+        let out_create = run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a("b").to_string());
+        assert!(out_create.contains(&open_line), "create must immediately emit menu_state 1: {out_create}");
+        assert!(out_create.contains("team_open_state 1"), "create snapshot must include open flag: {out_create}");
+        let b_create = drain(&mut acc, "b");
+        assert!(b_create.contains(&open_line), "same-map observer must receive menu_state 1 on create: {b_create:?}");
+        assert!(drain(&mut acc, "other_map").is_empty(), "other-map player must not receive menu_state");
+        drain(&mut acc, "a");
+
+        // Leader explicitly closes then re-opens recruitment -> broadcasts `menu_state` transitions
+        let out_close = run(&mut acc, &mut teams, &t, "a", "team_close", "");
+        assert!(out_close.contains(&close_line), "close must emit menu_state 0: {out_close}");
+        assert!(drain(&mut acc, "b").contains(&close_line));
+        let out = run(&mut acc, &mut teams, &t, "a", "team_open", "");
         assert!(out.contains(&open_line), "leader must receive menu_state 1: {out}");
         assert!(out.contains("team_open_state 1"), "snapshot must include open flag: {out}");
         let b_lines = drain(&mut acc, "b");

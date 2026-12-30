@@ -167,7 +167,15 @@ GetLastDiagNpc = function() return 0 end
 GetNpcId = function() return 0 end
 GetNpcName = function() return "" end
 CheckStoreBoxState = function() return 0 end
-CalcEquiproomItemCount = function() return 0 end
+-- Bỏ qua tu luyện kỹ năng 120, ngoài phạm vi SHXT.
+Add120SkillExp = function() end
+-- Vật phẩm trong túi được đếm và trừ qua các API túi.
+CalcEquiproomItemCount = function(genre, detail, particular, level)
+    return CalcItemCount(-1, genre, detail, particular, level)
+end
+ConsumeEquiproomItem = function(count, genre, detail, particular, level)
+    return ConsumeItem(-1, count, genre, detail, particular, level)
+end
 daiyitoushi_main = function()
     Say("Đái nghệ đầu sư: Hiện tại tính năng chuyển môn phái chưa mở, mong hiệp sĩ chuyên tâm tu luyện võ công bản môn.", 0)
 end

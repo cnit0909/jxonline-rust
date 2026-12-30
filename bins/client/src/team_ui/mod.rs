@@ -338,6 +338,15 @@ impl TeamState {
         self.id != 0 && self.members.first().is_some_and(|m| m.leader && m.name == wire_name(my_name))
     }
 
+    pub fn is_building(&self) -> bool {
+        self.building.is_some()
+    }
+
+    /// True only when a complete snapshot shows the local player is the leader of an open party.
+    pub fn is_synced_leader_open(&self, my_name: &str) -> bool {
+        self.id != 0 && self.open && self.is_leader(my_name)
+    }
+
     /// `id` is in my party.
     pub fn has_member(&self, id: u32) -> bool {
         self.id != 0 && self.members.iter().any(|m| m.id == id)

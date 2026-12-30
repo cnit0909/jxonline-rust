@@ -55,11 +55,13 @@ mod tianren_30_50;
 mod tianren_90;
 mod tianren_disciple;
 mod tianren_graduation;
+mod tianren_journey;
 mod tianwang;
 mod tianwang_30_40;
 mod tianwang_50_graduation;
 mod tianwang_90;
 mod tianwang_disciple;
+mod tianwang_journey;
 mod wudu_enrollment;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
@@ -3922,3 +3924,204 @@ fn swear_brother_real_monk_script_728() {
     let reloaded: jx_role::RoleData = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
     assert_eq!(reloaded.social.brothers, ["B"]);
 }
+
+#[test]
+fn item_param_name_set_spec_and_sync_match_jx_linux_y_942() {
+    let dir = std::env::temp_dir().join(format!("jx_item_param_942_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("script")).unwrap();
+    let root = DataRoot::open(&dir).unwrap();
+    let tables = PlayerTables::load(&root);
+    let mut loaded_worlds = HashMap::new();
+    loaded_worlds.insert(53, (51200, 102400));
+
+    let make_item = |uid: u32, name: &str, genre: u8| crate::item::ItemInstance {
+        uid,
+        name: name.to_string(),
+        genre,
+        count: 1,
+        detail: if genre == crate::item::ITEM_GENRE_MAGIC { 1 } else { 0 },
+        particular: if genre == crate::item::ITEM_GENRE_MAGIC { 1082 } else { 0 },
+        series: 0,
+        level: 1,
+        req_level: 1,
+        req_sex: None,
+        req_str: 0,
+        req_dex: 0,
+        req_vit: 0,
+        req_eng: 0,
+        req_series: None,
+        req_faction: None,
+        quality: 0,
+        price: 100,
+        icon: String::new(),
+        obj_idx: 0,
+        min_dmg: 0,
+        max_dmg: 0,
+        defense: 0,
+        attack_rating_pct: 0,
+        durability: -1,
+        max_durability: 0,
+        width: 1,
+        height: 1,
+        grid_x: u8::MAX,
+        grid_y: u8::MAX,
+        grid_tab: 0,
+        gold_id: 0,
+        ma_levels: [0; 6],
+        gold_set_id: 0,
+        gold_set_total: 0,
+        magic_level_sum: 0,
+        base_price: 100,
+        magic: Vec::new(),
+        magic_times: Vec::new(),
+    };
+
+    let mut pv = ScriptPlayerView {
+        name: "Thiếu hiệp".into(),
+        team: Default::default(),
+        world: 53,
+        x: 51200,
+        y: 102400,
+        stats: CharacterStats::new_wood(&tables),
+    };
+    pv.stats.bag.push(make_item(501, "Hồi thành phù (nhỏ)", crate::item::ITEM_GENRE_MAGIC));
+    pv.stats.bag.push(make_item(502, "Thiết Kiếm", crate::item::ITEM_GENRE_EQUIP));
+
+    let script = r#"
+function check_all(uid)
+    assert(GetItemName() == nil)
+    assert(GetItemName(0) == nil)
+    assert(GetItemName(9999) == nil)
+    assert(GetItemName(uid) == "Hồi thành phù (nhỏ)")
+    assert(GetItemName(502) == "Thiết Kiếm")
+
+    assert(GetItemParam(uid) == 0)
+    assert(GetItemParam(uid, 0) == 0)
+    assert(GetItemParam(uid, 7) == 0)
+    assert(GetItemParam(uid, 1) == 0)
+
+    -- Equipment (genre == 0) must be rejected by SetSpecItemParam (`0x081378d3`).
+    assert(SetSpecItemParam(502, 1, 7) == 0)
+    assert(GetItemParam(502, 1) == 0)
+
+    -- Invalid args / param bounds must return 0.
+    assert(SetSpecItemParam(uid, 1) == 0)
+    assert(SetSpecItemParam(uid, 0, 5) == 0)
+    assert(SetSpecItemParam(uid, 7, 5) == 0)
+    assert(SetSpecItemParam(9999, 1, 5) == 0)
+
+    -- Valid magicscript write + readback across slots 1..6.
+    assert(SetSpecItemParam(uid, 1, 42) == 1)
+    assert(SetSpecItemParam(uid, 6, 999) == 1)
+    assert(GetItemParam(uid, 1) == 42)
+    assert(GetItemParam(uid, 6) == 999)
+    return 1
+end
+
+function sync_missing()
+    SyncItem(9999)
+end
+
+function sync_owned(uid)
+    SyncItem(uid)
+end
+"#;
+
+    let st = LuaState::new().expect("lua state");
+    register_jx_api(&st);
+
+    let o1 = run_loaded_script(
+        &st, &root, &tables, &loaded_worlds, "test_item_param_942", script, "check_all", 501, &mut pv, true,
+    ).unwrap();
+    assert_eq!(o1.return_int, Some(1));
+    assert!(!o1.bag_changed, "SetSpecItemParam alone does not trigger SyncItem");
+    assert_eq!(pv.stats.bag[0].ma_levels, [42, 0, 0, 0, 0, 999]);
+    assert_eq!(pv.stats.bag[1].ma_levels, [0; 6]);
+
+    let o_miss = run_loaded_script(
+        &st, &root, &tables, &loaded_worlds, "test_item_param_942", script, "sync_missing", 0, &mut pv, false,
+    ).unwrap();
+    assert!(!o_miss.bag_changed, "SyncItem on unowned uid must not mark bag_changed");
+
+    let o_sync = run_loaded_script(
+        &st, &root, &tables, &loaded_worlds, "test_item_param_942", script, "sync_owned", 501, &mut pv, false,
+    ).unwrap();
+    assert!(o_sync.bag_changed, "SyncItem on owned uid must mark bag_changed");
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn townportal_s_and_l_real_scripts_count_warp_and_remove_942() {
+    let root = DataRoot::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server")).unwrap();
+    let tables = PlayerTables::load(&root);
+    let catalog = crate::item::ItemCatalog::load(&root);
+    let loaded_worlds = HashMap::from([(53, (51200, 102400)), (195, (10000, 20000))]);
+    let mut snap = LuaWorldSnapshot::default();
+    snap.revive_positions.insert((53, 19), (51200, 102400));
+    let _guard = push_world_snapshot(snap);
+
+    for (particular, script, max_uses) in [
+        (1082u16, r"\script\item\townportal_s.lua", 100i16),
+        (1083u16, r"\script\item\townportal_l.lua", 1000i16),
+    ] {
+        let mut pv = ScriptPlayerView {
+            name: "Thiếu hiệp".into(),
+            team: Default::default(),
+            world: 195,
+            x: 10000,
+            y: 20000,
+            stats: CharacterStats::new_wood(&tables),
+        };
+        pv.stats.rev_pos = (53, 19);
+        let item = catalog
+            .make_lua_item(crate::item::ITEM_GENRE_MAGIC, 1, particular, 1, 0, 777)
+            .expect("townportal item in magicscript.txt");
+        pv.stats.bag.push(item);
+
+        // 1. Out of combat (`fight_state == 0`): refused, param stays 0.
+        pv.stats.fight_state = 0;
+        let o0 = run_script_with_arg(&root, &tables, &loaded_worlds, script, "main", 777, &mut pv).unwrap();
+        assert_eq!(o0.return_int, Some(1));
+        assert_eq!(o0.warped, None);
+        assert_eq!(pv.stats.bag[0].ma_levels[0], 0);
+        assert!(o0.messages.iter().any(|m| m.contains("không thể sử dụng")));
+
+        // 2. First use in combat: increments param -> 1, syncs bag, warps to town (53, 51200, 102400).
+        pv.stats.fight_state = 1;
+        let o1 = run_script_with_arg(&root, &tables, &loaded_worlds, script, "main", 777, &mut pv).unwrap();
+        assert_eq!(o1.return_int, Some(1));
+        assert!(o1.bag_changed, "{script}: SyncItem must mark bag_changed");
+        assert_eq!(o1.warped, Some((53, 51200, 102400)));
+        assert_eq!((pv.world, pv.x, pv.y), (53, 51200, 102400));
+        assert_eq!(pv.stats.fight_state, 0);
+        assert_eq!(pv.stats.bag.len(), 1);
+        assert_eq!(pv.stats.bag[0].ma_levels[0], 1);
+        assert!(
+            o1.messages.iter().any(|m| m.contains(&(max_uses - 1).to_string())),
+            "{script}: expected remaining uses message, got {:?}",
+            o1.messages
+        );
+
+        // 3. Final use (`max_uses - 1` -> `max_uses`): removes item via RemoveItemByIndex & still warps.
+        pv.world = 195;
+        pv.x = 10000;
+        pv.y = 20000;
+        pv.stats.fight_state = 1;
+        pv.stats.bag[0].ma_levels[0] = max_uses - 1;
+        let o_last = run_script_with_arg(&root, &tables, &loaded_worlds, script, "main", 777, &mut pv).unwrap();
+        assert_eq!(o_last.return_int, Some(1));
+        assert!(o_last.bag_changed);
+        assert_eq!(o_last.warped, Some((53, 51200, 102400)));
+        assert!(pv.stats.bag.is_empty(), "{script}: item must be removed on final use");
+        assert!(
+            o_last.messages.iter().any(|m| m.contains(&max_uses.to_string())),
+            "{script}: expected exhausted message, got {:?}",
+            o_last.messages
+        );
+    }
+}
+
+mod kunlun_journey;

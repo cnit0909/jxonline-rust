@@ -900,3 +900,22 @@ Dùng thêm `--check` để kiểm tra. Script đổi lời gọi cấp kỹ nă
 
 Sau khi chuẩn bị dữ liệu, chạy `python3 scripts/sync_emei_disciple.py data/server`.
 Dùng `--check` để kiểm tra lời thoại sau cửa thứ ba.
+
+### Kiếm Các (5, 6, 19, 43) (#364)
+
+`python3 scripts/sync_kiem_cac_maps.py <client SHXT 2006> <server 6.0>`
+đồng bộ địa hình và hình ảnh từ client, vùng NPC/vật thể/trap từ server.
+Nếu server có `package.ini`, công cụ dùng `pak-export map` để đọc `maps.pak`.
+Dùng `--check` để kiểm tra đăng ký map, vùng và cấp quái. Chạy lại giữ nguyên
+file đích đã có. Dữ liệu thực nằm ngoài Git.
+
+Client SHXT hiện có không chứa các script khu vực cần đồng bộ. Nguồn server
+6.0 cung cấp các cây script `script/tay_bac_nam_khu/kiem_cac_tay_bac/kinh_hoang_dong_me_cung`
+(5 trap chiều ra/nối động của map 5), `script/tay_bac_nam_khu/kiem_cac_tay_bac/toa_van_dong_me_cung`
+(5 trap chiều ra/nối động của map 6), `script/tay_nam_bac_khu/kiem_cac_tay_nam`,
+`script/trung_nguyen_bac_khu/kiem_cac_trung_nguyen` và các trap liên kết
+trong Thành Đô và Thiên Tâm động được liệt kê tại `INCOMING` / `REQUIRED`.
+Script mới được chuyển sang UTF-8 có BOM. Đủ 2 chiều cho mọi lối liên kết
+(`11 ↔ 19`, `42 ↔ 43`, `19 ↔ 5`, `43 ↔ 6`, `5 ↔ 6`, nội bộ `6 ↔ 6`); lối từ
+Kiếm Các Tây Bắc (3) sang Kinh Hoàng động (5) đi qua Kim Quang động (map 4,
+thuộc #240, ngoài phạm vi đồng bộ).

@@ -194,6 +194,7 @@ impl<'a> BotClient<'a> {
                 DialogState::Branches(options.iter().map(|(_, callback)| callback.clone()).collect())
             }
             Some(ActiveDialog::GiveItem { ok_cb, .. }) => DialogState::GiveItems(ok_cb.clone()),
+            Some(ActiveDialog::AskNumber { .. }) => DialogState::Page,
             Some(ActiveDialog::Module(_)) => DialogState::Admin,
         })
         .unwrap_or(DialogState::Closed)

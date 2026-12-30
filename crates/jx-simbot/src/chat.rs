@@ -1,7 +1,7 @@
 //! Lightweight Vietnamese template chat engine for simbots (zero LLM/HTTP).
 
 /// Social context for picking a Vietnamese template line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChatContext {
     Sell,
     Buy,
@@ -20,6 +20,35 @@ pub struct ChatVars<'a> {
     pub price: &'a str,
     pub player: &'a str,
     pub map: &'a str,
+}
+
+/// Owned variant of [`ChatVars`] for sending chat requests to a background worker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatVarsOwned {
+    pub item: String,
+    pub price: String,
+    pub player: String,
+    pub map: String,
+}
+
+impl ChatVarsOwned {
+    pub fn from_vars(vars: &ChatVars<'_>) -> Self {
+        Self {
+            item: vars.item.to_string(),
+            price: vars.price.to_string(),
+            player: vars.player.to_string(),
+            map: vars.map.to_string(),
+        }
+    }
+
+    pub fn as_vars(&self) -> ChatVars<'_> {
+        ChatVars {
+            item: &self.item,
+            price: &self.price,
+            player: &self.player,
+            map: &self.map,
+        }
+    }
 }
 
 const SELL_TEMPLATES: &[&str] = &[

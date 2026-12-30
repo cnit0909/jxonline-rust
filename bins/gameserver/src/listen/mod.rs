@@ -52,6 +52,12 @@ pub(crate) enum ActiveDialog {
         script: String,
         ok_cb: String,
     },
+    AskNumber {
+        script: String,
+        callback: String,
+        min: i32,
+        max: i32,
+    },
 }
 
 pub(crate) struct Role {
@@ -611,6 +617,10 @@ impl Role {
             world_stat: self.stats.world_stat,
             mate_name: self.stats.mate_name.clone(),
             chat_forbidden: self.stats.chat_forbidden,
+            disabled_use_town_p: self.stats.disabled_use_town_p,
+            disabled_use_heart: self.stats.disabled_use_heart,
+            disabled_stall: self.stats.disabled_stall,
+            logout_rv: self.stats.logout_rv,
             social: self.stats.social.clone(),
             cash: self.stats.cash,
             fight_state: self.stats.fight_state,
@@ -812,6 +822,12 @@ impl Role {
         stats.waypoints = data.waypoints.clone();
         stats.set_mate_name(&data.mate_name);
         stats.chat_forbidden = data.chat_forbidden;
+        stats.restore_disabled_func_flags(
+            data.disabled_use_town_p,
+            data.disabled_use_heart,
+            data.disabled_stall,
+        );
+        stats.logout_rv = data.logout_rv;
         stats.social = data.social.clone();
         stats.tong_name = data.tong_name.clone();
         stats.tong_figure = data.tong_figure;
@@ -864,7 +880,13 @@ impl Role {
             && obstacles
                 .get(&(data.world, rx, ry))
                 .is_some_and(|g| !jx_data::is_blocked_at(g, cell, dx, dy));
-        let (mut world_id, mut x, mut y) = if pos_valid {
+        let (mut world_id, mut x, mut y) = if data.logout_rv {
+            // `KPlayer::Load` (`0x080d8a90`): `pBaseInfo->cUseRevive != 0` spawns at
+            // `m_sLoginRevivalPos` (`default_spawn`) in non-combat state (`fight_state = 0`).
+            stats.fight_state = 0;
+            stats.logout_rv = false;
+            default_spawn
+        } else if pos_valid {
             (data.world, data.x, data.y)
         } else {
             default_spawn
@@ -874,6 +896,7 @@ impl Role {
             world_id = default_spawn.0;
             x = default_spawn.1;
             y = default_spawn.2;
+            stats.fight_state = 0;
             stats.life = stats.life_max;
             stats.mana = stats.mana_max;
             stats.stamina = stats.stamina_max;

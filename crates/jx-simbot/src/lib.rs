@@ -17,6 +17,7 @@ pub mod companion_store;
 pub mod companion_support;
 pub mod economy;
 pub mod events;
+pub mod llm_chat;
 pub mod lod;
 pub mod model;
 pub mod schedule;
@@ -29,12 +30,16 @@ pub use activities::{
 pub use auto_preset::{
     default_preset_for_faction, resolve_archetype_preset, select_next_skill, FactionAutoPreset,
 };
-pub use chat::{ChatContext, ChatVars, TemplateChatEngine};
+pub use chat::{ChatContext, ChatVars, ChatVarsOwned, TemplateChatEngine};
 pub use chatter::{ChatEventsConfig, EventChat, News};
 pub use config::{
     ActivitiesConfig, ArchetypeConfig, BlockedOptionRule, ConfigError, DaTauConfig, EconomyConfig,
-    GoldenBossConfig, PldConfig, QuestsConfig, SimbotConfig, StallAnchor, StallCatalogItem, StallsConfig,
-    TongKimConfig, TrainMapBand,
+    GoldenBossConfig, LlmChatConfig, PldConfig, QuestsConfig, SimbotConfig, StallAnchor,
+    StallCatalogItem, StallsConfig, TongKimConfig, TrainMapBand,
+};
+pub use llm_chat::{
+    build_shxt_prompt, sanitize_llm_line, ChatProvider, ChatProviderStats, LlmChatProvider,
+    LlmError, TemplateChatProvider,
 };
 pub use economy::{
     pick_greeting, pick_stall_position, price_with_variance, EconomyPolicy, OptionFilter,

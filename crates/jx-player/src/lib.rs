@@ -267,6 +267,9 @@ pub struct SkillDef {
     pub state_special_id: u16,
     pub is_aura: bool,
     pub is_exp_skill: bool,
+    /// `Skills.txt` `WeaponSkill` (`KSkill::IsWeaponSkill`, `vptr[0x14]` `0x08107ee0`).
+    /// Skipped alongside `is_exp_skill` in `KSkillList::ClearSkillLevel` (`0x080fdbc0`).
+    pub weapon_skill: bool,
     /// `Skills.txt` `SkillCostType`: `0` = Mana, `1` = Stamina, `2` = Life (`KNpc::Cost` `0x080903f0`).
     pub skill_cost_type: u8,
     /// `Skills.txt` `CostValue` (`KSkill::GetSkillCost` `0x08107e70`).
@@ -1497,6 +1500,12 @@ pub struct PlayerTables {
 
 /// `TASKVALUE_REPUTE` in `KTaskFuns.h`: the saved task value that holds the reputation.
 pub const TASK_REPUTE: i32 = 100;
+/// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`) / `SetDisabledFuncFlag` (`0x080c0720`) task slot (`0x87`).
+pub const TASK_DISABLED_FUNC_FLAG: i32 = 135;
+pub const DISABLED_FUNC_TEAM: i32 = 0x0000_0400;
+pub const DISABLED_FUNC_STALL: i32 = 0x0000_0800;
+pub const DISABLED_FUNC_TOWN_P: i32 = 0x0010_0000;
+pub const DISABLED_FUNC_HEART: i32 = 0x0020_0000;
 pub const MAX_LEVEL: i32 = 200;
 /// `PLAYER_LEVEL_ADD_ATTRIBUTE`
 const ATTR_POINTS_PER_LEVEL: i32 = 5;
@@ -1715,6 +1724,7 @@ impl PlayerTables {
                 let state_special_id = tab.get_int(row, "StateSpecialId", 0).max(0) as u16;
                 let is_aura = tab.get_int(row, "IsAura", 0) != 0;
                 let is_exp_skill = tab.get_int(row, "IsExpSkill", 0) != 0;
+                let weapon_skill = tab.get_int(row, "WeaponSkill", 0) != 0;
                 let skill_cost_type = tab.get_int(row, "SkillCostType", 0).clamp(0, u8::MAX as i32) as u8;
                 let cost_value = tab.get_int(row, "CostValue", 0);
                 let series = tab.get_int(row, "Series", -1);
@@ -1799,6 +1809,7 @@ impl PlayerTables {
                         state_special_id,
                         is_aura,
                         is_exp_skill,
+                        weapon_skill,
                         do_hurt,
                         skill_cost_type,
                         cost_value,
@@ -2315,8 +2326,13 @@ pub struct CharacterStats {
     /// Timed life recovery from healing missiles (269 Băng Tâm Trái Ảnh).
     pub life_replenish: crate::replenish::LifeReplenish,
     /// True while Town Portal (`Thổ Địa Phù`) is disabled (e.g. inside Đảo Tẩy Tủy `242..=248`).
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0010_0000`.
     pub disabled_use_town_p: bool,
-    /// `KPlayer::GetDisabledFuncFlag` bit `0x0400`: blocks `CreateTeam` / `InviteAdd`.
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0020_0000`: blocks `Tâm Tâm Tương Ánh Phù`.
+    pub disabled_use_heart: bool,
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0000_0800`: blocks player stall (bày sạp).
+    pub disabled_stall: bool,
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0000_0400`: blocks `CreateTeam` / `InviteAdd`.
     pub disabled_team: bool,
     /// Active player `KTimerTaskFun` id (0 = none).
     pub timer_task_id: u32,
@@ -2554,6 +2570,8 @@ impl CharacterStats {
             passive_bonuses: Vec::new(),
             life_replenish: Default::default(),
             disabled_use_town_p: false,
+            disabled_use_heart: false,
+            disabled_stall: false,
             disabled_team: false,
             timer_task_id: 0,
             timer_rest_frames: 0,
@@ -2572,12 +2590,73 @@ impl CharacterStats {
         }
     }
 
+    /// Lv 1 starter for any Five-Elements series (`0..=4`) using `BASE_STATS[series]`.
+    pub fn new_for_series(series: u8, sex: i32, tables: &PlayerTables) -> Self {
+        let s = (series as usize).min(4);
+        let [str_, dex, vit, eng] = BASE_STATS[s];
+        let mut st = Self::new_wood(tables);
+        st.series = s as u8;
+        st.sex = sex;
+        st.strength = str_;
+        st.dexterity = dex;
+        st.vitality = vit;
+        st.energy = eng;
+        st
+    }
+
+    /// Mirrors `KPlayer::SetDisabledFuncFlag` (`0x080c0720`, Task 135 bitfield).
+    pub fn set_disabled_func_bit(&mut self, bit: i32, disabled: bool) {
+        match bit {
+            DISABLED_FUNC_TEAM => self.disabled_team = disabled,
+            DISABLED_FUNC_STALL => self.disabled_stall = disabled,
+            DISABLED_FUNC_TOWN_P => self.disabled_use_town_p = disabled,
+            DISABLED_FUNC_HEART => self.disabled_use_heart = disabled,
+            _ => {}
+        }
+        let mut mask = self.tasks.get(&TASK_DISABLED_FUNC_FLAG).copied().unwrap_or(0);
+        if disabled {
+            mask |= bit;
+        } else {
+            mask &= !bit;
+        }
+        if mask == 0 {
+            self.tasks.remove(&TASK_DISABLED_FUNC_FLAG);
+        } else {
+            self.tasks.insert(TASK_DISABLED_FUNC_FLAG, mask);
+        }
+    }
+
+    /// Synchronizes `disabled_*` booleans from saved `RoleData` flags and Task 135 bits.
+    pub fn restore_disabled_func_flags(
+        &mut self,
+        town_p: bool,
+        heart: bool,
+        stall: bool,
+    ) {
+        let mask = self.tasks.get(&TASK_DISABLED_FUNC_FLAG).copied().unwrap_or(0);
+        self.disabled_use_town_p = town_p || (mask & DISABLED_FUNC_TOWN_P) != 0;
+        self.disabled_use_heart = heart || (mask & DISABLED_FUNC_HEART) != 0;
+        self.disabled_stall = stall || (mask & DISABLED_FUNC_STALL) != 0;
+        self.disabled_team = self.disabled_team || (mask & DISABLED_FUNC_TEAM) != 0;
+        let mut synced = mask;
+        if self.disabled_use_town_p { synced |= DISABLED_FUNC_TOWN_P; }
+        if self.disabled_use_heart { synced |= DISABLED_FUNC_HEART; }
+        if self.disabled_stall { synced |= DISABLED_FUNC_STALL; }
+        if self.disabled_team { synced |= DISABLED_FUNC_TEAM; }
+        if synced != 0 {
+            self.tasks.insert(TASK_DISABLED_FUNC_FLAG, synced);
+        }
+    }
+
     pub fn is_basic_attack(skill_id: u16) -> bool {
         matches!(skill_id, 1 | 2 | 53)
     }
 
-    /// Authentic Kingsoft weapon code (`-1` unarmed, `detail * 100 + particular` when equipped).
+    /// Authentic Kingsoft weapon code (`-1` unarmed or inactive weapon, `detail * 100 + particular` when equipped & active).
     pub fn equipped_weapon_code(&self) -> i32 {
+        if !self.is_equip_slot_active(2) {
+            return -1;
+        }
         match &self.equipped[2] {
             None => -1,
             Some(w) => (w.detail as i32) * 100 + (w.particular as i32),
@@ -2818,11 +2897,35 @@ impl CharacterStats {
         }
     }
 
-    /// True when the player wears every distinct unbroken piece of any Hoàng Kim set
-    /// (`m_nActiveAllEquip != -1` in `KItemList::GetEquipEnhance` `0x08078f20`).
-    pub fn has_full_gold_set(&self) -> bool {
+    fn item_meets_static_requirements(&self, item: &ItemInstance) -> bool {
+        if self.level < item.req_level {
+            return false;
+        }
+        if let Some(req_series) = item.req_series {
+            if self.series != req_series {
+                return false;
+            }
+        }
+        if let Some(req_sex) = item.req_sex {
+            if self.sex != req_sex as i32 {
+                return false;
+            }
+        }
+        if let Some(req_fac) = item.req_faction {
+            if faction_id_from_str(&self.faction) != Some(req_fac) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn has_full_gold_set_with_mask(&self, mask: &[bool; 11]) -> bool {
         let mut counts: Vec<(u16, u8, Vec<u16>)> = Vec::new();
-        for item in self.equipped.iter().flatten() {
+        for (slot, item_opt) in self.equipped.iter().enumerate() {
+            if !mask[slot] {
+                continue;
+            }
+            let Some(item) = item_opt else { continue };
             if item.is_broken() || item.gold_set_id == 0 || item.gold_set_total == 0 || item.gold_id == 0 {
                 continue;
             }
@@ -2844,10 +2947,7 @@ impl CharacterStats {
         false
     }
 
-    /// Count how many hidden attributes (`0..=3`) on worn `slot` are unlocked via Five Elements,
-    /// or all 3 for EVERY worn unbroken slot when wearing a complete Hoàng Kim set
-    /// (`KItemList::GetEquipEnhance` `0x08078f20`).
-    pub fn equip_active_count(&self, slot: usize) -> u8 {
+    fn equip_active_count_with_mask(&self, slot: usize, mask: &[bool; 11]) -> u8 {
         let Some(item) = self.equipped.get(slot).and_then(Option::as_ref) else {
             return 0;
         };
@@ -2855,15 +2955,22 @@ impl CharacterStats {
             return 0;
         }
         // `KItemList::GetEquipEnhance` (`0x08078f20`, `0x08078f42..0x08078f4a` / `0x08078f69..0x08078f6f`):
-        // horse slot (`itempart_horse == 10`) always returns 3 before reading `ms_ActivedEquip`.
+        // horse slot (`itempart_horse == 10`) always returns 3 before reading `ms_ActivedEquip`,
+        // even while unmounted (`compute_equip_bonuses` skips slot 10 when `!self.horse`).
         if slot == 10 {
-            return 3;
+            return if self.item_meets_static_requirements(item) { 3 } else { 0 };
         }
-        if self.has_full_gold_set() {
+        if slot >= mask.len() || !mask[slot] {
+            return 0;
+        }
+        if self.has_full_gold_set_with_mask(mask) {
             return 3;
         }
         let mut count = u8::from(accrues(self.series, item.series));
         for &act_slot in &ACTIVATED_BY[slot] {
+            if !mask[act_slot] {
+                continue;
+            }
             if let Some(other) = self.equipped.get(act_slot).and_then(Option::as_ref) {
                 if !other.is_broken() && accrues(other.series, item.series) {
                     count += 1;
@@ -2873,9 +2980,12 @@ impl CharacterStats {
         count
     }
 
-    pub fn compute_equip_bonuses(&self) -> EquipBonuses {
-        let mut b = EquipBonuses::default();
-        let equipped_weapon = self.equipped[2].as_ref().filter(|w| !w.is_broken());
+    /// Least fixed-point mask of equipped slots whose `EnoughAttrib` (`0x080775d0`) requirements
+    /// are satisfied by current base stats + bonuses from already-active equipment.
+    /// Prevents circular self-bootstrapping while allowing stat-granting gear chains, and
+    /// automatically deactivates worn gear whose `req_str/dex/vit/eng` become unmet after respec.
+    pub fn active_equip_mask(&self) -> [bool; 11] {
+        let mut eligible = [false; 11];
         for (slot, item_opt) in self.equipped.iter().enumerate() {
             if slot == 10 && !self.horse {
                 continue;
@@ -2884,7 +2994,87 @@ impl CharacterStats {
             if item.is_broken() {
                 continue;
             }
-            let active = self.equip_active_count(slot) as usize;
+            if self.item_meets_static_requirements(item) {
+                eligible[slot] = true;
+            }
+        }
+        let mut active = [false; 11];
+        loop {
+            let (mut str_b, mut dex_b, mut vit_b, mut eng_b) = (0i32, 0i32, 0i32, 0i32);
+            for (slot, item_opt) in self.equipped.iter().enumerate() {
+                if !active[slot] {
+                    continue;
+                }
+                let Some(item) = item_opt else { continue };
+                let hidden = self.equip_active_count_with_mask(slot, &active) as usize;
+                for (idx, line) in item.magic.iter().enumerate() {
+                    if item.detail != 10 && (idx & 1) == 1 && (idx >> 1) >= hidden {
+                        continue;
+                    }
+                    match line.attr_id {
+                        97 => str_b += line.val,
+                        98 => dex_b += line.val,
+                        99 => vit_b += line.val,
+                        100 => eng_b += line.val,
+                        _ => {}
+                    }
+                }
+            }
+            let mut changed = false;
+            for (slot, item_opt) in self.equipped.iter().enumerate() {
+                if !eligible[slot] || active[slot] {
+                    continue;
+                }
+                let Some(item) = item_opt else { continue };
+                if (item.req_str <= 0 || self.strength + str_b >= item.req_str)
+                    && (item.req_dex <= 0 || self.dexterity + dex_b >= item.req_dex)
+                    && (item.req_vit <= 0 || self.vitality + vit_b >= item.req_vit)
+                    && (item.req_eng <= 0 || self.energy + eng_b >= item.req_eng)
+                {
+                    active[slot] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        active
+    }
+
+    pub fn is_equip_slot_active(&self, slot: usize) -> bool {
+        slot < 11 && self.active_equip_mask()[slot]
+    }
+
+    /// True when the player wears every distinct active unbroken piece of any Hoàng Kim set
+    /// (`m_nActiveAllEquip != -1` in `KItemList::GetEquipEnhance` `0x08078f20`).
+    pub fn has_full_gold_set(&self) -> bool {
+        self.has_full_gold_set_with_mask(&self.active_equip_mask())
+    }
+
+    /// Count how many hidden attributes (`0..=3`) on worn `slot` are unlocked via Five Elements,
+    /// or all 3 for EVERY worn active unbroken slot when wearing a complete Hoàng Kim set
+    /// (`KItemList::GetEquipEnhance` `0x08078f20`).
+    pub fn equip_active_count(&self, slot: usize) -> u8 {
+        self.equip_active_count_with_mask(slot, &self.active_equip_mask())
+    }
+
+    pub fn compute_equip_bonuses(&self) -> EquipBonuses {
+        let mut b = EquipBonuses::default();
+        let mask = self.active_equip_mask();
+        let weapon_code = if mask[2] {
+            self.equipped[2]
+                .as_ref()
+                .map_or(-1, |w| (w.detail as i32) * 100 + (w.particular as i32))
+        } else {
+            -1
+        };
+        for (slot, item_opt) in self.equipped.iter().enumerate() {
+            if !mask[slot] {
+                continue;
+            }
+            let Some(item) = item_opt else { continue };
+            let active = self.equip_active_count_with_mask(slot, &mask) as usize;
             b.base_min_dmg += item.min_dmg;
             b.base_max_dmg += item.max_dmg.max(item.min_dmg);
             b.base_defense += item.defense;
@@ -2951,8 +3141,7 @@ impl CharacterStats {
                     126 => {
                         // Mirrors `KNpcAttribModify::AddPhysicsDamageP` (`jx_linux_y` `0x080b18a0` / `minhphung:153`):
                         // `param3.abs()`: 6=all, 7=range, 8=melee, 9=unarmed, 0..=5=specific melee particular.
-                        let weapon = equipped_weapon.map_or(-1, |_| self.equipped_weapon_code());
-                        if weapon_matches_add_physics_damage_p(line.param3, weapon) {
+                        if weapon_matches_add_physics_damage_p(line.param3, weapon_code) {
                             b.dmg_pct += line.val;
                         }
                     }
@@ -3034,10 +3223,7 @@ impl CharacterStats {
             b.return_res_p += ab.return_res_p;
             b.fatally_strike_res += ab.fatally_strike_res;
             if ab.add_physics_dmg_p != 0
-                && weapon_matches_add_physics_damage_p(
-                    ab.add_physics_dmg_weapon,
-                    self.equipped_weapon_code(),
-                )
+                && weapon_matches_add_physics_damage_p(ab.add_physics_dmg_weapon, weapon_code)
             {
                 b.dmg_pct += ab.add_physics_dmg_p;
             }
@@ -3047,11 +3233,12 @@ impl CharacterStats {
         b
     }
 
-    /// True when wielding a non-broken ranged weapon (`detail == 1`: phi tiêu, phi đao, tụ tiễn).
+    /// True when wielding an active, non-broken ranged weapon (`detail == 1`: phi tiêu, phi đao, tụ tiễn).
     pub fn has_ranged_weapon(&self) -> bool {
-        self.equipped[2]
-            .as_ref()
-            .is_some_and(|w| !w.is_broken() && w.detail == 1)
+        self.is_equip_slot_active(2)
+            && self.equipped[2]
+                .as_ref()
+                .is_some_and(|w| !w.is_broken() && w.detail == 1)
     }
 
     pub fn damage_min(&self) -> i32 {
@@ -4726,7 +4913,7 @@ impl CharacterStats {
         }
         if delta < 0 {
             let free = self.skill_points;
-            let refund = self.reset_skill_levels();
+            let refund = self.reset_skill_levels(tables);
             if self.attr_points < ATTR_POINTS_PER_LEVEL * -delta {
                 self.reset_stats(tables);
             }
@@ -4740,13 +4927,33 @@ impl CharacterStats {
         true
     }
 
-    /// `KSkillList::ClearSkillLevel`: every skill but the basic attacks stays learned at level 0.
-    /// Returns the sum of the levels.
-    pub fn reset_skill_levels(&mut self) -> i32 {
+    /// `KSkillList::ClearSkillLevel` (`0x080fdbc0`, called by `LuaRollBackSkills` `0x0812bff0`):
+    /// resets learned skill levels to `0` EXCEPT `IsWeaponSkill()` (`vptr[0x14]`, `0x08107ee0`)
+    /// and `IsExpSkill()` (`vptr[0x9]`, `0x08107eb0`, e.g. 9x proficiency skills).
+    /// Preserves learned entries and 9x `exp`, purges buff/aura/passive state of reset skills,
+    /// recalculates derived bonuses, and returns the sum of refunded levels.
+    pub fn reset_skill_levels(&mut self, tables: &PlayerTables) -> i32 {
         let mut sum: i32 = 0;
-        for s in self.skills.iter_mut().filter(|s| !Self::is_basic_attack(s.id)) {
-            sum = sum.saturating_add(s.level.max(0));
-            s.level = 0;
+        let mut reset_ids: Vec<u16> = Vec::new();
+        for s in &mut self.skills {
+            let skip = Self::is_basic_attack(s.id)
+                || tables
+                    .skill_def(s.id)
+                    .is_some_and(|d| d.weapon_skill || d.is_exp_skill);
+            if skip {
+                continue;
+            }
+            if s.level > 0 {
+                sum = sum.saturating_add(s.level);
+                s.level = 0;
+            }
+            reset_ids.push(s.id);
+        }
+        if !reset_ids.is_empty() {
+            self.skill_states.retain(|st| !reset_ids.contains(&st.skill_id));
+            self.aura_bonuses.retain(|(id, _)| !reset_ids.contains(id));
+            self.passive_bonuses.retain(|(id, _, _)| !reset_ids.contains(id));
+            self.recalc_equip_bonuses(tables);
         }
         sum
     }
@@ -4794,17 +5001,24 @@ impl CharacterStats {
             }
         }
         self.attr_points -= amount;
+        self.recalc_equip_bonuses(tables);
         Ok(())
     }
 
-    /// Lua `AddStrg`/`AddDex`/`AddVit`/`AddEng` signed stat adjustment (used by Đảo Tẩy Tủy `DoClearPropCore`
-    /// with negative deltas to refund `attr_points`, and positive deltas to allocate free `attr_points`).
+    /// Lua `AddStrg`/`AddDex`/`AddVit`/`AddEng` signed stat adjustment (`KPlayer::AddBaseStrength`
+    /// `0x080c3ae0` & siblings):
+    /// - Rejects `delta > self.attr_points` without partial spend (`0x080c3afc`).
+    /// - Negative `delta` refunds exact `actual` back into `attr_points` (used by `DoClearPropCore`).
+    /// - Recalculates equipment activation & derived stats (`KPlayer::UpdataCurData` `0x080c3610`).
     pub fn adjust_stat_delta(&mut self, kind: StatKind, delta: i32, tables: &PlayerTables) -> i32 {
         if delta == 0 {
             return 0;
         }
         let actual = if delta > 0 {
-            delta.min(self.attr_points.max(0))
+            if delta > self.attr_points {
+                return 0;
+            }
+            delta
         } else {
             let cur = match kind {
                 StatKind::Strength => self.strength,
@@ -4824,18 +5038,23 @@ impl CharacterStats {
             StatKind::Dexterity => self.dexterity += actual,
             StatKind::Vitality => {
                 self.vitality += actual;
-                self.life_max = (self.life_max + growth.life_per_vitality * actual).max(1);
-                self.stamina_max = (self.stamina_max + growth.stamina_per_vitality * actual).max(1);
-                self.life = self.life.min(self.life_max);
-                self.stamina = self.stamina.min(self.stamina_max);
+                let base_life =
+                    (self.life_max - self.equip_hp_bonus + growth.life_per_vitality * actual).max(1);
+                let base_sp =
+                    (self.stamina_max - self.equip_sp_bonus + growth.stamina_per_vitality * actual)
+                        .max(1);
+                self.life_max = (base_life + self.equip_hp_bonus).max(1);
+                self.stamina_max = (base_sp + self.equip_sp_bonus).max(1);
             }
             StatKind::Energy => {
                 self.energy += actual;
-                self.mana_max = (self.mana_max + growth.mana_per_energy * actual).max(1);
-                self.mana = self.mana.min(self.mana_max);
+                let base_mp =
+                    (self.mana_max - self.equip_mp_bonus + growth.mana_per_energy * actual).max(1);
+                self.mana_max = (base_mp + self.equip_mp_bonus).max(1);
             }
         }
         self.attr_points = (self.attr_points - actual).max(0);
+        self.recalc_equip_bonuses(tables);
         actual
     }
 
@@ -8887,5 +9106,175 @@ end
 
         st.set_mate_name("");
         assert_eq!(st.mate_name, "");
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn rollback_skill_preserves_weapon_and_exp_skills_and_clears_bonuses_845() {
+        let Some(tables) = load_tables() else { return };
+        let mut st = CharacterStats::new_for_series(0, 0, &tables);
+        st.set_level(90, &tables);
+
+        // Verify `Skills.txt` metadata for basic weapon attacks and 9x IsExpSkill.
+        assert!(tables.skill_def(1).is_some_and(|d| d.weapon_skill));
+        assert!(tables.skill_def(53).is_some_and(|d| d.weapon_skill));
+        assert!(tables.skill_def(318).is_some_and(|d| d.is_exp_skill && !d.weapon_skill));
+        assert!(tables.skill_def(14).is_some_and(|d| !d.is_exp_skill && !d.weapon_skill));
+
+        st.learn_magic(14, 15);  // Hàng Long Bất Vũ (active non-exp)
+        st.learn_magic(10, 12);  // Kim Cang Phục Ma (active non-exp)
+        st.learn_magic(20, 10);  // Sư Tử Hống / passive/buff skill
+        st.learn_magic(318, 18); // Đạt Ma Độ Giang (9x IsExpSkill)
+        if let Some(sk) = st.skills.iter_mut().find(|s| s.id == 318) {
+            sk.exp = 77_777;
+        }
+        // Attach skill-derived timed state + aura bonus + passive bonus + item buff (440 Tiên Thảo Lộ).
+        st.apply_skill_state(20, 10, 1800);
+        st.apply_skill_state(440, 1, 3600);
+        st.set_aura_bonus(20, AuraStateBonus { add_def: 150, life_max_pct: 20, ..Default::default() });
+        st.passive_bonuses.push((10, 12, AuraStateBonus { rphy: 15, ..Default::default() }));
+        st.recalc_equip_bonuses(&tables);
+        let hp_with_buff = st.life_max;
+
+        let refunded = st.reset_skill_levels(&tables);
+        // Only non-weapon, non-exp skills (14 + 10 + 20 = 15 + 12 + 10 = 37) are refunded.
+        assert_eq!(refunded, 37);
+        assert_eq!(st.have_magic(14), 0);
+        assert_eq!(st.have_magic(10), 0);
+        assert_eq!(st.have_magic(20), 0);
+        // Basic weapon skills stay untouched.
+        assert_eq!(st.have_magic(1), 1);
+        assert_eq!(st.have_magic(53), 1);
+        // 9x IsExpSkill preserves BOTH level and exp!
+        let sk9x = st.skills.iter().find(|s| s.id == 318).expect("318 learned");
+        assert_eq!(sk9x.level, 18);
+        assert_eq!(sk9x.exp, 77_777);
+        // Skill-derived states/auras/passives cleared; item buff 440 preserved.
+        assert!(!st.has_skill_state(20));
+        assert!(st.has_skill_state(440));
+        assert!(st.aura_bonuses.is_empty());
+        assert!(st.passive_bonuses.is_empty());
+        assert!(st.life_max < hp_with_buff, "aura life_max_pct must be removed on reset");
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn adjust_stat_delta_deactivates_unmet_gear_and_conserves_points_845() {
+        let Some(tables) = load_tables() else { return };
+        let mut st = CharacterStats::new_for_series(0, 0, &tables);
+        st.set_level(80, &tables);
+        let total_attr = |s: &CharacterStats| s.strength + s.dexterity + s.vitality + s.energy + s.attr_points;
+        let expected_total = total_attr(&st);
+
+        // Allocate Str to 120 so heavy weapon & armor meet req_str.
+        st.add_stat(StatKind::Strength, 85, &tables).unwrap(); // 35 + 85 = 120
+        assert_eq!(total_attr(&st), expected_total);
+
+        let mut weapon = jx_item::ItemInstance {
+            uid: 1001,
+            name: "Đại Đao".into(),
+            genre: ITEM_GENRE_EQUIP,
+            count: 1,
+            detail: 0,
+            particular: 1,
+            series: 0,
+            level: 6,
+            req_level: 50,
+            req_sex: None,
+            req_str: 100,
+            req_dex: 0,
+            req_vit: 0,
+            req_eng: 0,
+            req_series: None,
+            req_faction: None,
+            quality: 1,
+            min_dmg: 40,
+            max_dmg: 80,
+            defense: 0,
+            attack_rating_pct: 0,
+            durability: 100,
+            max_durability: 100,
+            width: 1,
+            height: 3,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            gold_id: 0,
+            ma_levels: [0; 6],
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+            base_price: 0,
+            price: 0,
+            obj_idx: 0,
+            icon: String::new(),
+            magic: vec![jx_item::MagicLine { attr_id: 85, val: 200, param3: 0 }],
+            magic_times: Vec::new(),
+        };
+        // Ring giving +20 Str with req_str = 0 (enables stat-chain testing).
+        let mut ring = weapon.clone();
+        ring.uid = 1002;
+        ring.name = "Giới Chỉ Lực".into();
+        ring.detail = 3;
+        ring.particular = 0;
+        ring.req_str = 0;
+        ring.min_dmg = 0;
+        ring.max_dmg = 0;
+        ring.magic = vec![jx_item::MagicLine { attr_id: 97, val: 20, param3: 0 }];
+
+        // Self-bootstrapping armor: req_str = 60 and grants +30 Str itself.
+        let mut self_boot = weapon.clone();
+        self_boot.uid = 1003;
+        self_boot.name = "Giáp Tự Kích".into();
+        self_boot.detail = 2;
+        self_boot.particular = 0;
+        self_boot.req_str = 60;
+        self_boot.min_dmg = 0;
+        self_boot.max_dmg = 0;
+        self_boot.defense = 120;
+        self_boot.magic = vec![jx_item::MagicLine { attr_id: 97, val: 30, param3: 0 }];
+
+        st.equipped[2] = Some(weapon.clone());
+        st.equipped[3] = Some(self_boot);
+        st.equipped[5] = Some(ring);
+        st.recalc_equip_bonuses(&tables);
+        assert!(st.is_equip_slot_active(2));
+        assert!(st.is_equip_slot_active(3));
+        assert!(st.is_equip_slot_active(5));
+        assert_eq!(st.equipped_weapon_code(), 1);
+        let hp_active = st.life_max;
+        let dmg_active = st.damage_min();
+        let def_active = st.defense();
+
+        // Respec Str back to base 35: base 35 + ring(+20) = 55 < 60 (self_boot must NOT self-bootstrap!) and < 100 (weapon).
+        let actual = st.adjust_stat_delta(StatKind::Strength, 35 - st.strength, &tables);
+        assert_eq!(actual, -85);
+        assert_eq!(st.strength, 35);
+        assert_eq!(total_attr(&st), expected_total);
+        assert!(st.is_equip_slot_active(5), "ring with req_str=0 stays active");
+        assert!(!st.is_equip_slot_active(3), "self-bootstrapping armor must deactivate at eff_str 55 < 60");
+        assert!(!st.is_equip_slot_active(2), "weapon req_str=100 must deactivate");
+        assert_eq!(st.equipped_weapon_code(), -1, "inactive weapon behaves as unarmed");
+        assert_eq!(st.life_max, hp_active - 200);
+        assert!(st.damage_min() < dmg_active);
+        assert!(st.defense() < def_active);
+
+        // Positive delta exceeding attr_points is rejected without partial spend (`0x080c3afc`).
+        let over = st.attr_points + 10;
+        assert_eq!(st.adjust_stat_delta(StatKind::Strength, over, &tables), 0);
+        assert_eq!(total_attr(&st), expected_total);
+
+        // Add +5 Str (base 40 + ring 20 = 60) -> armor activates (+30 Str -> eff 90, still < 100 weapon).
+        st.add_stat(StatKind::Strength, 5, &tables).unwrap();
+        assert!(st.is_equip_slot_active(3));
+        assert!(!st.is_equip_slot_active(2));
+
+        // Add +10 Str (base 50 + ring 20 + armor 30 = 100) -> weapon activates via chain!
+        st.add_stat(StatKind::Strength, 10, &tables).unwrap();
+        assert!(st.is_equip_slot_active(2));
+        assert_eq!(st.equipped_weapon_code(), 1);
+        assert_eq!(st.life_max, hp_active);
+        assert_eq!(total_attr(&st), expected_total);
+        let _ = &mut weapon;
     }
 }

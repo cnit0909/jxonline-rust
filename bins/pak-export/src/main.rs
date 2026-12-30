@@ -568,6 +568,11 @@ fn static_files() -> Vec<(&'static str, u8)> {
         (r"\Ui\ChatPics.ini", CLIENT),
         (r"\Ui\船鳍配置.lua", CLIENT),
         (r"\Ui\Default\小地图颜色.ini", CLIENT),
+        (r"\spr\ui3\npc\series0.spr", CLIENT),
+        (r"\spr\ui3\npc\series1.spr", CLIENT),
+        (r"\spr\ui3\npc\series2.spr", CLIENT),
+        (r"\spr\ui3\npc\series3.spr", CLIENT),
+        (r"\spr\ui3\npc\series4.spr", CLIENT),
     ];
     for name in [
         "minebase.txt",
@@ -1845,9 +1850,17 @@ fn export_map() -> Result<(), String> {
         let v_jpg = format!(r"\maps\{rel_folder}24.jpg");
         let v_folder = format!(r"\maps\{rel_folder}");
 
-        let wor_bytes = catalog
-            .read(&v_wor)?
-            .ok_or_else(|| format!("{v_wor} missing from pak"))?;
+        let wor_bytes = match catalog.read(&v_wor)? {
+            Some(bytes) => bytes,
+            None => {
+                eprintln!("{v_wor}: client missing, trying server pak");
+                match server_catalog.as_mut() {
+                    Some(server) => server.read(&v_wor)?,
+                    None => None,
+                }
+                .ok_or_else(|| format!("{v_wor} missing from client and server paks"))?
+            }
+        };
         write_side(&out_root, "client", &v_wor, &wor_bytes)?;
         write_side(&out_root, "server", &v_wor, &wor_bytes)?;
 
@@ -1881,6 +1894,7 @@ fn export_map() -> Result<(), String> {
         let mut sprite_names: HashSet<String> = HashSet::new();
         let mut cells_ok = 0u32;
         let mut server_cells = 0u32;
+        let mut fallback_cells = 0u32;
         for y in top..=bottom {
             for x in left..=right {
                 if let Some(server) = server_catalog.as_mut() {
@@ -1893,12 +1907,27 @@ fn export_map() -> Result<(), String> {
                 let vc = format!(r"{v_folder}\v_{y:03}\{x:03}_Region_C.dat");
                 let bytes = match catalog.read(&vc)? {
                     Some(b) => Some(b),
-                    None => match alt_v_folder.as_deref() {
-                        Some(alt) => {
-                            let alt_vc = format!(r"{alt}\v_{y:03}\{x:03}_Region_C.dat");
-                            catalog.read(&alt_vc)?
+                    None => {
+                        let alternate = match alt_v_folder.as_deref() {
+                            Some(alt) => {
+                                let alt_vc = format!(r"{alt}\v_{y:03}\{x:03}_Region_C.dat");
+                                catalog.read(&alt_vc)?
+                            }
+                            None => None,
+                        };
+                        match alternate {
+                            Some(bytes) => Some(bytes),
+                            None => match server_catalog.as_mut() {
+                                Some(server) => {
+                                    let bytes = server.read(&vc)?;
+                                    if bytes.is_some() {
+                                        fallback_cells += 1;
+                                    }
+                                    bytes
+                                }
+                                None => None,
+                            },
                         }
-                        None => None,
                     },
                 };
                 if let Some(bytes) = bytes {
@@ -1910,6 +1939,9 @@ fn export_map() -> Result<(), String> {
             }
         }
 
+        if fallback_cells > 0 {
+            eprintln!("map {id_str}: {fallback_cells} client regions from server pak (missing in client)");
+        }
         let mut names: Vec<String> = sprite_names.into_iter().collect();
         names.sort();
         let (mut spr_existing, mut spr_written, mut spr_missing) = (0u32, 0u32, Vec::new());

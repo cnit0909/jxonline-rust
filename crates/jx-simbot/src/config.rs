@@ -64,6 +64,7 @@ pub struct SimbotConfig {
     pub pk_ai_enabled: bool,
     pub event_log: EventLogConfig,
     pub chat_events: ChatEventsConfig,
+    pub llm: LlmChatConfig,
     pub quests: QuestsConfig,
     pub economy: EconomyConfig,
     pub train_maps: Vec<TrainMapBand>,
@@ -89,6 +90,7 @@ impl Default for SimbotConfig {
             pk_ai_enabled: false,
             event_log: EventLogConfig::default(),
             chat_events: ChatEventsConfig::default(),
+            llm: LlmChatConfig::default(),
             quests: QuestsConfig::default(),
             economy: EconomyConfig::default(),
             train_maps: Vec::new(),
@@ -162,11 +164,74 @@ impl SimbotConfig {
         if self.quests.stuck_minutes == 0 || self.quests.da_tau.types.iter().any(|t| !(1..=6).contains(t)) {
             return Err(ConfigError::Invalid("quests.stuck_minutes must be > 0 and quests.da_tau.types within 1..=6".to_string()));
         }
+        self.llm.validate()?;
         self.economy.validate()?;
         for band in &self.train_maps {
             band.validate()?;
         }
         self.stalls.validate()?;
+        Ok(())
+    }
+}
+
+/// Optional OpenAI-compatible LLM chat configuration (e.g. local Qwen via Ollama/vLLM/llama.cpp).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct LlmChatConfig {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub model: String,
+    pub api_key_env: String,
+    pub timeout_ms: u64,
+    pub max_requests_per_min: u32,
+    pub cache_size: usize,
+}
+
+impl Default for LlmChatConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: "http://127.0.0.1:11434/v1/chat/completions".to_string(),
+            model: "qwen2.5:3b".to_string(),
+            api_key_env: "SIMBOT_LLM_API_KEY".to_string(),
+            timeout_ms: 1500,
+            max_requests_per_min: 30,
+            cache_size: 64,
+        }
+    }
+}
+
+impl LlmChatConfig {
+    /// Validate invariants when LLM chat is enabled.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let endpoint = self.endpoint.trim();
+        if let Err(err) = crate::llm_chat::validate_http_endpoint(endpoint) {
+            return Err(ConfigError::Invalid(format!("llm.endpoint ({endpoint}): {err}")));
+        }
+        if self.model.trim().is_empty() {
+            return Err(ConfigError::Invalid(
+                "llm.model must not be empty when llm.enabled is true".to_string(),
+            ));
+        }
+        if self.timeout_ms < 50 {
+            return Err(ConfigError::Invalid(format!(
+                "llm.timeout_ms ({}) must be >= 50",
+                self.timeout_ms
+            )));
+        }
+        if self.max_requests_per_min == 0 {
+            return Err(ConfigError::Invalid(
+                "llm.max_requests_per_min must be > 0".to_string(),
+            ));
+        }
+        if self.cache_size == 0 {
+            return Err(ConfigError::Invalid(
+                "llm.cache_size must be > 0".to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -537,8 +602,49 @@ mod tests {
             .join("../../data/simbot/config.example.json");
         let cfg = SimbotConfig::load_from_path(&path).unwrap();
         assert!(!cfg.enabled);
+        assert!(!cfg.llm.enabled);
+        assert_eq!(cfg.llm.model, "qwen2.5:3b");
+        assert_eq!(cfg.llm.max_requests_per_min, 30);
+        assert_eq!(cfg.llm.cache_size, 64);
         assert_eq!(cfg.economy.scam_confirm_chance, 0.05);
         assert_eq!(cfg.train_maps.len(), 9);
+    }
+
+    #[test]
+    fn llm_config_defaults_and_validation() {
+        let cfg = SimbotConfig::from_json_str(r#"{}"#).unwrap();
+        assert!(!cfg.llm.enabled);
+        assert_eq!(cfg.llm.timeout_ms, 1500);
+        assert_eq!(cfg.llm.max_requests_per_min, 30);
+        assert_eq!(cfg.llm.cache_size, 64);
+
+        let valid = r#"{
+            "llm": {
+                "enabled": true,
+                "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+                "model": "qwen2.5:1.5b",
+                "api_key_env": "MY_KEY",
+                "timeout_ms": 200,
+                "max_requests_per_min": 10,
+                "cache_size": 16
+            }
+        }"#;
+        assert!(SimbotConfig::from_json_str(valid).is_ok());
+
+        for bad in [
+            r#"{"llm":{"enabled":true,"endpoint":"ftp://127.0.0.1/v1"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"https://127.0.0.1/v1/chat/completions"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"http://"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"http://127.0.0.1:notaport/v1"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"http://127.0.0.1:8080/v1 chat"}}"#,
+            r#"{"llm":{"enabled":true,"model":"   "}}"#,
+            r#"{"llm":{"enabled":true,"timeout_ms":0}}"#,
+            r#"{"llm":{"enabled":true,"timeout_ms":49}}"#,
+            r#"{"llm":{"enabled":true,"max_requests_per_min":0}}"#,
+            r#"{"llm":{"enabled":true,"cache_size":0}}"#,
+        ] {
+            assert!(SimbotConfig::from_json_str(bad).is_err(), "should fail: {bad}");
+        }
     }
 
     #[test]

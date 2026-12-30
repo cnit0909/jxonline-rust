@@ -1222,6 +1222,63 @@ fn handle_test_tool(world: &World, call: &Call) -> String {
             }
             None => "fail test_tool_gold_set\n".to_string(),
         },
+        "than_hanh_phu" => {
+            let uid = next_uid(world);
+            let mut item = world
+                .item_catalog
+                .make_lua_item(ITEM_GENRE_MAGIC, 1, 1266, 1, 0, uid)
+                .unwrap_or_else(|| ItemInstance {
+                    uid,
+                    name: "Thần Hành Phù".to_string(),
+                    genre: ITEM_GENRE_MAGIC,
+                    count: 1,
+                    detail: 1,
+                    particular: 1266,
+                    series: 0,
+                    level: 1,
+                    req_level: 1,
+                    req_sex: None,
+                    req_str: 0,
+                    req_dex: 0,
+                    req_vit: 0,
+                    req_eng: 0,
+                    req_series: None,
+                    req_faction: None,
+                    quality: 0,
+                    price: 0,
+                    icon: r"\spr\item\special\obj_townportal.spr".to_string(),
+                    obj_idx: 38,
+                    min_dmg: 0,
+                    max_dmg: 0,
+                    defense: 0,
+                    attack_rating_pct: 0,
+                    durability: -1,
+                    max_durability: 0,
+                    width: 1,
+                    height: 1,
+                    grid_x: u8::MAX,
+                    grid_y: u8::MAX,
+                    grid_tab: 0,
+                    gold_id: 0,
+                    ma_levels: [0; 6],
+                    gold_set_id: 0,
+                    gold_set_total: 0,
+                    magic_level_sum: 0,
+                    base_price: 0,
+                    magic: Vec::new(),
+                    magic_times: Vec::new(),
+                });
+            item.price = 0;
+            if role.stats.add_to_bag(item).is_err() {
+                "msg Hành trang không đủ chỗ nhận Thần Hành Phù!\nfail bag_full\n".to_string()
+            } else {
+                changed = true;
+                format!(
+                    "msg Đã nhận [Thần Hành Phù] vào hành trang.\n{}ok test_tool than_hanh_phu\n",
+                    role.stats.inv_lines()
+                )
+            }
+        }
         "boss" => {
             let (msg, ch, news) = spawn_gold_boss(role, world, BossTier::Small, None);
             changed = ch;

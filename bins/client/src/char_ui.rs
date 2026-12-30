@@ -500,13 +500,15 @@ pub fn cover_bg_node(win_w: f32, win_h: f32, img_w: f32, img_h: f32) -> Node {
 
 pub fn sync_cover_bg_images(
     win: Query<&Window>,
+    ui_scale: Res<bevy::ui::UiScale>,
     mut q: Query<(&CoverBgImage, &mut Node)>,
 ) {
     let Some(w) = win.iter().next() else {
         return;
     };
-    let win_w = w.width().max(1.0);
-    let win_h = w.height().max(1.0);
+    let ui = ui_scale.0.max(0.1);
+    let win_w = (w.width() / ui).max(1.0);
+    let win_h = (w.height() / ui).max(1.0);
     for (bg, mut node) in &mut q {
         let scale = (win_w / bg.img_w.max(1.0)).max(win_h / bg.img_h.max(1.0));
         let target_w = bg.img_w * scale;
@@ -1043,6 +1045,8 @@ pub fn sync_char_screen_lifecycle(
     if wanted && (!char_ui.spawned || char_q.is_empty()) {
         let (win_w, win_h) =
             win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((1920.0, 1080.0));
+        let ui = crate::pregame_ui::stage_scale(win_w, win_h);
+        let (win_w, win_h) = (win_w / ui, win_h / ui);
         spawn_char_screen(&mut commands, &assets, win_w, win_h);
         char_ui.spawned = true;
     } else if !wanted && (char_ui.spawned || !char_q.is_empty()) {

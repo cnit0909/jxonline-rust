@@ -27,6 +27,11 @@ const LEVEL_FOCUS_OWNER: KeyboardFocusOwner = KeyboardFocusOwner::Custom("compan
 pub const PANEL_W: f32 = 272.0;
 pub const PANEL_H: f32 = 292.0;
 const PANEL_H_RECRUIT: f32 = 448.0;
+
+/// Title bar region (left of the `"Đóng"` close button) is draggable.
+pub fn is_bare_at(p: Vec2) -> bool {
+    p.x >= 0.0 && p.x < PANEL_W - 58.0 && p.y >= 0.0 && p.y < 32.0
+}
 const COMP_ROWS: usize = 6;
 const MIN_LEVEL: i32 = 1;
 const MAX_LEVEL: i32 = 200;
@@ -384,7 +389,7 @@ fn sync_companion_mirror(
 }
 
 #[derive(Component)]
-struct CompanionRoot;
+pub struct CompanionRoot;
 
 #[derive(Component, Clone, Copy)]
 enum CompBtn {
@@ -607,7 +612,7 @@ fn spawn(mut commands: Commands) {
                                 BorderColor::all(BORDER_GOLD),
                             ))
                             .with_children(|t| {
-                                t.spawn((CompToggleText(i), text_node("ON", UiFont::SM_F32, TEXT_GREEN, Align::Center).0, Node::default()));
+                                t.spawn((CompToggleText(i), text_node("Bật", UiFont::SM_F32, TEXT_GREEN, Align::Center).0, Node::default()));
                             });
                         });
                     }
@@ -1075,7 +1080,7 @@ fn sync_ui(
     }
     for (tt, mut txt) in &mut toggle_txt_q {
         if let Some(entry) = state.list.get(scroll + tt.0) {
-            let (label, color) = if entry.active { ("ON", TEXT_GREEN) } else { ("OFF", TEXT_MUTED) };
+            let (label, color) = if entry.active { ("Bật", TEXT_GREEN) } else { ("Tắt", TEXT_MUTED) };
             txt.set_if_neq(BitmapText::label(label.to_string(), UiFont::SM_F32, color));
         }
     }
@@ -1153,5 +1158,18 @@ mod tests {
         assert_eq!(s.confirm_delete_id, Some(4));
         assert!(s.request_delete(4));
         assert_eq!(s.confirm_delete_id, None);
+    }
+
+    #[test]
+    fn is_bare_at_excludes_close_button_and_body() {
+        assert!(is_bare_at(Vec2::new(40.0, 14.0)));
+        assert!(is_bare_at(Vec2::new(PANEL_W - 60.0, 14.0)));
+        // Close button spans x = 216..260 (PANEL_W - 56..PANEL_W - 12).
+        assert!(!is_bare_at(Vec2::new(PANEL_W - 56.0, 14.0)));
+        assert!(!is_bare_at(Vec2::new(PANEL_W - 34.0, 14.0)));
+        assert!(!is_bare_at(Vec2::new(PANEL_W - 20.0, 14.0)));
+        // Body area below title bar is interactive, not draggable.
+        assert!(!is_bare_at(Vec2::new(60.0, 40.0)));
+        assert!(!is_bare_at(Vec2::new(-1.0, 14.0)));
     }
 }

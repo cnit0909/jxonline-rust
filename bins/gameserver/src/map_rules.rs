@@ -49,8 +49,8 @@ impl MapRules {
     /// Sets what the rules of the map forbid to a character that comes back into the game there.
     pub fn apply(&self, map: i32, stats: &mut CharacterStats) {
         let rule = self.0.get(&map).copied().unwrap_or_default();
-        stats.disabled_team = rule.no_team;
-        stats.disabled_use_town_p = rule.no_town_portal;
+        stats.disabled_team |= rule.no_team;
+        stats.disabled_use_town_p |= rule.no_town_portal;
     }
 
     /// The rules of the pack `jx`, for tests that do not open a pack.
