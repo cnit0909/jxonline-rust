@@ -724,6 +724,8 @@ pub fn build_map_filler_role(
 
     (role.world, role.x, role.y) = spawn_at;
     role.stats.set_fight_state(1);
+    // 75% Luyện công (0), 25% Chiến đấu (1) so players can test both PK modes.
+    role.stats.pk_mode = if mix64(seed ^ 0x504B_4D4F) % 4 == 0 { 1 } else { 0 };
     let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, &mut role);
     role.is_simbot = true;
     // Zero farmable drops on PvP or PvE death (`pk.rs::settle`).

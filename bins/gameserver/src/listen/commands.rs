@@ -4418,6 +4418,11 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     };
     let struck = if is_pure_curse {
         target.last_combat_tick = now;
+        if target.is_simbot && !attacker.is_simbot {
+            target
+                .pending_events
+                .push(format!("bot_pvp_hit {attacker_name} {now}"));
+        }
         Some(crate::combat::HitResult {
             dmg: 0,
             elem: "phys",

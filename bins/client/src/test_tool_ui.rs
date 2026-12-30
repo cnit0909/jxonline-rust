@@ -70,11 +70,17 @@ impl TestToolTab {
     }
 }
 
+const MAP_BOT_PRESETS: [usize; 5] = [0, 4, 6, 8, 10];
+const MAX_MAP_BOTS_Y: usize = 30;
+
 #[derive(Resource, Clone, Debug)]
 pub struct TestToolState {
     pub open: bool,
     pub tab: TestToolTab,
     pub faction_idx: usize,
+    pub map_bots_y: usize,
+    pub map_bots_active: usize,
+    pub map_bots_queried: bool,
     pub dirty: bool,
     pub status: String,
 }
@@ -85,6 +91,9 @@ impl Default for TestToolState {
             open: false,
             tab: TestToolTab::Character,
             faction_idx: 0,
+            map_bots_y: 0,
+            map_bots_active: 0,
+            map_bots_queried: false,
             dirty: true,
             status: String::new(),
         }
@@ -100,6 +109,9 @@ impl TestToolState {
 
     pub fn toggle(&mut self) {
         self.open = !self.open;
+        if self.open {
+            self.map_bots_queried = false;
+        }
         self.dirty = true;
     }
 
@@ -108,6 +120,27 @@ impl TestToolState {
             self.open = false;
             self.dirty = true;
         }
+    }
+
+    /// Consume server lines owned by the admin tool (`ok test_tool map_bots <Y> active=<N>`).
+    pub fn handle_line(&mut self, line: &str) -> bool {
+        if let Some(rest) = line.strip_prefix("ok test_tool map_bots ") {
+            let mut parts = rest.split_whitespace();
+            if let Some(y) = parts.next().and_then(|v| v.parse::<usize>().ok()) {
+                self.map_bots_y = y.min(MAX_MAP_BOTS_Y);
+                if let Some(active) = parts
+                    .next()
+                    .and_then(|tok| tok.strip_prefix("active="))
+                    .and_then(|v| v.parse::<usize>().ok())
+                {
+                    self.map_bots_active = active;
+                }
+                self.map_bots_queried = true;
+                self.dirty = true;
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -131,6 +164,8 @@ pub enum TestToolBtn {
     GoldSet(u8),
     ThanHanhPhu,
     Warp(u32),
+    MapBotsDelta(i32),
+    MapBotsSet(usize),
     SpawnBoss,
 }
 
@@ -162,6 +197,11 @@ fn format_btn_cmd(btn: TestToolBtn, state: &TestToolState, current_level: i32) -
         TestToolBtn::GoldSet(idx) => Some(format!("test_tool gold_set {idx}")),
         TestToolBtn::ThanHanhPhu => Some("test_tool than_hanh_phu".to_string()),
         TestToolBtn::Warp(world_id) => Some(format!("map {world_id}")),
+        TestToolBtn::MapBotsDelta(d) => {
+            let next = (state.map_bots_y as i32 + d).clamp(0, MAX_MAP_BOTS_Y as i32) as usize;
+            Some(format!("test_tool map_bots {next}"))
+        }
+        TestToolBtn::MapBotsSet(y) => Some(format!("test_tool map_bots {}", y.min(MAX_MAP_BOTS_Y))),
         TestToolBtn::SpawnBoss => Some("test_tool boss".to_string()),
         TestToolBtn::Close | TestToolBtn::Tab(_) | TestToolBtn::CycleFaction => None,
     }
@@ -196,6 +236,12 @@ fn handle_test_tool_input(
     if !kb_busy && keys.just_pressed(KeyCode::F9) {
         state.toggle();
     }
+    if state.open && state.tab == TestToolTab::Map && !state.map_bots_queried {
+        state.map_bots_queried = true;
+        if let Some(net) = net.as_deref() {
+            let _ = net.tx.send("test_tool map_bots_status".to_string());
+        }
+    }
     if !state.open
         || !mouse.just_released(MouseButton::Left)
         || !pointer.allows_left(UiSurfaceKind::KitWindow)
@@ -213,6 +259,9 @@ fn handle_test_tool_input(
             TestToolBtn::Tab(t) => {
                 if state.tab != t {
                     state.tab = t;
+                    if t == TestToolTab::Map {
+                        state.map_bots_queried = false;
+                    }
                     state.dirty = true;
                 }
             }
@@ -486,6 +535,25 @@ fn rebuild_test_tool_ui(
                                 spawn_tool_btn(r, name, TestToolBtn::Warp(wid), FLAT_BTN_BG, FLAT_BTN_BORDER);
                             }
                         });
+                        spawn_row(body, "Bot luyện (Y)", |r| {
+                            r.spawn(BitmapText::label(
+                                format!("Y={} (bật: {})", state.map_bots_y, state.map_bots_active),
+                                10.0,
+                                FLAT_TEXT_GOLD,
+                            ));
+                            spawn_tool_btn(r, "-1", TestToolBtn::MapBotsDelta(-1), FLAT_BTN_BG, FLAT_BTN_BORDER);
+                            spawn_tool_btn(r, "+1", TestToolBtn::MapBotsDelta(1), FLAT_BTN_BG, FLAT_BTN_BORDER);
+                            for preset in MAP_BOT_PRESETS {
+                                let active = state.map_bots_y == preset;
+                                spawn_tool_btn(
+                                    r,
+                                    preset.to_string(),
+                                    TestToolBtn::MapBotsSet(preset),
+                                    if active { FLAT_BTN_ACTIVE } else { FLAT_BTN_BG },
+                                    if active { FLAT_BTN_ACTIVE_BORDER } else { FLAT_BTN_BORDER },
+                                );
+                            }
+                        });
                     }
                     TestToolTab::Monster => {
                         spawn_row(body, "Boss HK", |r| {
@@ -535,6 +603,13 @@ mod tests {
         assert_eq!(format_btn_cmd(TestToolBtn::GoldSet(0), &s, 1), Some("test_tool gold_set 0".into()));
         assert_eq!(format_btn_cmd(TestToolBtn::ThanHanhPhu, &s, 1), Some("test_tool than_hanh_phu".into()));
         assert_eq!(format_btn_cmd(TestToolBtn::Warp(53), &s, 1), Some("map 53".into()));
+        assert_eq!(format_btn_cmd(TestToolBtn::MapBotsSet(6), &s, 1), Some("test_tool map_bots 6".into()));
+        assert_eq!(format_btn_cmd(TestToolBtn::MapBotsSet(99), &s, 1), Some("test_tool map_bots 30".into()));
+        s.map_bots_y = 6;
+        assert_eq!(format_btn_cmd(TestToolBtn::MapBotsDelta(-1), &s, 1), Some("test_tool map_bots 5".into()));
+        assert_eq!(format_btn_cmd(TestToolBtn::MapBotsDelta(1), &s, 1), Some("test_tool map_bots 7".into()));
+        assert!(s.handle_line("ok test_tool map_bots 8 active=7"));
+        assert_eq!((s.map_bots_y, s.map_bots_active), (8, 7));
         assert_eq!(format_btn_cmd(TestToolBtn::SpawnBoss, &s, 1), Some("test_tool boss".into()));
     }
 

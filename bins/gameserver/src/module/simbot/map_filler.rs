@@ -10,20 +10,22 @@ use std::collections::{HashMap, HashSet};
 use jx_item::ITEM_GENRE_MEDICINE;
 use jx_simbot::companion_paths::companion_paths;
 use jx_simbot::{
-    ActivityKind, BotProfile, MapFillerConfig, SimbotConfig, MAX_MAP_FILLER_TARGET,
+    pick_map_filler_line, ActivityKind, BotProfile, MapFillerChatKind, MapFillerConfig,
+    SimbotConfig, MAX_MAP_FILLER_TARGET,
 };
 
 use crate::combat::{scene_dist, NpcInstance};
 use crate::listen::{Account, Role, World};
 
 use super::bot_card::{THAN_HANH_PHU_DETAIL, THAN_HANH_PHU_PARTICULAR};
-use super::client::{read_pending, BotClient, Reply};
+use super::client::{read_pending, BotClient, Reply, ServerLine};
 use super::life::{Act, Life, Me, Scene};
 use super::map_filler_build::{
     archetype_for_path, build_map_filler_role, compute_map_level, filler_account_key,
     is_map_filler_account, mix64, pick_unique_name, roll_bot_level, top_up_potions, GearTier,
     MAP_BOT_ID_START,
 };
+use super::pk_ai::PkTarget;
 use super::travel::{is_open, TravelStep};
 
 const SECOND: u64 = 18;
@@ -37,6 +39,10 @@ const MIN_TRAINING_MOBS: usize = 5;
 const DEAD_WAIT_TICKS: u64 = 5 * SECOND;
 /// Wait 4 seconds in town after reviving before using `Thần Hành Phù`.
 const TOWN_REST_TICKS: u64 = 4 * SECOND;
+/// Defensive PvP retaliation window (30 seconds).
+const PVP_RETALIATE_TICKS: u64 = 30 * SECOND;
+/// Maximum range (scene units) for PvP retaliation.
+const PVP_RETALIATE_RANGE: f64 = 600.0;
 /// Preferred minimum distance from real players / other fillers when picking a spawn cluster.
 const PREFERRED_SPREAD_DIST: f64 = 350.0;
 /// Decision cadence for active map-filler bots (every 2 ticks).
@@ -78,6 +84,7 @@ pub(crate) struct MapFillerBot {
     pub account: String,
     pub home_world: i32,
     pub home_spot: (i32, i32),
+    pub home_pk_mode: u8,
     pub path_id: String,
     pub gear_tier: GearTier,
     pub profile: BotProfile,
@@ -85,6 +92,51 @@ pub(crate) struct MapFillerBot {
     pub town_since: Option<u64>,
     pub talisman_fallback_armed: bool,
     pub next_drink: u64,
+    pub last_pvp_attacker: Option<(String, u64)>,
+    pub last_idle_chat: Option<u64>,
+    pub last_event_chat: Option<u64>,
+    pub pending_event_chat: Option<MapFillerChatKind>,
+}
+
+/// Check & record rate-limited near-chat eligibility.
+/// Returns `true` when the bot is allowed to speak now (and updates cooldown timestamps).
+pub fn allow_filler_chat(
+    kind: MapFillerChatKind,
+    map_id: i32,
+    now: u64,
+    cfg: &MapFillerConfig,
+    map_last_idle: &mut HashMap<i32, u64>,
+    bot_last_idle: &mut Option<u64>,
+    bot_last_event: &mut Option<u64>,
+) -> bool {
+    match kind {
+        MapFillerChatKind::Idle => {
+            let map_cd = cfg.map_chat_cooldown_secs.saturating_mul(SECOND);
+            let bot_cd = cfg.bot_chat_cooldown_secs.saturating_mul(SECOND);
+            if map_last_idle
+                .get(&map_id)
+                .is_some_and(|&last| now < last.saturating_add(map_cd))
+            {
+                return false;
+            }
+            if bot_last_idle.is_some_and(|last| now < last.saturating_add(bot_cd)) {
+                return false;
+            }
+            map_last_idle.insert(map_id, now);
+            *bot_last_idle = Some(now);
+            true
+        }
+        MapFillerChatKind::PtAccept
+        | MapFillerChatKind::PkHit
+        | MapFillerChatKind::ReturnMap => {
+            let ev_cd = cfg.event_chat_cooldown_secs.saturating_mul(SECOND);
+            if bot_last_event.is_some_and(|last| now < last.saturating_add(ev_cd)) {
+                return false;
+            }
+            *bot_last_event = Some(now);
+            true
+        }
+    }
 }
 
 struct PlannedFillerCmd {
@@ -99,6 +151,7 @@ pub(crate) struct MapFillerState {
     next_id: u32,
     pub bots: Vec<MapFillerBot>,
     pub map_grace: HashMap<i32, u64>,
+    map_last_idle_chat: HashMap<i32, u64>,
     map_level_cache: HashMap<i32, i32>,
     life: Life,
     last_reconcile_tick: u64,
@@ -120,6 +173,7 @@ impl MapFillerState {
             next_id: MAP_BOT_ID_START,
             bots: Vec::new(),
             map_grace: HashMap::new(),
+            map_last_idle_chat: HashMap::new(),
             map_level_cache: HashMap::new(),
             life: Life::default(),
             last_reconcile_tick: 0,
@@ -318,12 +372,14 @@ impl MapFillerState {
             profile.x = spot.0;
             profile.y = spot.1;
             profile.state = ActivityKind::Training;
+            let home_pk_mode = role.stats.pk_mode;
             built.push((
                 MapFillerBot {
                     bot_id,
                     account: filler_account_key(bot_id),
                     home_world: map_id,
                     home_spot: spot,
+                    home_pk_mode,
                     path_id: path.id.clone(),
                     gear_tier,
                     profile,
@@ -331,6 +387,10 @@ impl MapFillerState {
                     town_since: None,
                     talisman_fallback_armed: false,
                     next_drink: 0,
+                    last_pvp_attacker: None,
+                    last_idle_chat: None,
+                    last_event_chat: None,
+                    pending_event_chat: None,
                 },
                 role,
             ));
@@ -462,10 +522,52 @@ impl MapFillerState {
                         .map(|t| (k.clone(), t))
                 })
                 .collect();
-            let pk_targets = HashMap::new();
+            // Build defensive-only PvP target snapshot for bots currently retaliating against a real attacker.
+            let mut pk_targets: HashMap<String, PkTarget> = HashMap::new();
+            let mut pk_need_mode: HashMap<u32, u8> = HashMap::new();
+            for bot in &mut self.bots {
+                let Some(bot_role) = accounts.get(&bot.account).and_then(|a| a.role.as_ref()) else {
+                    continue;
+                };
+                if bot_role.stats.is_dead() || bot_role.stats.fight_state == 0 {
+                    continue;
+                }
+                if let Some((ref attacker_acct, hit_at)) = bot.last_pvp_attacker {
+                    if now > hit_at.saturating_add(PVP_RETALIATE_TICKS) {
+                        bot.last_pvp_attacker = None;
+                    } else if let Some(att_role) = accounts.get(attacker_acct).and_then(|a| a.role.as_ref()) {
+                        let same_map = att_role.world == bot_role.world;
+                        let in_range = same_map
+                            && !att_role.stats.is_dead()
+                            && att_role.stats.fight_state != 0
+                            && scene_dist(bot_role.x, bot_role.y, att_role.x, att_role.y) <= PVP_RETALIATE_RANGE;
+                        if in_range {
+                            if crate::pk::relation(bot_role, att_role, attacker_acct) == crate::pk::Relation::Enemy {
+                                pk_targets.insert(
+                                    bot.account.clone(),
+                                    PkTarget {
+                                        hash: crate::team::fnv1a(attacker_acct),
+                                        x: att_role.x,
+                                        y: att_role.y,
+                                    },
+                                );
+                            } else if !bot_role.stats.forbid_change_pk {
+                                // Switch to Đồ sát (2) purely to retaliate against the active attacker.
+                                pk_need_mode.insert(bot.bot_id, 2);
+                            }
+                        } else if att_role.stats.is_dead() || !same_map {
+                            bot.last_pvp_attacker = None;
+                        }
+                    } else {
+                        bot.last_pvp_attacker = None;
+                    }
+                }
+            }
+
             let squad_orders = HashMap::new();
             let party_allies = super::social::collect_party_allies(&accounts);
             let bands: Vec<jx_simbot::TrainMapBand> = Vec::new();
+            self.runtime_cfg.pk_ai_enabled = true;
             let scene = Scene {
                 world,
                 now,
@@ -498,13 +600,42 @@ impl MapFillerState {
                 else {
                     continue;
                 };
-                let _lines = read_pending(role, &world.player_tables);
+                let lines = read_pending(role, &world.player_tables);
+                let mut accept_invite: Option<u32> = None;
+                for line in &lines {
+                    if let ServerLine::Other(text) = line {
+                        if let Some(rest) = text.strip_prefix("bot_pvp_hit ") {
+                            let mut parts = rest.split_whitespace();
+                            if let Some(attacker) = parts.next() {
+                                let hit_tick = parts.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(now);
+                                bot.last_pvp_attacker = Some((attacker.to_string(), hit_tick));
+                                bot.pending_event_chat = Some(MapFillerChatKind::PkHit);
+                            }
+                        } else if let Some(rest) = text.strip_prefix("team_invited ") {
+                            if role.team_id == 0 {
+                                if let Some(inviter_id) = rest.split_whitespace().next().and_then(|v| v.parse::<u32>().ok()) {
+                                    accept_invite = Some(inviter_id);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(inviter_id) = accept_invite {
+                    bot.pending_event_chat = Some(MapFillerChatKind::PtAccept);
+                    cmds.push(PlannedFillerCmd {
+                        bot_id: bot.bot_id,
+                        account: bot.account.clone(),
+                        cmd: format!("team_reply {inviter_id} 1"),
+                    });
+                    continue;
+                }
 
                 // 1. Dead: wait briefly then send `revive`.
                 if role.stats.is_dead() {
                     let since = *bot.dead_since.get_or_insert(now);
                     bot.town_since = None;
                     bot.talisman_fallback_armed = false;
+                    bot.last_pvp_attacker = None;
                     self.life.travel.stop(bot.bot_id);
                     if now >= since + DEAD_WAIT_TICKS {
                         cmds.push(PlannedFillerCmd {
@@ -547,6 +678,7 @@ impl MapFillerState {
                     if bot.talisman_fallback_armed {
                         bot.talisman_fallback_armed = false;
                         bot.town_since = None;
+                        bot.pending_event_chat = Some(MapFillerChatKind::ReturnMap);
                         let old_world = role.world;
                         let spot = pick_spawn_spot(world, bot.home_world, &npcs, &[], now ^ u64::from(bot.bot_id));
                         bot.home_spot = spot;
@@ -608,6 +740,7 @@ impl MapFillerState {
                 if bot.town_since.is_some() {
                     self.life.travel.stop(bot.bot_id);
                     bot.home_spot = (role.x, role.y);
+                    bot.pending_event_chat = Some(MapFillerChatKind::ReturnMap);
                 }
                 bot.dead_since = None;
                 bot.town_since = None;
@@ -626,7 +759,48 @@ impl MapFillerState {
                     }
                 }
 
-                // 4. Grinding combat + buffs/auras + gentle patrol around `home_spot`.
+                // 4. Rate-limited event reaction near-chat (PT accept / PK hit / return).
+                if let Some(kind) = bot.pending_event_chat.take() {
+                    if allow_filler_chat(
+                        kind,
+                        role.world,
+                        now,
+                        &self.config,
+                        &mut self.map_last_idle_chat,
+                        &mut bot.last_idle_chat,
+                        &mut bot.last_event_chat,
+                    ) {
+                        let line = pick_map_filler_line(kind, now ^ u64::from(bot.bot_id));
+                        cmds.push(PlannedFillerCmd {
+                            bot_id: bot.bot_id,
+                            account: bot.account.clone(),
+                            cmd: format!("say near {line}"),
+                        });
+                        continue;
+                    }
+                }
+
+                // 5. Defensive PK retaliation (never initiates unprovoked attacks).
+                if let Some(&mode) = pk_need_mode.get(&bot.bot_id) {
+                    cmds.push(PlannedFillerCmd {
+                        bot_id: bot.bot_id,
+                        account: bot.account.clone(),
+                        cmd: format!("pk {mode}"),
+                    });
+                    continue;
+                }
+                if bot.last_pvp_attacker.is_none()
+                    && role.stats.pk_mode != bot.home_pk_mode
+                    && !role.stats.forbid_change_pk
+                {
+                    cmds.push(PlannedFillerCmd {
+                        bot_id: bot.bot_id,
+                        account: bot.account.clone(),
+                        cmd: format!("pk {}", bot.home_pk_mode),
+                    });
+                    continue;
+                }
+
                 bot.profile.world = role.world;
                 bot.profile.x = role.x;
                 bot.profile.y = role.y;
@@ -637,6 +811,57 @@ impl MapFillerState {
                     role,
                     pace: DECISION_PACE,
                 };
+                if pk_targets.contains_key(&bot.account) {
+                    let act = self.life.pk_fight(&scene, &mut me);
+                    if let Act::Cmd(cmd) = act {
+                        cmds.push(PlannedFillerCmd {
+                            bot_id: bot.bot_id,
+                            account: bot.account.clone(),
+                            cmd,
+                        });
+                        continue;
+                    }
+                }
+
+                // 6. Party follow and ally heal/buff/aura support when in a player's party.
+                if me.role.team_id != 0 {
+                    let act = self.life.party(&scene, &mut me);
+                    if let Act::Cmd(cmd) = act {
+                        cmds.push(PlannedFillerCmd {
+                            bot_id: bot.bot_id,
+                            account: bot.account.clone(),
+                            cmd,
+                        });
+                        continue;
+                    }
+                }
+
+                // 7. Occasional idle Vietnamese SHXT near-chat when a real player is on the map.
+                if real_worlds.contains(&me.role.world)
+                    && (now + u64::from(bot.bot_id) * 7) % (30 * SECOND) < DECISION_PACE
+                    && allow_filler_chat(
+                        MapFillerChatKind::Idle,
+                        me.role.world,
+                        now,
+                        &self.config,
+                        &mut self.map_last_idle_chat,
+                        &mut bot.last_idle_chat,
+                        &mut bot.last_event_chat,
+                    )
+                {
+                    let line = pick_map_filler_line(
+                        MapFillerChatKind::Idle,
+                        mix64(now ^ u64::from(bot.bot_id)),
+                    );
+                    cmds.push(PlannedFillerCmd {
+                        bot_id: bot.bot_id,
+                        account: bot.account.clone(),
+                        cmd: format!("say near {line}"),
+                    });
+                    continue;
+                }
+
+                // 8. Grinding combat + buffs/auras + gentle patrol around `home_spot`.
                 if let Act::Cmd(cmd) = self.life.hunt_map_filler(&scene, &mut me, bot.home_spot) {
                     cmds.push(PlannedFillerCmd {
                         bot_id: bot.bot_id,
@@ -806,6 +1031,27 @@ pub fn tick(world: &World, now: u64) {
         let hash = crate::team::fnv1a(&acct);
         crate::listen::push_to_world_others(world, &acct, old_world, &format!("pleave {hash}\n"));
     }
+    // Auto-accept any pending team invites targeting map-filler bots even if `SimbotHost` is disabled.
+    if now % 4 == 0 {
+        let pending: Vec<(String, String)> = world
+            .teams
+            .lock()
+            .expect("teams")
+            .pending_simbot_invites()
+            .into_iter()
+            .filter(|(bot_key, _)| is_map_filler_account(bot_key))
+            .collect();
+        for (bot_key, inviter) in pending {
+            let reply = format!("team_reply {} 1", crate::team::fnv1a(&inviter));
+            let res = BotClient::new(world, &bot_key).act(&reply);
+            if res.is_ok() {
+                let mut st = super::lock_map_filler(world);
+                if let Some(bot) = st.bots.iter_mut().find(|b| b.account == bot_key) {
+                    bot.pending_event_chat = Some(MapFillerChatKind::PtAccept);
+                }
+            }
+        }
+    }
     if cmds.is_empty() {
         return;
     }
@@ -851,6 +1097,30 @@ mod tests {
         assert!(!update_grace_timer(&mut grace, 70, 0, true, 600, grace_ticks));
         assert!(update_grace_timer(&mut grace, 70, 0, true, 600 + grace_ticks, grace_ticks));
         assert!(!grace.contains_key(&70));
+    }
+
+    #[test]
+    fn chat_cooldown_enforces_map_bot_and_event_limits() {
+        let cfg = MapFillerConfig::default();
+        let mut map_last = HashMap::new();
+        let mut bot1_idle = None;
+        let mut bot2_idle = None;
+        let mut bot1_ev = None;
+
+        // First idle line on map 70 succeeds at tick 100.
+        assert!(allow_filler_chat(MapFillerChatKind::Idle, 70, 100, &cfg, &mut map_last, &mut bot1_idle, &mut bot1_ev));
+        // Second bot on same map within 60s (1080 ticks) is blocked by per-map cooldown.
+        assert!(!allow_filler_chat(MapFillerChatKind::Idle, 70, 100 + 59 * SECOND, &cfg, &mut map_last, &mut bot2_idle, &mut bot1_ev));
+        // After 60s, bot 2 can speak, while bot 1 is still blocked by its 120s per-bot cooldown.
+        assert!(!allow_filler_chat(MapFillerChatKind::Idle, 70, 100 + 60 * SECOND, &cfg, &mut map_last, &mut bot1_idle, &mut bot1_ev));
+        assert!(allow_filler_chat(MapFillerChatKind::Idle, 70, 100 + 60 * SECOND, &cfg, &mut map_last, &mut bot2_idle, &mut bot1_ev));
+        // After 120s from bot1's last chat (and >= 60s from bot2's), bot 1 can speak again.
+        assert!(allow_filler_chat(MapFillerChatKind::Idle, 70, 100 + 120 * SECOND, &cfg, &mut map_last, &mut bot1_idle, &mut bot1_ev));
+
+        // Event reactions use 30s per-bot cooldown independent of idle map cooldown.
+        assert!(allow_filler_chat(MapFillerChatKind::PtAccept, 70, 200, &cfg, &mut map_last, &mut bot1_idle, &mut bot1_ev));
+        assert!(!allow_filler_chat(MapFillerChatKind::PkHit, 70, 200 + 29 * SECOND, &cfg, &mut map_last, &mut bot1_idle, &mut bot1_ev));
+        assert!(allow_filler_chat(MapFillerChatKind::PkHit, 70, 200 + 30 * SECOND, &cfg, &mut map_last, &mut bot1_idle, &mut bot1_ev));
     }
 
     #[test]

@@ -30,7 +30,10 @@ pub use activities::{
 pub use auto_preset::{
     default_preset_for_faction, resolve_archetype_preset, select_next_skill, FactionAutoPreset,
 };
-pub use chat::{ChatContext, ChatVars, ChatVarsOwned, TemplateChatEngine};
+pub use chat::{
+    pick_map_filler_line, ChatContext, ChatVars, ChatVarsOwned, MapFillerChatKind,
+    TemplateChatEngine,
+};
 pub use chatter::{ChatEventsConfig, EventChat, News};
 pub use config::{
     ActivitiesConfig, ArchetypeConfig, BlockedOptionRule, ConfigError, DaTauConfig, EconomyConfig,

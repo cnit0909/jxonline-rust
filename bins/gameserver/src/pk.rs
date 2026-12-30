@@ -258,6 +258,9 @@ pub fn strike_detailed(
 ) -> Option<crate::combat::HitResult> {
     let Blow { eval, now, seed, .. } = *blow;
     target.last_combat_tick = now;
+    if target.is_simbot && !attacker.is_simbot {
+        target.pending_events.push(format!("bot_pvp_hit {a_acct} {now}"));
+    }
     let eff_def = (target.stats.defense() + target.status.curse_def_add(now)).max(0);
     if !attack_connects(blow.uses_ar, blow.attack_rating, eff_def, eval.ignore_def, seed ^ 0x7711) {
         target.pending_events.push(format!("pmiss {}", fnv1a(a_acct)));

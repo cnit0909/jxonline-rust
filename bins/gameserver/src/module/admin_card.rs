@@ -1150,6 +1150,32 @@ fn handle_test_tool(world: &World, call: &Call) -> String {
     let arg_i32 = |idx: usize| call.args.get(idx).and_then(|v| v.parse::<i32>().ok());
     let arg_usize = |idx: usize| call.args.get(idx).and_then(|v| v.parse::<usize>().ok());
 
+    // Handle map-filler bot commands before locking `world.accounts` so lock order
+    // (`map_filler` -> `accounts`) is always preserved.
+    #[cfg(feature = "simbot")]
+    if matches!(action, "map_bots" | "map_bots_status") {
+        let valid_session = {
+            let accounts = world.accounts.lock().expect("accounts");
+            accounts
+                .get(call.account)
+                .is_some_and(|r| r.active_session == Some(call.session) && r.role.is_some())
+        };
+        if !valid_session {
+            return "fail admin_card_denied\n".to_string();
+        }
+        if action == "map_bots_status" {
+            let (y, active) = crate::module::simbot::map_filler::status(world);
+            return format!("ok test_tool map_bots {y} active={active}\n");
+        }
+        let Some(target) = arg_usize(1) else {
+            return "fail test_tool_map_bots\n".to_string();
+        };
+        let (y, active) = crate::module::simbot::map_filler::set_target_per_map(world, target);
+        return format!(
+            "msg Đã đặt mục tiêu bot luyện công: Y={y} (đang hoạt động: {active}).\nok test_tool map_bots {y} active={active}\n"
+        );
+    }
+
     let mut accounts = world.accounts.lock().expect("accounts");
     let Some(record) = accounts.get_mut(call.account) else {
         return "fail enter first\n".to_string();

@@ -161,6 +161,53 @@ impl TemplateChatEngine {
     }
 }
 
+/// Event category for lightweight ephemeral map-filler near-chat templates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MapFillerChatKind {
+    Idle,
+    PtAccept,
+    PkHit,
+    ReturnMap,
+}
+
+const FILLER_CHAT_IDLE: &[&str] = &[
+    "Bãi này quái đông quá",
+    "Ai pt kéo cấp không?",
+    "Đánh mãi chưa rớt đồ tím",
+    "Luyện cấp ở đây lên nhanh ghê",
+    "Có ai đi chung bãi này không?",
+    "Tí nữa chắc phải về thành mua thêm máu",
+];
+
+const FILLER_CHAT_PT_ACCEPT: &[&str] = &[
+    "Ok pt chung đánh cho lẹ",
+    "Cảm ơn đã kéo nha",
+    "Vào đội luôn, cùng đánh nào",
+];
+
+const FILLER_CHAT_PK_HIT: &[&str] = &[
+    "Sao tự nhiên đồ sát vậy?",
+    "Chơi luôn sợ gì!",
+    "Đang luyện công mà cũng đánh à?",
+];
+
+const FILLER_CHAT_RETURN_MAP: &[&str] = &[
+    "Lên lại bãi rồi nè",
+    "Phải cẩn thận hơn mới được",
+    "Về thành mua máu xong lên lại liền",
+];
+
+/// Deterministically pick a Vietnamese SHXT near-chat line for an ephemeral map-filler bot.
+pub fn pick_map_filler_line(kind: MapFillerChatKind, seed: u64) -> &'static str {
+    let pool = match kind {
+        MapFillerChatKind::Idle => FILLER_CHAT_IDLE,
+        MapFillerChatKind::PtAccept => FILLER_CHAT_PT_ACCEPT,
+        MapFillerChatKind::PkHit => FILLER_CHAT_PK_HIT,
+        MapFillerChatKind::ReturnMap => FILLER_CHAT_RETURN_MAP,
+    };
+    pool[(seed as usize) % pool.len()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
