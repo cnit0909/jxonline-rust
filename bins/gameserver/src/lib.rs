@@ -37,6 +37,7 @@ mod map_names;
 mod map_rules;
 mod map_spawns;
 use jx_events::mission;
+mod menu_state;
 mod module;
 mod pak_overlay;
 mod pk;
@@ -48,6 +49,7 @@ mod quest_walk;
 use jx_player::replenish;
 mod social;
 mod team;
+mod tong;
 mod region;
 #[cfg(test)]
 mod sect_room_tests;

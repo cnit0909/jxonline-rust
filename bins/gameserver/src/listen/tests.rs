@@ -68,6 +68,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -334,6 +335,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
     };
     crate::module::admin_card::set_admins(&world.modules, &["cardtest"]);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -632,6 +634,9 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -730,6 +735,9 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -1189,6 +1197,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
         swapped_home: Mutex::new(HashMap::new()),
@@ -1325,10 +1334,7 @@ fn only_the_people_of_a_channel_read_it() {
     };
     assert!(say("say all xin chào").ends_with("ok say\n"));
     assert_eq!(readers(), ["kin", "mate", "other"]);
-    for closed in ["tong"] {
-        assert!(say(&format!("say {closed} bí mật")).ends_with("fail channel_closed\n"));
-        assert!(readers().is_empty(), "{closed}");
-    }
+    assert!(say("say tong bí mật").ends_with("fail no_tong\n"));
     assert!(say("say team a").ends_with("fail no_team\n"));
     assert!(say("say faction a").ends_with("fail no_faction\n"));
     assert!(readers().is_empty());
@@ -1340,6 +1346,14 @@ fn only_the_people_of_a_channel_read_it() {
     world.frames.fetch_add(20, Ordering::Relaxed);
     assert!(say("say team a").ends_with("ok say\n"));
     assert_eq!(readers(), ["mate"]);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("me").unwrap().role.as_mut().unwrap().stats.tong_name = "Hắc Hổ".into();
+        accounts.get_mut("other").unwrap().role.as_mut().unwrap().stats.tong_name = "Hắc Hổ".into();
+    }
+    world.frames.fetch_add(20, Ordering::Relaxed);
+    assert!(say("say tong bí mật").ends_with("ok say\n"));
+    assert_eq!(readers(), ["other"]);
 }
 
 #[test]
@@ -5082,6 +5096,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -5223,6 +5238,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -5814,6 +5830,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6083,6 +6100,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6499,6 +6517,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6761,6 +6780,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6941,6 +6961,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -7635,4 +7656,198 @@ fn legacy_numeric_event_items_migrate_into_bag_and_temp_uid_reassigned_636() {
     let q86 = role.stats.bag.iter().find(|it| it.genre == 4 && it.detail == 86).expect("q86");
     assert!(q86.uid < crate::lua_vm::SCRIPT_TEMP_UID_BASE, "temp uid must be reassigned");
     assert!(out.contains("taskobj080.spr") && out.contains("inv_end\n"), "out={out}");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn viewequip_enforces_cooldown_range_and_no_bag_leak_618() {
+    let Some(world) = world_with_role("alice") else { return };
+    add_role(&world, "bob", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (ax, ay) = {
+            let a = accounts.get("alice").unwrap().role.as_ref().unwrap();
+            (a.x, a.y)
+        };
+        let bob = accounts.get_mut("bob").unwrap().role.as_mut().unwrap();
+        bob.name = "Bob".into();
+        bob.world = 53;
+        bob.x = ax + 32;
+        bob.y = ay;
+        bob.stats.level = 75;
+        bob.stats.pk_value = 4; // Must clamp to 0
+        bob.stats.mate_name = "Linh".into();
+        let mut weapon = world
+            .item_catalog
+            .make_lua_item(0, 0, 0, 5, 0, 501)
+            .expect("melee weapon");
+        weapon.name = "EQUIPPED_BLADE".into();
+        bob.stats.equipped[2] = Some(weapon);
+        let mut armor = world
+            .item_catalog
+            .make_lua_item(0, 2, 0, 5, 0, 502)
+            .expect("armor");
+        armor.name = "EQUIPPED_ARMOR".into();
+        bob.stats.equipped[3] = Some(armor);
+        let mut bag_item = world
+            .item_catalog
+            .make_lua_item(4, 86, 0, 1, 0, 999)
+            .expect("quest item 86");
+        bag_item.name = "SECRET_BAG_ITEM".into();
+        bob.stats.bag.push(bag_item);
+        let mut box_item = world
+            .item_catalog
+            .make_lua_item(4, 86, 0, 1, 0, 1000)
+            .expect("storebox item 86");
+        box_item.name = "SECRET_STOREBOX_ITEM".into();
+        bob.stats.store_box.push(box_item);
+    }
+    let alice_id = crate::team::fnv1a("alice");
+    let bob_id = crate::team::fnv1a("bob");
+    let mut acct = Some("alice".to_string());
+
+    // Self-view rejected
+    let out = command(&format!("viewequip {alice_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail viewequip_self"), "out={out}");
+
+    // Out of range rejected
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().x = 999_999;
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail out_of_range"), "out={out}");
+
+    // Offline real player rejected
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let ax = accounts.get("alice").unwrap().role.as_ref().unwrap().x;
+        let bob_acct = accounts.get_mut("bob").unwrap();
+        bob_acct.role.as_mut().unwrap().x = ax + 32;
+        bob_acct.active_session = None;
+    }
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail target_not_found"), "offline player must be rejected: {out}");
+
+    // In range online player succeeds, emits equipped items only, pk_value 4 -> 0, no bag/storebox leak
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().active_session = Some(9);
+    world.frames.store(100, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("equip_view_begin"), "out={out}");
+    assert!(out.contains(&format!("{bob_id} Bob 75")), "out={out}");
+    assert!(out.contains(" 0 Linh\n"), "pk < 5 must report 0, out={out}");
+    assert!(out.contains("equip_view_item 2 501 "), "must emit equipped weapon at slot 2, out={out}");
+    assert!(out.contains("equip_view_item 3 502 "), "must emit equipped armor at slot 3, out={out}");
+    assert!(out.contains("EQUIPPED_BLADE") && out.contains("EQUIPPED_ARMOR"), "out={out}");
+    assert!(!out.contains("SECRET_BAG_ITEM"), "must not leak bag items, out={out}");
+    assert!(!out.contains("SECRET_STOREBOX_ITEM"), "must not leak storebox items, out={out}");
+    assert!(out.contains("equip_view_end\nok viewequip\n"), "out={out}");
+
+    // Cooldown <= 29 frames rejected
+    world.frames.store(129, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail viewequip_cooldown"), "out={out}");
+
+    // Frame 130 (diff == 30 > 29) allowed, pk_value 7 -> 7
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().stats.pk_value = 7;
+    world.frames.store(130, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains(" 7 Linh\n"), "pk 7 must report 7, out={out}");
+
+    // Frame 161 allowed, pk_value 15 clamps to 10; simbot (active_session = None, is_simbot = true) is viewable
+    add_role(&world, "simbot:1", "武当派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (ax, ay) = {
+            let a = accounts.get("alice").unwrap().role.as_ref().unwrap();
+            (a.x, a.y)
+        };
+        let bot_acct = accounts.get_mut("simbot:1").unwrap();
+        bot_acct.active_session = None;
+        let bot = bot_acct.role.as_mut().unwrap();
+        bot.is_simbot = true;
+        bot.name = "Bot_WD".into();
+        bot.world = 53;
+        bot.x = ax + 32;
+        bot.y = ay;
+        bot.stats.pk_value = 15;
+    }
+    let bot_id = crate::team::fnv1a("simbot:1");
+    world.frames.store(161, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bot_id}"), &mut acct, 1, &world);
+    assert!(out.contains(&format!("equip_view_begin {bot_id} Bot_WD ")), "simbot must be viewable: {out}");
+    assert!(out.contains(" 10 -\n"), "pk > 10 must clamp to 10, out={out}");
+    assert!(out.contains("equip_view_end\nok viewequip\n"), "out={out}");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn trade_open_close_banner_auto_closes_team_and_syncs_nearby_621() {
+    let Some(world) = world_with_role("alice") else { return };
+    add_role(&world, "bob", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (ax, ay) = {
+            let a = accounts.get("alice").unwrap().role.as_ref().unwrap();
+            (a.x, a.y)
+        };
+        let bob = accounts.get_mut("bob").unwrap().role.as_mut().unwrap();
+        bob.world = 53;
+        bob.x = ax + 32;
+        bob.y = ay;
+    }
+    let alice_id = crate::team::fnv1a("alice");
+    let bob_id = crate::team::fnv1a("bob");
+    let mut alice_acct = Some("alice".to_string());
+    let mut bob_acct = Some("bob".to_string());
+
+    // Alice creates an open recruiting party first (menu_state = 1)
+    let _ = command(&format!("team_invite {bob_id}"), &mut alice_acct, 1, &world);
+    let out = command("team_open", &mut alice_acct, 1, &world);
+    assert!(out.contains("ok team_open"), "{out}");
+    assert!(world.teams.lock().unwrap().is_leader_open("alice"));
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().pending_events.clear();
+
+    // Alice turns on trade_open with banner -> auto-closes team recruitment and broadcasts state 2
+    let out = command("trade_open Ban do HKMP gia tot", &mut alice_acct, 1, &world);
+    assert!(out.contains("team_open_state 0"), "must close team open flag: {out}");
+    let expected_open = format!("menu_state {alice_id} 2 Ban do HKMP gia tot");
+    assert!(out.contains(&expected_open), "self must get menu_state 2: {out}");
+    assert!(out.contains("ok trade_open"), "{out}");
+    assert!(!world.teams.lock().unwrap().is_leader_open("alice"));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let alice_role = accounts.get("alice").unwrap().role.as_ref().unwrap();
+        assert_eq!(alice_role.menu_state, crate::menu_state::MENU_STATE_TRADE_OPEN);
+        assert_eq!(alice_role.trade_banner, "Ban do HKMP gia tot");
+        let bob_ev = std::mem::take(&mut accounts.get_mut("bob").unwrap().role.as_mut().unwrap().pending_events);
+        assert_eq!(bob_ev.last().map(String::as_str), Some(expected_open.as_str()), "bob_ev={bob_ev:?}");
+    }
+
+    // Nearby `npcs` poll for Bob includes Alice's `menu_state <id> 2 <banner>`
+    let npcs_out = command("npcs", &mut bob_acct, 2, &world);
+    assert!(npcs_out.contains(&format!("{expected_open}\n")), "npcs must include trade banner: {npcs_out}");
+
+    // Active trade session sets state 3 and blocks trade_open & trade_close_flag
+    let _ = command(&format!("trade {bob_id}"), &mut alice_acct, 1, &world);
+    let _ = command("trade_accept", &mut bob_acct, 2, &world);
+    assert_eq!(
+        world.accounts.lock().unwrap().get("alice").unwrap().role.as_ref().unwrap().menu_state,
+        crate::menu_state::MENU_STATE_TRADING
+    );
+    let rej_open = command("trade_open X", &mut alice_acct, 1, &world);
+    assert!(rej_open.contains("fail trade_open"), "{rej_open}");
+    let rej_close = command("trade_close_flag", &mut alice_acct, 1, &world);
+    assert!(rej_close.contains("fail trade_close_flag"), "{rej_close}");
+
+    // Cancelling trade restores state 0; then trade_open -> trade_close_flag broadcasts 0
+    let _ = command("trade_cancel", &mut alice_acct, 1, &world);
+    assert_eq!(
+        world.accounts.lock().unwrap().get("alice").unwrap().role.as_ref().unwrap().menu_state,
+        crate::menu_state::MENU_STATE_NORMAL
+    );
+    let _ = command("trade_open Mua bi kip", &mut alice_acct, 1, &world);
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().pending_events.clear();
+    let out = command("trade_close_flag", &mut alice_acct, 1, &world);
+    let expected_close = format!("menu_state {alice_id} 0");
+    assert!(out.contains(&expected_close) && out.contains("ok trade_close_flag"), "{out}");
+    let bob_ev = world.accounts.lock().unwrap().get("bob").unwrap().role.as_ref().unwrap().pending_events.clone();
+    assert!(bob_ev.contains(&expected_close), "bob must receive menu_state 0: {bob_ev:?}");
 }

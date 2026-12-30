@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use jx_spr::Spr;
 
@@ -46,6 +47,8 @@ pub struct AutoPlayConfig {
     pub preset_editing: bool,
     pub last_notice: String,
     pub custom_base_dir: Option<std::path::PathBuf>,
+    pub filter_attr_idx: usize,
+    pub filter_min_val: i32,
 }
 
 impl Default for AutoPlayConfig {
@@ -60,6 +63,8 @@ impl Default for AutoPlayConfig {
             preset_editing: false,
             last_notice: String::new(),
             custom_base_dir: None,
+            filter_attr_idx: 0,
+            filter_min_val: 50,
         }
     }
 }
@@ -584,8 +589,48 @@ pub enum P0Btn {
     AutoToggleReturnPortal,
     AutoCycleReturnPortalSecs,
     AutoToggleBuff,
+    AutoCycleBuffMode,
+    AutoCycleSupportSkill(u8),
+    AutoCycleSupportRepeat(u8),
+    AutoCycleAuraSkill(u8),
+    AutoCycleAuraRepeat(u8),
+    AutoToggleLifeRep,
+    AutoCycleLifeRepPct,
+    AutoCycleLifeRepSkill,
     AutoCyclePickup,
+    AutoTogglePickMoney,
+    AutoTogglePickEquip,
+    AutoTogglePickNotEquip,
+    AutoCyclePickKind,
+    AutoToggleFollowPick,
+    AutoTogglePickFightNone,
+    AutoToggleSaveJewelry,
+    AutoToggleFilterEquip,
+    AutoCycleFilterAttr,
+    AutoCycleFilterMin,
+    AutoFilterAdd,
+    AutoFilterDel,
+    AutoFilterDelAll,
     AutoToggleReturn,
+    AutoToggleStashItems,
+    AutoToggleStashMoney,
+    AutoToggleWithdrawMoney,
+    AutoToggleSortBag,
+    AutoToggleFollow,
+    AutoCycleFollowRadius,
+    AutoToggleMoveWaypoints,
+    AutoWaypointAdd,
+    AutoWaypointDelAll,
+    AutoToggleParty,
+    AutoCyclePartyKind,
+    AutoToggleAutoHorse,
+    AutoToggleRepair,
+    AutoToggleSellTrash,
+    AutoCycleSaveTrashPrice,
+    AutoToggleBuyHp,
+    AutoCycleBuyHpTarget,
+    AutoToggleBuyMp,
+    AutoCycleBuyMpTarget,
     AutoTogglePortal,
     AutoFocusPresetInput,
     AutoExportConfig,
@@ -632,9 +677,19 @@ fn spawn_btn(
         });
 }
 
+#[derive(Default)]
+pub struct AutoBarIcons {
+    loaded: bool,
+    sword_frames: Vec<Handle<Image>>,
+    cfg_frames: Vec<Handle<Image>>,
+}
+
 pub fn rebuild_p0_bar(
     mut commands: Commands,
     mut p0: ResMut<P0State>,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut icons: Local<AutoBarIcons>,
     in_game: Query<(), With<crate::Player>>,
     existing: Query<Entity, With<P0BarRoot>>,
 ) {
@@ -643,6 +698,11 @@ pub fn rebuild_p0_bar(
             commands.entity(e).despawn();
         }
         return;
+    }
+    if !icons.loaded {
+        icons.sword_frames = load_spr_frames(&files, &mut images, r"\Spr\Ui3\VTauto\Sword20.spr");
+        icons.cfg_frames = load_spr_frames(&files, &mut images, r"\Spr\Ui3\UiAutoPlay\autopk.spr");
+        icons.loaded = true;
     }
     let sig = (p0.auto.state.enabled, p0.auto.settings_open);
     if !existing.is_empty() && p0.bar_sig == sig && !p0.ui_dirty {
@@ -653,25 +713,41 @@ pub fn rebuild_p0_bar(
         commands.entity(e).despawn();
     }
 
-    let auto_bg = if p0.auto.state.enabled { BTN_ACTIVE } else { BTN_BG };
-    let auto_lbl = if p0.auto.state.enabled {
-        "[Z] Auto: BẬT"
+    let sword_frame = if p0.auto.state.enabled { 1 } else { 0 };
+    let sword_img = icons
+        .sword_frames
+        .get(sword_frame)
+        .or_else(|| icons.sword_frames.first())
+        .cloned();
+    let cfg_frame = if p0.auto.settings_open { 1 } else { 0 };
+    let cfg_img = icons
+        .cfg_frames
+        .get(cfg_frame)
+        .or_else(|| icons.cfg_frames.first())
+        .cloned();
+
+    let auto_border = if p0.auto.state.enabled {
+        Color::srgb_u8(120, 232, 128)
     } else {
-        "[Z] Auto: Tắt"
+        Color::srgba(0.62, 0.48, 0.24, 0.82)
     };
-    let cfg_bg = if p0.auto.settings_open { BTN_GOLD } else { BTN_BG };
+    let cfg_border = if p0.auto.settings_open {
+        TEXT_GOLD
+    } else {
+        Color::srgba(0.62, 0.48, 0.24, 0.82)
+    };
 
     commands
         .spawn((
             P0BarRoot,
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(21.0),
-                left: Val::Px(6.0),
+                top: Val::Px(crate::ui_manager::MINIMAP_TOP + 2.0),
+                right: Val::Px(crate::ui_manager::MINIMAP_STRIP_W + 4.0),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(4.0),
-                padding: UiRect::axes(Val::Px(5.0), Val::Px(3.0)),
+                column_gap: Val::Px(3.0),
+                padding: UiRect::axes(Val::Px(3.0), Val::Px(2.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::all(Val::Px(4.0)),
                 ..default()
@@ -682,8 +758,61 @@ pub fn rebuild_p0_bar(
             UiSurface::new(UiSurfaceKind::AutoBar, UiLayer::HUD_QUICKBAR),
         ))
         .with_children(|row| {
-            spawn_btn(row, auto_lbl, P0Btn::ToggleAuto, auto_bg, TEXT_MAIN, 11.5);
-            spawn_btn(row, "Cài đặt", P0Btn::OpenAutoSettings, cfg_bg, TEXT_GOLD, 11.5);
+            // Auto ON/OFF toggle icon (Sword20.spr, 20x20)
+            let mut b1 = row.spawn((
+                Node {
+                    width: Val::Px(24.0),
+                    height: Val::Px(24.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    ..default()
+                },
+                BackgroundColor(if p0.auto.state.enabled { BTN_ACTIVE } else { BTN_BG }),
+                BorderColor::all(auto_border),
+                P0Btn::ToggleAuto,
+            ));
+            if let Some(img) = sword_img {
+                b1.with_children(|c| {
+                    c.spawn((
+                        Node { width: Val::Px(20.0), height: Val::Px(20.0), ..default() },
+                        ImageNode::new(img),
+                    ));
+                });
+            } else {
+                b1.with_children(|c| {
+                    c.spawn(BitmapText::label("Z", 11.0, TEXT_MAIN));
+                });
+            }
+
+            // Open Auto Settings icon (autopk.spr, 21x23)
+            let mut b2 = row.spawn((
+                Node {
+                    width: Val::Px(24.0),
+                    height: Val::Px(24.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(3.0)),
+                    ..default()
+                },
+                BackgroundColor(if p0.auto.settings_open { BTN_GOLD } else { BTN_BG }),
+                BorderColor::all(cfg_border),
+                P0Btn::OpenAutoSettings,
+            ));
+            if let Some(img) = cfg_img {
+                b2.with_children(|c| {
+                    c.spawn((
+                        Node { width: Val::Px(21.0), height: Val::Px(23.0), ..default() },
+                        ImageNode::new(img),
+                    ));
+                });
+            } else {
+                b2.with_children(|c| {
+                    c.spawn(BitmapText::label("A", 11.0, TEXT_GOLD));
+                });
+            }
         });
 }
 
@@ -924,6 +1053,32 @@ impl P0UiArt {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[derive(Component)]
+pub struct AutoPageScroll;
+
+pub fn scroll_auto_page(
+    pointer: Res<UiPointerState>,
+    mut wheel: MessageReader<MouseWheel>,
+    mut q: Query<&mut ScrollPosition, With<AutoPageScroll>>,
+) {
+    if !pointer.allows(UiSurfaceKind::AutoSettingsPanel) {
+        wheel.clear();
+        return;
+    }
+    let mut dy = 0.0f32;
+    for ev in wheel.read() {
+        dy += match ev.unit {
+            MouseScrollUnit::Line => ev.y * 28.0,
+            MouseScrollUnit::Pixel => ev.y,
+        };
+    }
+    if dy.abs() > f32::EPSILON {
+        for mut sp in &mut q {
+            sp.y = (sp.y - dy).max(0.0);
+        }
+    }
+}
+
 pub fn rebuild_p0_panels(
     mut commands: Commands,
     stats: Res<PlayerStats>,
@@ -1033,19 +1188,58 @@ pub fn rebuild_p0_panels(
                 });
             }
 
-            // Page container at exact [Page] rect
-            col.spawn(Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(al.page.x),
-                top: Val::Px(al.page.y),
-                width: Val::Px(al.page.w),
-                height: Val::Px(al.page.h),
-                padding: UiRect::all(Val::Px(12.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(10.0),
-                ..default()
-            })
+            // Subtle horizontal hairline divider under the 4 tabs
+            col.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(al.page.x + 8.0),
+                    top: Val::Px(al.page.y - 2.0),
+                    width: Val::Px((al.page.w - 16.0).max(0.0)),
+                    height: Val::Px(1.0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.76, 0.58, 0.28, 0.55)),
+            ));
+
+            // Page container at exact [Page] rect (scrollable with mouse wheel)
+            col.spawn((
+                AutoPageScroll,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(al.page.x),
+                    top: Val::Px(al.page.y),
+                    width: Val::Px(al.page.w),
+                    height: Val::Px(al.page.h),
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(7.0),
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+                ScrollPosition::default(),
+            ))
             .with_children(|page| {
+                let section_header = |parent: &mut ChildSpawnerCommands, title: &str, top_gap: f32| {
+                    parent
+                        .spawn(Node {
+                            width: Val::Percent(100.0),
+                            margin: UiRect::top(Val::Px(top_gap)),
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(6.0),
+                            ..default()
+                        })
+                        .with_children(|h| {
+                            h.spawn(BitmapText::label(title, 11.5, Color::srgb_u8(245, 226, 148)));
+                            h.spawn((
+                                Node {
+                                    flex_grow: 1.0,
+                                    height: Val::Px(1.0),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba(0.76, 0.58, 0.28, 0.42)),
+                            ));
+                        });
+                };
                 let row_item = |parent: &mut ChildSpawnerCommands, label: &str, btn_lbl: String, act: P0Btn, active: bool| {
                     parent
                         .spawn(Node {
@@ -1095,7 +1289,7 @@ pub fn rebuild_p0_panels(
                         let on_off = |b: bool| if b { "Bật".to_string() } else { "Tắt".to_string() };
 
                         // [LifeGuide] Tự dùng dược phẩm (% / ms)
-                        page.spawn(BitmapText::label("Tự dùng dược phẩm (% / ms)", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Tự dùng dược phẩm (% / ms)", 0.0);
                         compact_row(
                             page,
                             vec![
@@ -1122,7 +1316,7 @@ pub fn rebuild_p0_panels(
                         );
 
                         // [TownPortalGuide] Tự dùng Thổ Địa Phù
-                        page.spawn(BitmapText::label("Tự dùng Thổ Địa Phù", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Tự dùng Thổ Địa Phù", 6.0);
                         compact_row(
                             page,
                             vec![
@@ -1153,7 +1347,7 @@ pub fn rebuild_p0_panels(
                         );
 
                         // [OtherGuide] Tự động thực hiện
-                        page.spawn(BitmapText::label("Tự động thực hiện", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Tự động thực hiện", 6.0);
                         compact_row(
                             page,
                             vec![
@@ -1164,8 +1358,123 @@ pub fn rebuild_p0_panels(
                         );
                     }
                     AutoPlayTab::Pick => {
-                        page.spawn(BitmapText::label("Thiết lập nhặt vật phẩm", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Tự Nhặt vật phẩm & bạc:", a.config.pickup.label().into(), P0Btn::AutoCyclePickup, a.config.pickup != PickupFilter::Off);
+                        const FILTER_ATTRS: &[(u16, &str)] = &[
+                            (85, "Sinh lực"),
+                            (89, "Nội lực"),
+                            (97, "Sức mạnh"),
+                            (98, "Thân pháp"),
+                            (99, "Sinh khí"),
+                            (100, "Nội công"),
+                            (101, "Kháng độc"),
+                            (102, "Kháng hỏa"),
+                            (103, "Kháng lôi"),
+                            (104, "Phòng thủ"),
+                            (105, "Kháng băng"),
+                            (111, "Tốc chạy"),
+                            (115, "Tốc đánh"),
+                        ];
+                        let compact_row = |parent: &mut ChildSpawnerCommands, items: Vec<(&str, String, P0Btn, bool)>| {
+                            parent
+                                .spawn(Node {
+                                    width: Val::Percent(100.0),
+                                    justify_content: JustifyContent::SpaceBetween,
+                                    align_items: AlignItems::Center,
+                                    column_gap: Val::Px(6.0),
+                                    ..default()
+                                })
+                                .with_children(|r| {
+                                    for (lbl, val, act, active) in items {
+                                        r.spawn(Node {
+                                            align_items: AlignItems::Center,
+                                            column_gap: Val::Px(4.0),
+                                            ..default()
+                                        })
+                                        .with_children(|cell| {
+                                            cell.spawn(BitmapText::label(lbl, 11.0, Color::srgb_u8(232, 230, 214)));
+                                            spawn_btn(
+                                                cell,
+                                                val,
+                                                act,
+                                                if active { BTN_ACTIVE } else { BTN_BG },
+                                                TEXT_MAIN,
+                                                10.5,
+                                            );
+                                        });
+                                    }
+                                });
+                        };
+                        let on_off = |b: bool| if b { "Bật".to_string() } else { "Tắt".to_string() };
+                        let (cur_attr_id, cur_attr_lbl) = FILTER_ATTRS[a.filter_attr_idx % FILTER_ATTRS.len()];
+                        let _ = cur_attr_id;
+
+                        section_header(page, "Tự động nhặt đồ", 0.0);
+                        compact_row(
+                            page,
+                            vec![
+                                ("Nhặt", a.config.pickup.label().into(), P0Btn::AutoCyclePickup, a.config.pickup != PickupFilter::Off),
+                                ("Loại", a.config.pick_kind.label().into(), P0Btn::AutoCyclePickKind, a.config.pick_equip),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Trong thành", on_off(a.config.pick_fight_none), P0Btn::AutoTogglePickFightNone, a.config.pick_fight_none),
+                                ("Ngân lượng", on_off(a.config.pick_money), P0Btn::AutoTogglePickMoney, a.config.pick_money),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Dược/đạo cụ", on_off(a.config.pick_not_equip), P0Btn::AutoTogglePickNotEquip, a.config.pick_not_equip),
+                                ("Chạy nhặt", on_off(a.config.follow_pick), P0Btn::AutoToggleFollowPick, a.config.follow_pick),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Trang bị", on_off(a.config.pick_equip), P0Btn::AutoTogglePickEquip, a.config.pick_equip),
+                                ("Giữ TS", on_off(a.config.save_jewelry), P0Btn::AutoToggleSaveJewelry, a.config.save_jewelry),
+                            ],
+                        );
+
+                        section_header(page, "Lọc thuộc tính trang bị", 6.0);
+                        compact_row(
+                            page,
+                            vec![
+                                ("Lọc TT", on_off(a.config.filter_equip_enabled), P0Btn::AutoToggleFilterEquip, a.config.filter_equip_enabled),
+                                (cur_attr_lbl, format!(">={}", a.filter_min_val), P0Btn::AutoCycleFilterMin, a.config.filter_equip_enabled),
+                            ],
+                        );
+                        compact_row(
+                            page,
+                            vec![
+                                ("Thuộc tính", cur_attr_lbl.into(), P0Btn::AutoCycleFilterAttr, true),
+                                ("Thêm", "+".into(), P0Btn::AutoFilterAdd, true),
+                                ("Xóa", "-".into(), P0Btn::AutoFilterDel, !a.config.filter_magic.is_empty()),
+                                ("Hết", "×".into(), P0Btn::AutoFilterDelAll, !a.config.filter_magic.is_empty()),
+                            ],
+                        );
+                        let rules_text = if a.config.filter_magic.is_empty() {
+                            "(Chưa có bộ lọc - luôn nhặt Hoàng Kim)".to_string()
+                        } else {
+                            a.config
+                                .filter_magic
+                                .iter()
+                                .map(|r| {
+                                    let name = FILTER_ATTRS
+                                        .iter()
+                                        .find(|(id, _)| *id == r.attrib_id)
+                                        .map(|(_, n)| *n)
+                                        .unwrap_or("TT");
+                                    format!("{name}>={}", r.min_value)
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
+                        page.spawn(
+                            BitmapText::label(rules_text, 10.5, Color::srgb_u8(218, 255, 165))
+                                .wrapped(al.page.w - 24.0),
+                        );
                     }
                     AutoPlayTab::Fight => {
                         let compact_row = |parent: &mut ChildSpawnerCommands, items: Vec<(&str, String, P0Btn, bool)>| {
@@ -1209,7 +1518,7 @@ pub fn rebuild_p0_panels(
                             }
                         };
 
-                        page.spawn(BitmapText::label("Tự động luyện công", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Tự động luyện công", 0.0);
                         compact_row(
                             page,
                             vec![
@@ -1245,11 +1554,10 @@ pub fn rebuild_p0_panels(
                                 ("Auto", if a.state.enabled { "CHẠY".into() } else { "Tắt".into() }, P0Btn::ToggleAuto, a.state.enabled),
                             ],
                         );
-
-                        page.spawn(BitmapText::label("Thứ tự chiêu (đã học, <=9x)", 12.0, Color::srgb_u8(245, 232, 164)));
                         compact_row(
                             page,
                             vec![
+                                ("Chế độ", a.config.buff_mode.label().into(), P0Btn::AutoCycleBuffMode, a.config.buff_mode == jx_auto::BuffMode::BuffOnly),
                                 ("Mở đầu", skill_lbl(a.config.opener_skill), P0Btn::AutoCycleOpenerSkill, a.config.opener_skill != 0),
                                 ("Boss", skill_lbl(a.config.boss_skill), P0Btn::AutoCycleBossSkill, a.config.boss_skill != 0),
                             ],
@@ -1264,12 +1572,70 @@ pub fn rebuild_p0_panels(
                                 sid != 0,
                             );
                         }
+                        section_header(page, "Hỗ trợ 1-3 & Hào quang 1-3 (giây)", 6.0);
+                        for i in 0..3 {
+                            compact_row(
+                                page,
+                                vec![
+                                    ("HT", skill_lbl(a.config.support_skills[i]), P0Btn::AutoCycleSupportSkill(i as u8), a.config.support_skills[i] != 0),
+                                    ("Lặp", format!("{}s", a.config.support_repeat_ms[i] / 1000), P0Btn::AutoCycleSupportRepeat(i as u8), a.config.support_skills[i] != 0),
+                                ],
+                            );
+                        }
+                        for i in 0..3 {
+                            compact_row(
+                                page,
+                                vec![
+                                    ("HQ", skill_lbl(a.config.aura_skills[i]), P0Btn::AutoCycleAuraSkill(i as u8), a.config.aura_skills[i] != 0),
+                                    ("Lặp", format!("{}s", a.config.aura_repeat_ms[i] / 1000), P0Btn::AutoCycleAuraRepeat(i as u8), a.config.aura_skills[i] != 0),
+                                ],
+                            );
+                        }
+                        compact_row(
+                            page,
+                            vec![
+                                ("Hồi máu ĐĐ", if a.config.life_rep_enabled { format!("<{}%", a.config.life_rep_pct) } else { "Tắt".into() }, P0Btn::AutoToggleLifeRep, a.config.life_rep_enabled),
+                                ("%", format!("{}%", a.config.life_rep_pct), P0Btn::AutoCycleLifeRepPct, a.config.life_rep_enabled),
+                                ("Skill", if a.config.life_rep_skill == 0 { "Auto".into() } else { format!("#{}", a.config.life_rep_skill) }, P0Btn::AutoCycleLifeRepSkill, a.config.life_rep_enabled),
+                            ],
+                        );
                     }
                     AutoPlayTab::Other => {
-                        page.spawn(BitmapText::label("Thiết lập hậu cần", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Hành trang & Rương", 0.0);
                         row_item(page, "Tự quay về tâm bãi:", if a.config.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.config.return_to_anchor);
+                        row_item(page, "Cất đồ vào rương:", if a.config.stash_items { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleStashItems, a.config.stash_items);
+                        row_item(page, "Cất bạc (giữ 5 vạn):", if a.config.stash_money { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleStashMoney, a.config.stash_money);
+                        row_item(page, "Rút bạc (tối thiểu 2 vạn):", if a.config.withdraw_money { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleWithdrawMoney, a.config.withdraw_money);
+                        row_item(page, "Xếp hành trang định kỳ:", if a.config.sort_bag { format!("{}s", a.config.sort_bag_interval_secs) } else { "Tắt".into() }, P0Btn::AutoToggleSortBag, a.config.sort_bag);
+                        section_header(page, "Theo sau & Di chuyển", 6.0);
+                        row_item(page, "Theo sau:", if a.config.follow_enabled { format!("{}px", a.config.follow_radius as i32) } else { "Tắt".into() }, P0Btn::AutoToggleFollow, a.config.follow_enabled);
+                        row_item(page, "Phạm vi theo sau:", format!("{}px", a.config.follow_radius as i32), P0Btn::AutoCycleFollowRadius, a.config.follow_enabled);
+                        row_item(page, "Đi theo tọa độ:", if a.config.move_waypoints_enabled { format!("{} điểm", a.config.move_waypoints.len()) } else { "Tắt".into() }, P0Btn::AutoToggleMoveWaypoints, a.config.move_waypoints_enabled);
+                        page.spawn(Node {
+                            width: Val::Percent(100.0),
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(8.0),
+                            ..default()
+                        })
+                        .with_children(|r| {
+                            spawn_btn(r, "Thêm tọa độ", P0Btn::AutoWaypointAdd, BTN_ACTIVE, TEXT_MAIN, 11.0);
+                            spawn_btn(r, "Xóa hết", P0Btn::AutoWaypointDelAll, BTN_DANGER, TEXT_MAIN, 11.0);
+                        });
+                        section_header(page, "Tổ đội & Ngựa", 6.0);
+                        row_item(page, "Tổ đội tự động:", if a.config.party_enabled { a.config.party_kind.label().into() } else { "Tắt".into() }, P0Btn::AutoToggleParty, a.config.party_enabled);
+                        row_item(page, "Chế độ tổ đội:", a.config.party_kind.label().into(), P0Btn::AutoCyclePartyKind, a.config.party_enabled);
+                        row_item(page, "Tự lên/xuống ngựa:", if a.config.auto_horse { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleAutoHorse, a.config.auto_horse);
+                        section_header(page, "Sửa đồ / Bán rác / Mua thuốc", 6.0);
+                        row_item(page, "Sửa đồ khi về thành:", if a.config.auto_repair { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleRepair, a.config.auto_repair);
+                        row_item(page, "Bán rác (trừ đồ quý):", if a.config.sell_trash { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleSellTrash, a.config.sell_trash);
+                        row_item(page, "Giữ trang bị giá >:", if a.config.save_trash_price > 0 { format!("{}l", a.config.save_trash_price) } else { "Tắt".into() }, P0Btn::AutoCycleSaveTrashPrice, a.config.save_trash_price > 0);
+                        row_item(page, "Mua máu (SL):", if a.config.buy_hp_enabled { format!("Giữ {}", a.config.buy_hp_target) } else { "Tắt".into() }, P0Btn::AutoToggleBuyHp, a.config.buy_hp_enabled);
+                        row_item(page, "Số lượng máu giữ:", format!("{}", a.config.buy_hp_target), P0Btn::AutoCycleBuyHpTarget, a.config.buy_hp_enabled);
+                        row_item(page, "Mua nội lực (NL):", if a.config.buy_mp_enabled { format!("Giữ {}", a.config.buy_mp_target) } else { "Tắt".into() }, P0Btn::AutoToggleBuyMp, a.config.buy_mp_enabled);
+                        row_item(page, "Số lượng NL giữ:", format!("{}", a.config.buy_mp_target), P0Btn::AutoCycleBuyMpTarget, a.config.buy_mp_enabled);
 
-                        page.spawn(BitmapText::label("Lưu / Xuất / Nhập cấu hình", 12.0, Color::srgb_u8(245, 232, 164)));
+                        section_header(page, "Lưu / Xuất / Nhập cấu hình", 6.0);
                         let preset_display = if a.preset_editing {
                             format!("{}|", a.preset_name)
                         } else if a.preset_name.is_empty() {
@@ -1767,8 +2133,48 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
         | P0Btn::AutoToggleReturnPortal
         | P0Btn::AutoCycleReturnPortalSecs
         | P0Btn::AutoToggleBuff
+        | P0Btn::AutoCycleBuffMode
+        | P0Btn::AutoCycleSupportSkill(_)
+        | P0Btn::AutoCycleSupportRepeat(_)
+        | P0Btn::AutoCycleAuraSkill(_)
+        | P0Btn::AutoCycleAuraRepeat(_)
+        | P0Btn::AutoToggleLifeRep
+        | P0Btn::AutoCycleLifeRepPct
+        | P0Btn::AutoCycleLifeRepSkill
         | P0Btn::AutoCyclePickup
+        | P0Btn::AutoTogglePickMoney
+        | P0Btn::AutoTogglePickEquip
+        | P0Btn::AutoTogglePickNotEquip
+        | P0Btn::AutoCyclePickKind
+        | P0Btn::AutoToggleFollowPick
+        | P0Btn::AutoTogglePickFightNone
+        | P0Btn::AutoToggleSaveJewelry
+        | P0Btn::AutoToggleFilterEquip
+        | P0Btn::AutoCycleFilterAttr
+        | P0Btn::AutoCycleFilterMin
+        | P0Btn::AutoFilterAdd
+        | P0Btn::AutoFilterDel
+        | P0Btn::AutoFilterDelAll
         | P0Btn::AutoToggleReturn
+        | P0Btn::AutoToggleStashItems
+        | P0Btn::AutoToggleStashMoney
+        | P0Btn::AutoToggleWithdrawMoney
+        | P0Btn::AutoToggleSortBag
+        | P0Btn::AutoToggleFollow
+        | P0Btn::AutoCycleFollowRadius
+        | P0Btn::AutoToggleMoveWaypoints
+        | P0Btn::AutoWaypointAdd
+        | P0Btn::AutoWaypointDelAll
+        | P0Btn::AutoToggleParty
+        | P0Btn::AutoCyclePartyKind
+        | P0Btn::AutoToggleAutoHorse
+        | P0Btn::AutoToggleRepair
+        | P0Btn::AutoToggleSellTrash
+        | P0Btn::AutoCycleSaveTrashPrice
+        | P0Btn::AutoToggleBuyHp
+        | P0Btn::AutoCycleBuyHpTarget
+        | P0Btn::AutoToggleBuyMp
+        | P0Btn::AutoCycleBuyMpTarget
         | P0Btn::AutoTogglePortal
         | P0Btn::AutoFocusPresetInput
         | P0Btn::AutoExportConfig
@@ -2187,13 +2593,301 @@ pub fn handle_p0_buttons_and_keys(
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
+            P0Btn::AutoCycleBuffMode => {
+                p0.auto.config.buff_mode = p0.auto.config.buff_mode.next();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleSupportSkill(idx) => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.skill_style == 2 && !meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                if let Some(slot) = p0.auto.config.support_skills.get_mut(idx as usize) {
+                    let pos = list.iter().position(|&id| id == *slot).unwrap_or(0);
+                    *slot = list[(pos + 1) % list.len()];
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleSupportRepeat(idx) => {
+                if let Some(ms) = p0.auto.config.support_repeat_ms.get_mut(idx as usize) {
+                    *ms = match *ms {
+                        0..=10_000 => 15_000,
+                        10_001..=20_000 => 24_000,
+                        20_001..=35_000 => 45_000,
+                        _ => 10_000,
+                    };
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleAuraSkill(idx) => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                if let Some(slot) = p0.auto.config.aura_skills.get_mut(idx as usize) {
+                    let pos = list.iter().position(|&id| id == *slot).unwrap_or(0);
+                    *slot = list[(pos + 1) % list.len()];
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleAuraRepeat(idx) => {
+                if let Some(ms) = p0.auto.config.aura_repeat_ms.get_mut(idx as usize) {
+                    *ms = match *ms {
+                        0..=5_000 => 10_000,
+                        5_001..=12_000 => 15_000,
+                        12_001..=20_000 => 30_000,
+                        _ => 5_000,
+                    };
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleLifeRep => {
+                p0.auto.config.life_rep_enabled = !p0.auto.config.life_rep_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleLifeRepPct => {
+                p0.auto.config.life_rep_pct = match p0.auto.config.life_rep_pct {
+                    0..=55 => 75,
+                    56..=80 => 90,
+                    _ => 50,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleLifeRepSkill => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.skill_style == 2 && !meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                let pos = list.iter().position(|&id| id == p0.auto.config.life_rep_skill).unwrap_or(0);
+                p0.auto.config.life_rep_skill = list[(pos + 1) % list.len()];
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
             P0Btn::AutoCyclePickup => {
                 p0.auto.config.pickup = p0.auto.config.pickup.next();
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
+            P0Btn::AutoTogglePickMoney => {
+                p0.auto.config.pick_money = !p0.auto.config.pick_money;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoTogglePickEquip => {
+                p0.auto.config.pick_equip = !p0.auto.config.pick_equip;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoTogglePickNotEquip => {
+                p0.auto.config.pick_not_equip = !p0.auto.config.pick_not_equip;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCyclePickKind => {
+                p0.auto.config.pick_kind = p0.auto.config.pick_kind.next();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFollowPick => {
+                p0.auto.config.follow_pick = !p0.auto.config.follow_pick;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoTogglePickFightNone => {
+                p0.auto.config.pick_fight_none = !p0.auto.config.pick_fight_none;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleSaveJewelry => {
+                p0.auto.config.save_jewelry = !p0.auto.config.save_jewelry;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFilterEquip => {
+                p0.auto.config.filter_equip_enabled = !p0.auto.config.filter_equip_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleFilterAttr => {
+                p0.auto.filter_attr_idx = (p0.auto.filter_attr_idx + 1) % 13;
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleFilterMin => {
+                p0.auto.filter_min_val = match p0.auto.filter_min_val {
+                    0..=15 => 25,
+                    16..=40 => 50,
+                    41..=80 => 100,
+                    81..=140 => 150,
+                    _ => 10,
+                };
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoFilterAdd => {
+                const ATTR_IDS: [u16; 13] = [85, 89, 97, 98, 99, 100, 101, 102, 103, 104, 105, 111, 115];
+                let attrib_id = ATTR_IDS[p0.auto.filter_attr_idx % ATTR_IDS.len()];
+                let min_value = p0.auto.filter_min_val;
+                if let Some(existing) = p0.auto.config.filter_magic.iter_mut().find(|r| r.attrib_id == attrib_id) {
+                    existing.min_value = min_value;
+                } else {
+                    p0.auto.config.filter_magic.push(jx_auto::MagicFilterRule { attrib_id, min_value });
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoFilterDel => {
+                p0.auto.config.filter_magic.pop();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoFilterDelAll => {
+                p0.auto.config.filter_magic.clear();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
             P0Btn::AutoToggleReturn => {
                 p0.auto.config.return_to_anchor = !p0.auto.config.return_to_anchor;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleStashItems => {
+                p0.auto.config.stash_items = !p0.auto.config.stash_items;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleStashMoney => {
+                p0.auto.config.stash_money = !p0.auto.config.stash_money;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleWithdrawMoney => {
+                p0.auto.config.withdraw_money = !p0.auto.config.withdraw_money;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleSortBag => {
+                p0.auto.config.sort_bag = !p0.auto.config.sort_bag;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFollow => {
+                p0.auto.config.follow_enabled = !p0.auto.config.follow_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleFollowRadius => {
+                p0.auto.config.follow_radius = match p0.auto.config.follow_radius as i32 {
+                    0..=150 => 180.0,
+                    151..=220 => 280.0,
+                    221..=350 => 400.0,
+                    _ => 120.0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleMoveWaypoints => {
+                p0.auto.config.move_waypoints_enabled = !p0.auto.config.move_waypoints_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoWaypointAdd => {
+                p0.auto.config.move_waypoints.push([player.pos.x as i32, player.pos.y as i32]);
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoWaypointDelAll => {
+                p0.auto.config.move_waypoints.clear();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleParty => {
+                p0.auto.config.party_enabled = !p0.auto.config.party_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCyclePartyKind => {
+                p0.auto.config.party_kind = p0.auto.config.party_kind.next();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleAutoHorse => {
+                p0.auto.config.auto_horse = !p0.auto.config.auto_horse;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleRepair => {
+                p0.auto.config.auto_repair = !p0.auto.config.auto_repair;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleSellTrash => {
+                p0.auto.config.sell_trash = !p0.auto.config.sell_trash;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleSaveTrashPrice => {
+                p0.auto.config.save_trash_price = match p0.auto.config.save_trash_price {
+                    0 => 1_000,
+                    1..=2_000 => 5_000,
+                    2_001..=10_000 => 20_000,
+                    _ => 0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleBuyHp => {
+                p0.auto.config.buy_hp_enabled = !p0.auto.config.buy_hp_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleBuyHpTarget => {
+                p0.auto.config.buy_hp_target = match p0.auto.config.buy_hp_target {
+                    0..=20 => 40,
+                    21..=50 => 80,
+                    51..=100 => 150,
+                    101..=180 => 200,
+                    _ => 20,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleBuyMp => {
+                p0.auto.config.buy_mp_enabled = !p0.auto.config.buy_mp_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleBuyMpTarget => {
+                p0.auto.config.buy_mp_target = match p0.auto.config.buy_mp_target {
+                    0..=20 => 40,
+                    21..=50 => 80,
+                    51..=100 => 150,
+                    101..=180 => 200,
+                    _ => 20,
+                };
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
@@ -2329,6 +3023,12 @@ pub fn tick_auto_play(
                 id: sk.id,
                 is_aura: meta.is_aura,
                 is_physical: meta.is_physical,
+                remaining_secs: stats
+                    .skill_states
+                    .iter()
+                    .find(|s| s.skill_id == sk.id)
+                    .map(|s| s.remaining_secs)
+                    .unwrap_or(0.0),
             })
         })
         .collect();
@@ -2375,6 +3075,9 @@ pub fn tick_auto_play(
                 pos: [pos.x, pos.y],
                 is_money,
                 quality,
+                genre: 0,
+                detail: 0,
+                magics: Vec::new(),
             }
         })
         .collect();
@@ -2443,6 +3146,7 @@ pub fn tick_auto_play(
             basic_skill: stats.basic_skill_id(),
             npcs: &npcs,
             drops: &drops,
+            allies: &[],
         };
         jx_auto::tick(&mut auto.auto.state, &input)
     };
@@ -2469,6 +3173,14 @@ pub fn tick_auto_play(
                 if !is_aura {
                     p.attack_cd = stats.attack_cycle_secs(is_physical);
                 }
+                let _ = net.tx.send(format!("cast {skill_id}"));
+            }
+            AutoAction::HealAlly {
+                target_id: _,
+                skill_id,
+            } => {
+                actions.pending_buffs.push(skill_id);
+                p.attack_cd = stats.attack_cycle_secs(false);
                 let _ = net.tx.send(format!("cast {skill_id}"));
             }
             AutoAction::PickDrop(did) => {

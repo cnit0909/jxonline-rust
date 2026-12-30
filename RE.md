@@ -162,8 +162,28 @@ Tài liệu chung ghi lại binary server C++ **`~/jxser_6_bachkim/server1/jx_li
 | Hàm C++ gốc | Địa chỉ | Size | Trạng thái | Ghi chú / đối chiếu Rust |
 |---|---|---|---|---|
 | `KTeam::AddMember(int)` | `0x080e5030` | 103 | ✅ Có | Tổ đội (`team/mod.rs`, `team/glue.rs`) |
-| `KPlayerTong::GetTongNameID()` | `0x080e6bb0` | 20 | ❌ Chưa có | Hệ thống bang hội chưa triển khai |
-| `KPlayerTong::Create(...)` | `0x080e9060` | 548 | ❌ Chưa có | Tạo bang hội chưa triển khai |
+| `KTeam::SetTeamOpen()` / `SetTeamClose()` | `0x080e51d0` / `0x080e50a0` | 452 / 304 | ✅ Có | `TeamManager::set_open`, `apply`, `reply_apply`, `close_open_if_leader` (`team/mod.rs`, `team/glue.rs`): chặn khi `CheckTrading` (`is_busy`), chặn mở khi đầy (`CheckFull`), đặt `m_nState` và phát `menu_state <id> <0\|1>` (`NPC_SET_MENU_STATE_SYNC` `0x76`) tới người chơi cùng bản đồ |
+| `KPlayer::TradeApplyOpen` / `TradeApplyClose` | `0x080c2950` / `0x080c26e0` | — | ✅ Có | `menu_state::apply_trade_open` / `apply_trade_close`, lệnh `trade_open` / `trade_close_flag` (`menu_state.rs`, `listen/commands.rs`, `module/trade.rs`): chặn khi `CheckTrading`/bày sạp, tự đóng cờ mở nhóm (`1 -> 2`), cắt lời rao `<= 255` byte UTF-8, phát `menu_state <id> <0\|2\|3> [banner]` tới vùng đồng bộ |
+| `KPlayerMenuState::SetState` | `0x080d9d60` | 1159 | ✅ Có | Trạng thái `0` (bình thường), `1` (mở nhóm), `2` (mở giao dịch + lời rao `<= 255` byte), `3` (đang giao dịch) (`menu_state.rs`, `team/glue.rs`, `module/trade.rs`) |
+| `KProtocolProcess::c2sViewEquip(...)` | `0x080f31d0` | — | ✅ Có | Lệnh `viewequip <id>` (`listen/commands.rs`): cooldown > 29 frame (`m_nLoopRate - m_nViewEquipTime <= 0x1d`), chặn tự xem (`target == m_dwID`), chỉ xem người chơi online hoặc simbot trong `in_sync_region` |
+| `KPlayer::SendEquipItemInfo(...)` | `0x080c2560` | — | ✅ Có | `equip_view_begin`/`equip_view_item`/`equip_view_end`: chỉ gửi 11 ô đang mặc (không lộ hành trang/rương), `0x080c25f6..0x080c26d0`: `pk <= 4 -> 0` else `pk.min(10)`, bỏ `m_byRenascenceCount` (hậu SHXT) |
+| `KPlayerTong::GetTongNameID()` | `0x080e6bb0` | 20 | ✅ Có | `tong::tong_name_id` (`bins/gameserver/src/tong.rs`) |
+| `KPlayerTong::Create(...)` | `0x080e9060` | 548 | ✅ Có | `TongManager::create_tong` (`bins/gameserver/src/tong.rs`) |
+| `KPlayerTong::CheckCreateCondition(int, char*)` | `0x080e7e50` | 286 | ✅ Có | Disassembly trực tiếp: mã lỗi `1` (`NpcIdx<=0`), `2` (`CheckTrading`), `3` (tên rỗng/`strlen>8` GBK — Rust cho 16 ký tự UTF-8 khớp `tong_ui.rs`), `4` (`camp∉1..=3`), `5` (đã có bang), `6` (`m_Camp!=4 \|\| m_CurrentCamp!=4`), `9` (đang tổ đội), `15` (`GetSaveVal(99)==0` do `kingofkingsoft.lua` đặt `1` sau khi thu phí; Rust tạm chỉ chặn khi task `99 < 0` cho tới khi nối NPC lập bang) + ngưỡng `tongset.ini` (`Level=50`, `LeadLeval=20`) |
+| `KPlayerTong::CheckAddCondition(int)` | `0x080e7db0` | 155 | ✅ Có | `tong::check_add_condition` (`GetOpenFlag`, cùng map, chưa bang, `m_Camp==4 && m_CurrentCamp==4`, không giao dịch/tổ đội) |
+| `KPlayerTong::CheckLeavePower(...)` | `0x080e7f70` | 141 | ✅ Có | `tong::check_leave_power` (`m_nFlag!=0`, chặn Bang chủ `m_nFigure==0` rời bang trước khi truyền vị) |
+| `KPlayerTong::CheckInstatePower(...)` | `0x080e8d30` | 247 | ✅ Có | `tong::check_instate_power` (disassembly `0x080e8d89`: `m_nFigure<=1` tức Bang chủ & Trưởng lão; `0x080e8dad`: `old!=new`; Trưởng lão chỉ đổi `Manager`/`Member`, Bang chủ đổi `Director`/`Manager`/`Member`) |
+| `KPlayerTong::CheckChangeMasterPower(...)` | `0x080e6f60` | 171 | ✅ Có | `tong::check_change_master_power` (chỉ Bang chủ `m_nFigure==0` truyền vị cho thành viên khác) |
+| `KNpcSet::GetRelation(KPlayer*, KPlayer*)` (cùng bang) | `0x080b63d0` (`0x080b6686`) | 1045 | ✅ Có | `pk::relation` / `pk::can_attack` (`bins/gameserver/src/pk.rs`): chặn đánh nhau cùng bang **trước** nhánh Đồ sát `pk_mode==2` (trừ cừu sát đang diễn ra hoặc phe tự do `CAMP_FREE=4`; bỏ qua `KTongWar` ngoài phạm vi SHXT) |
+| Lua `CreateTong` / `OpenTong` (`LuaOpenTong`) | `0x0812b300` | — | ✅ Có | `cb_open_tong` (`lua_vm/api/tong.rs`) → gửi `tong_create_open` |
+| Lua `GetTong` (`LuaGetTong`) | `0x0812ae20` | — | ✅ Có | `cb_get_tong` trả `(tong_name, flag)` |
+| Lua `GetTongName` (`LuaGetTongName`) | `0x0812aea0` | — | ✅ Có | `cb_get_tong_name` trả `(tong_name, tong_name_id)` |
+| Lua `GetTongCamp` (`LuaGetTongCamp`) | `0x08126810` | — | ✅ Có | `cb_get_tong_camp` trả phe bang (`0` nếu chưa bang) |
+| Lua `GetTongFigure` (`LuaGetTongFigure`) | `0x08137940` | — | ✅ Có | `cb_get_tong_figure` khớp `tong_header.lua`: `0=Bang chủ`, `1=Trưởng lão`, `2=Đội trưởng`, `3=Bang chúng`, `-1=chưa bang` |
+| Lua `GetTongMaster` (`LuaGetTongMaster`) | `0x08135470` | — | ✅ Có | `cb_get_tong_master` trả tên Bang chủ (`""` nếu chưa bang) |
+| Lua `GetTongMemberCount` (`LuaGetTongMemberCount` → `KPlayerTong::GetMemberCount`) | `0x0812b000` (`0x080e6c40`) | — | ✅ Có | `cb_get_tong_member_count` nhận bitmask tùy chọn (mặc định `0x0f`=tổng; `1=Member`, `2=Manager`, `4=Director`, `8=Master`) |
+| Lua `ForceLeaveTong` (`LuaForceLaveTong` → `KPlayer::ForceLeaveTong`) | `0x08122d30` (`0x080c1c10`) | — | ✅ Có | `cb_force_leave_tong` rời bang cưỡng bức, đặt `camp=4`, xóa khỏi `World.tongs` + `goddess`, gửi `tong_none`, trả `1`/`0` |
+| Lua `Msg2Tong` (`LuaMsg2Tong` → `ApplyMsg2Tong`) | `0x0812e560` (`0x080e7160`) | — | ✅ Có | `cb_msg2tong` nhận `Msg2Tong(dwTongID, szMsg)` (hỗ trợ fallback 1 tham số `Msg2Tong(szMsg)`), phát tới thành viên trực tuyến cùng bang |
 | `KTaskTimerList::Save(KPlayer*, int)` | `0x081127a0` | 172 | ❌ Chưa có | Lưu task timer nhiệm vụ chưa triển khai |
 | `KTaskValues::Save(KPlayer*)` | `0x08208730` | 520 | ❌ Chưa có | Lưu biến `KTaskValues` theo chuẩn gốc (hiện lưu task trong `player.rs`/`lua_vm.rs`) |
 
@@ -1601,6 +1621,25 @@ Disassembly từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng `objdump -d` (phi�
 | `systemtimetask.txt` (`fldmap_boat1.lua`) | Lệch phút tại `11:01`, `21:02`, `23:07` | Chuẩn hóa về phút `0` cho cả 24 mốc `0..23` |
 | Thủy Tặc (`724`, cấp 95, 30 con), boss Thủy Tặc Đầu Lĩnh (`725`, cấp 85, phút 25/30/35), phí lên thuyền (`4,489` hoặc 200 `6,1,196`), bến bờ Bắc (`336`, về bờ Nam 200 lượng) | Core SHXT | Giữ nguyên |
 
+### Lịch chạy thuyền, API dọn map và khóa cừu sát (`#552`)
+
+Đối chiếu disassembly trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) và bảng ký hiệu `re/dump/core_functions.txt`, `re/dump/lua_functions.txt`:
+
+| Hàm | Địa chỉ | Kết luận (`jx_linux_y`) | Cài đặt Rust |
+|---|---|---|---|
+| `InitSystemTimeTask` | `0x08067360` | Nạp `\settings\systemtimetask.txt` (`HOUR\tMIN\tSCRIPT`), gọi `time()` + `localtime()` (`0x080673cd`) lấy giờ/phút cục bộ (`tm_hour` tại `+0x8`, `tm_min` tại `+0x4`). | `crates/jx-events/src/mission.rs` (`load_system_time_tasks`, `local_day_hour_min`, `MissionManager::system_time_tasks`) |
+| `g_GetNextSystemTimeTask` | `0x08112c90` | Gọi `time()` + `localtime()` (`0x08112d03`) so khớp mốc `(ngày, giờ, phút)` cục bộ, mỗi mốc chạy tối đa 1 lần; caller tại `0x0811126e` gọi `g_ExecuteScript(script, "main", ...)` (`0x082657e5`). Riêng `fldmap_boat1.lua` dùng chuẩn S3Relay (`fenglingdu_main`) nên dispatcher gọi `"fenglingdu_main"` cho script này và `"main"` cho các script còn lại. | `MissionManager::take_due_system_time_tasks` / `take_due_system_time_tasks_at`, `bins/gameserver/src/listen/commands.rs` (`tick_system_time_tasks`) |
+| `LuaClearMapNpc` (`ClearMapNpc`) | `0x0811a2f0` | Xóa toàn bộ NPC trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_npc` (`lua_vm/api/battle.rs`), `MapOp::ClearNpcs` (`listen/commands.rs`) |
+| `LuaClearMapTrap` (`ClearMapTrap`) | `0x0811a0a0` | Xóa bẫy trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_trap` (`lua_vm/api/battle.rs`), `MapOp::ClearTraps` (`listen/commands.rs`) |
+| `LuaClearMapObj` (`ClearMapObj`) | `0x0811a120` | Xóa vật phẩm rơi trên bản đồ `world_id` (đã cài từ `#529`). | `cb_clear_map_obj` (`lua_vm/api/battle.rs`), `MapOp::ClearObjs` (`listen/commands.rs`) |
+| `LuaForbidEnmity` (`ForbidEnmity`) | `0x0811fd20` | Bật/tắt cờ cấm mở cừu sát (`KPlayerPK::EnmityPKOpen`) cho người chơi hiện tại (`flag == 1`, đã cài từ `#529`). | `CharacterStats::forbid_enmity`, `cb_forbid_enmity` (`lua_vm/api/battle.rs`), `bins/gameserver/src/pk.rs` (`open_revenge`) |
+| `LuaGetItemStackCount` (`GetItemStackCount`) | `0x08115fd0` | Yêu cầu đúng 1 tham số (`lua_gettop == 1`), trả `-1` nếu index không hợp lệ/không tìm thấy, ngược lại trả `m_nStackNum` (`+0x218`, tối thiểu `1`). | `cb_get_item_stack_count` (`lua_vm/api/item.rs`), đăng ký `GetItemStackCount` trong `lua_vm/mod.rs` |
+| `LuaSetCreateTeamOption` (`SetCreateTeam`) | `0x0812e710` | Đã cài từ `#525`. | `CharacterStats::allow_create_team`, `cb_set_create_team` |
+
+*Chi tiết đồng bộ hành vi:*
+- `OpenMission`/`CloseMission`/`RunMission` được chạy tuần tự theo đúng thứ tự op trong `apply_mission_and_npc_ops_depth` để `InitMission()` chạy ngay tại `OpenMission(15)` và không ghi đè `SetMissionV(MS_STATE, 1)` của `fldmap_boat1.lua`.
+- Lệnh `dlg_give` (`GiveItemUI`) cập nhật `role.world/x/y`, `on_map_change`, `trigger_mission_on_leave_world`, và tôn trọng `outcome.fight_state_set` để `fld_TakeBoat` chuyển người chơi lên thuyền `337`/`338`/`339` với `fight_state = 0` trong 10 phút chờ xuất phát.
+
 ---
 
 ## Sửa di chuyển AI `CommonAction` và `FollowAttack` (`#586`)
@@ -1943,6 +1982,59 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 - **Bỏ qua mục tiêu bận (`OverTargetCK`):** khi bật, bỏ qua quái có `is_contested == true` (đã có người chơi khác đang đánh).
 - **Thứ tự chiêu (`VTCombat`):** tối đa 5 chiêu xoay vòng (`combat_skills: [u16; 5]`), cộng `opener_skill` (đánh 1 lần khi gặp mục tiêu mới) và `boss_skill` (ưu tiên khi `is_boss`). Mỗi chiêu đều giữ kiểm tra vũ khí và cưỡi ngựa; UI chỉ liệt kê kỹ năng chiến đấu đã học và `req_level <= 90` (phạm vi SHXT).
 - **Xử lý quái kẹt (`QuaiKet`):** khi máu quái không đổi đủ `4.0s` và `> 10%`, phát `AutoAction::ClearTarget` + `AutoAction::MoveAway` (lùi `120px` ngược hướng quái) rồi đưa vào blacklist `12s`; quái còn `<= 10%` máu thì tiếp tục đánh.
+
+---
+
+## Phần 38 - Auto buff, bùa và hào quang có thời gian lặp riêng (`#678`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 3: `Support1..3`, `Aura1..3`, `LifeReplenishCK`/`Edit`) của VLOFFLINE:
+
+- **3 ô buff/bùa & 3 ô hào quang độc lập:** `support_skills` / `support_repeat_ms` (`SupportRepeatMs*`) và `aura_skills` / `aura_repeat_ms` (`AuraRepeatMs*`) với bộ đếm cooldown riêng trong `AutoState` (`support_cds`, `aura_cds`, `aura_step`). Hào quang xoay vòng giữa các ô đã cấu hình.
+- **Bỏ qua buff còn hiệu lực:** `BuffCandidate.remaining_secs` đọc từ `stats.skill_states` (`remaining_secs`); không thi triển lại khi thời gian còn `> 3.0s` (`BUFF_REFRESH_MARGIN_SECS`).
+- **Chế độ (`BuffMode`):** `BuffThenFight` (buff trước rồi đánh) và `BuffOnly` (chỉ buff/bùa/hào quang/hồi máu đồng đội, không đánh quái).
+- **Hồi máu đồng đội (`LifeRep` / Nga My):** chọn đồng đội có `%HP` thấp nhất `<= life_rep_pct` trong `allies` và phát `AutoAction::HealAlly` (mặc định dùng kỹ năng `93` Từ Hàng Phổ Độ khi `life_rep_skill == 0`, cooldown `2.0s`).
+
+---
+
+## Phần 39 - Auto nhặt đồ và lọc theo thuộc tính (`#679`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 2: `Nhặt đồ`) của VLOFFLINE:
+
+- **Công tắc riêng:** `pick_money` (`PickMoneyChecker`), `pick_equip` (`PickChecker`), `pick_not_equip` (`PickNotEquipChecker`), `pick_kind` (`All` / `MagicOrBetter` / `GoldOnly`), `follow_pick` (`FollowPickCK`, tắt thì chỉ nhặt trong `160px`), `pick_fight_none` (`PickFightNoneCK` / `PickFN`, cho phép nhặt khi `fight_state == 0`), `save_jewelry` (`SaveJewelryCK`, giữ nhẫn `detail=3`, dây chuyền `detail=4`, ngọc bội `detail=9`).
+- **Bộ lọc thuộc tính (`FilterMagic`):** danh sách `MagicFilterRule { attrib_id, min_value }`; hàm `matches_magic_filter` yêu cầu thỏa mọi quy tắc trong danh sách (`all`).
+- **Bảo vệ đồ Hoàng Kim & dùng chung cho hậu cần (`#680`):** `should_pick_drop` và `should_keep_item` luôn nhặt và giữ đồ Hoàng Kim (`quality >= 2`), trang sức khi bật `save_jewelry`, và trang bị đạt bộ lọc `FilterMagic`.
+
+---
+
+## Phần 40 - Auto hậu cần: sửa đồ, bán rác và mua thuốc (`#680`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (`OtherRepairEqCK`, `OtherSellTrashCK`, `SaveTrashPrice`, `VTMuaThuoc*`) của VLOFFLINE:
+
+- **Mặc định an toàn:** toàn bộ công tắc `auto_repair`, `sell_trash`, `buy_hp_enabled`, `buy_mp_enabled` mặc định tắt (`false`).
+- **Bảo vệ tuyệt đối khi bán rác (`is_protected_from_sell`):** không bao giờ bán đồ đang mặc (`is_equipped`), đồ khóa (`is_locked`), vật phẩm nhiệm vụ (`is_quest`), đồ Hoàng Kim (`quality >= 2`), đồ khớp bộ lọc thuộc tính (`matches_filter`), vật phẩm không phải trang bị (`genre != 0`), và trang bị có `price > save_trash_price` khi bật.
+- **Sửa đồ (`plan_repairs`):** chỉ sửa trang bị đang mặc bị giảm độ bền (`durability < max_durability`).
+- **Mua thuốc (`plan_buy_potions`):** giới hạn số lượng giữ `1..=200`, chỉ mua khi dưới ngưỡng; thiếu bạc thì dừng bước mua và trả `MSG_LOGISTICS_NO_MONEY`, không lặp vô hạn.
+
+---
+
+## Phần 41 - Auto cất đồ, rút bạc và xếp hành trang (`#681`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (`OtherInventoryItemCK`, `OtherInventoryMoneyCK`, `RutTienBoxCK`, `SortEquipmentCK`) của VLOFFLINE:
+
+- **Không lưu mật khẩu rương:** `AutoConfig` tuyệt đối không chứa trường mật khẩu rương. Khi rương đang khóa (`stash_locked == true`), `plan_stash` dừng toàn bộ thao tác và trả `MSG_STASH_LOCKED`.
+- **Cất đồ & cất/rút bạc (`plan_stash`):** cất vật phẩm theo chỗ trống còn lại (dừng và báo `MSG_STASH_FULL` khi đầy); cất bạc vượt `stash_keep_money` hoặc rút bạc lên tối đa `withdraw_target_money` (bảo toàn tổng bạc giữa túi và rương).
+- **Xếp hành trang (`can_sort_bag`):** chỉ cho phép khi `fight_state == 0`, không giao dịch, không mở cửa sổ modal và hết cooldown.
+
+---
+
+## Phần 42 - Auto theo sau, đi theo tọa độ, tổ đội và lên ngựa (`#682`)
+
+Đối chiếu `Ui/ui3/uiautoplay.ini` (Tab 4: `FollowChecker`, `MoveMpsCK`, `PTChecker`, `AutoHorseCK`) của VLOFFLINE:
+
+- **Theo sau (`plan_follow`):** bám `follow_name` khi xa hơn `follow_radius`; mất dấu thì đi tới vị trí thấy lần cuối (`follow_last_pos`) rồi dừng.
+- **Đi vòng theo tọa độ (`next_waypoint`):** lặp qua danh sách `move_waypoints` trên cùng bản đồ, tự chuyển điểm khi cách `<= 60px`.
+- **Tổ đội tự động (`should_auto_invite`, `should_auto_accept`):** lọc theo `PartyKind` (`InviteOnly` / `AcceptOnly` / `InviteAndAccept`) và danh sách tên `party_list` (không phân biệt hoa-thường; danh sách rỗng = chấp nhận mọi người chơi).
+- **Tự lên/xuống ngựa (`desired_horse_state`):** lên ngựa khi di chuyển xa (`>= 320px`), xuống ngựa khi kỹ năng đang đánh không dùng được trên ngựa.
 
 ---
 

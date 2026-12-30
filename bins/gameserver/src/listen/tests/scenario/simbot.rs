@@ -610,7 +610,7 @@ fn scenario_simbot_tianwang_route_669() {
             let empty = HashMap::new();
             let scene = Scene { world: &sc.world, now: turn, cfg: &cfg, bands: &[], teams: &teams,
                 leaders: &empty, positions: &HashMap::new(), heal_targets: &empty,
-                npcs: &npcs, ground: &[], pk_targets: &HashMap::new() };
+                npcs: &npcs, ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &HashMap::new() };
             sect::next(&plan, &scene, role)
         };
         match step {

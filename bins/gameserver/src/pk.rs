@@ -39,11 +39,20 @@ pub fn relation(a: &Role, b: &Role, b_acct: &str) -> Relation {
     }
     let (ca, cb) = (base_camp(&a.stats), base_camp(&b.stats));
     let fighting = a.stats.fight_state != 0 && b.stats.fight_state != 0;
-    if a.stats.pk_mode == 2 && fighting && ca != CAMP_BEGIN && cb != CAMP_BEGIN && ca != cb {
-        return Relation::Enemy;
-    }
     if a.team_id != 0 && a.team_id == b.team_id {
         return Relation::Ally;
+    }
+    // `KNpcSet::GetRelation` (`0x080b6686`): same-guild check runs before Đồ sát (`pk_mode == 2`)
+    // forces Enemy, except when either side is `CAMP_FREE` (4) or active enmity above.
+    if !a.stats.tong_name.is_empty()
+        && a.stats.tong_name == b.stats.tong_name
+        && ca != CAMP_FREE
+        && cb != CAMP_FREE
+    {
+        return Relation::Ally;
+    }
+    if a.stats.pk_mode == 2 && fighting && ca != CAMP_BEGIN && cb != CAMP_BEGIN && ca != cb {
+        return Relation::Enemy;
     }
     match camp_relation(ca, cb) {
         Relation::Enemy if !fighting || a.stats.pk_mode == 0 || b.stats.pk_mode == 0 => Relation::None,
@@ -63,6 +72,12 @@ pub fn can_attack(a: &Role, b: &Role, b_acct: &str) -> Result<(), &'static str> 
         "Bạn đang ở chế độ Luyện công, không thể tấn công người chơi khác!"
     } else if a.team_id != 0 && a.team_id == b.team_id {
         "Không thể tấn công đồng đội!"
+    } else if !a.stats.tong_name.is_empty()
+        && a.stats.tong_name == b.stats.tong_name
+        && ca != CAMP_FREE
+        && cb != CAMP_FREE
+    {
+        "Không thể tấn công thành viên cùng bang!"
     } else if ca == cb && ca != CAMP_FREE {
         "Hai người cùng màu không thể tấn công nhau!"
     } else if a.stats.pk_mode == 1 && b.stats.pk_mode == 0 {

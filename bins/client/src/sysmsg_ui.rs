@@ -116,6 +116,8 @@ pub enum SysMsgAction {
     OpenQuest,
     /// `byConfirmType = 7` (`SMCT_UI_TEAM_INVITE`): opens 3-button confirm for party invite.
     TeamInvite { leader_id: u32, leader_name: String },
+    /// Join application sent to a recruiting leader (`team_apply_req` -> `team_reply_apply`).
+    TeamApply { applicant_id: u32, applicant_name: String },
     /// `byConfirmType = 11` (`SMCT_UI_FRIEND_INVITE`): opens 3-button confirm for friend invite.
     FriendInvite { requester: String },
     /// `byConfirmType = 12` (`SMCT_UI_TRADE`): opens 3-button confirm for trade request.
@@ -132,7 +134,10 @@ impl SysMsgAction {
     pub fn needs_confirm(&self) -> bool {
         matches!(
             self,
-            Self::TeamInvite { .. } | Self::FriendInvite { .. } | Self::TradeInvite { .. }
+            Self::TeamInvite { .. }
+                | Self::TeamApply { .. }
+                | Self::FriendInvite { .. }
+                | Self::TradeInvite { .. }
         )
     }
 
@@ -146,6 +151,9 @@ impl SysMsgAction {
         match self {
             Self::TeamInvite { leader_id, .. } => {
                 Some(format!("team_reply {leader_id} {}", u8::from(accept)))
+            }
+            Self::TeamApply { applicant_id, .. } => {
+                Some(format!("team_reply_apply {applicant_id} {}", u8::from(accept)))
             }
             Self::FriendInvite { requester } => {
                 let tok = wire_token(requester);
@@ -241,6 +249,26 @@ impl SysMsgState {
             action: SysMsgAction::TeamInvite {
                 leader_id,
                 leader_name,
+            },
+            arrived_at: now,
+        })
+    }
+
+    /// Party join application queued for the recruiting leader (`team_apply_req`).
+    pub fn push_team_apply(
+        &mut self,
+        applicant_id: u32,
+        applicant_name: impl Into<String>,
+        now: f64,
+    ) -> bool {
+        let applicant_name = applicant_name.into();
+        self.push(SysMsgItem {
+            icon: SysMsgIcon::Team,
+            text: format!("{applicant_name} xin gia nhập nhóm của Bạn"),
+            priority: 2,
+            action: SysMsgAction::TeamApply {
+                applicant_id,
+                applicant_name,
             },
             arrived_at: now,
         })
@@ -694,6 +722,7 @@ pub fn update_sysmsg_ui(
                     }
                     SysMsgAction::InfoOnly
                     | SysMsgAction::TeamInvite { .. }
+                    | SysMsgAction::TeamApply { .. }
                     | SysMsgAction::FriendInvite { .. }
                     | SysMsgAction::TradeInvite { .. } => {}
                 }
@@ -1015,6 +1044,25 @@ mod tests {
             "KUiInformation3 confirm bar must sit directly above the bottom-right icon"
         );
         assert_eq!((24.0 * ICON_SCALE).round(), ICON_SIZE_PX);
+    }
+
+    #[test]
+    fn team_apply_sysmsg_confirm_commands_620() {
+        let mut st = SysMsgState::default();
+        assert!(st.push_team_apply(77, "Doan Du", 10.0));
+        assert!(!st.push_team_apply(77, "Doan Du", 11.0), "duplicate must be filtered");
+        let item = st.queue.pop().unwrap();
+        assert_eq!(item.icon, SysMsgIcon::Team);
+        assert!(item.action.needs_confirm());
+        assert_eq!(
+            item.action.confirm_command(SysMsgConfirmBtn::Accept).as_deref(),
+            Some("team_reply_apply 77 1")
+        );
+        assert_eq!(
+            item.action.confirm_command(SysMsgConfirmBtn::Refuse).as_deref(),
+            Some("team_reply_apply 77 0")
+        );
+        assert_eq!(item.action.confirm_command(SysMsgConfirmBtn::Ignore), None);
     }
 
     #[test]

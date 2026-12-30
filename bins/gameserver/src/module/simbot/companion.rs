@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use jx_role::{faction_id_from_str, starter_role_data};
 use jx_simbot::BotProfile;
 
+use crate::late_maps::Lookup;
 use crate::listen::{Account, Role, World};
 use crate::module::Call;
 use crate::player::{sect_skill_list, StatKind};
@@ -26,6 +27,7 @@ pub const COMMANDS: &[&str] = &[
     "simbot_addstat",
     "simbot_addskill",
     "simbot_addskill_fill",
+    "simbot_set_level",
     "simbot_reset_stats",
     "simbot_reset_skills",
     "simbot_gear",
@@ -35,7 +37,7 @@ pub const COMMANDS: &[&str] = &[
 
 const FACTION_LEVEL: i32 = 10;
 const MIN_LEVEL: i32 = 1;
-const MAX_LEVEL: i32 = 99;
+const MAX_LEVEL: i32 = 200;
 const MAX_SHXT_SKILL_REQ: i32 = 90;
 
 /// Vietnamese display names for the 10 SHXT sects (order matches `admin_card::FACTIONS`).
@@ -72,6 +74,7 @@ pub fn handle_command(world: &World, call: &Call) -> Option<String> {
         "simbot_addstat" => Some(cmd_addstat(world, call.args)),
         "simbot_addskill" => Some(cmd_addskill(world, call.args, false)),
         "simbot_addskill_fill" => Some(cmd_addskill(world, call.args, true)),
+        "simbot_set_level" => Some(cmd_set_level(world, call.account, call.args)),
         "simbot_reset_stats" => Some(cmd_reset_stats(world, call.args)),
         "simbot_reset_skills" => Some(cmd_reset_skills(world, call.args)),
         "simbot_gear" => Some(cmd_gear(world, call.account, call.args)),
@@ -262,6 +265,9 @@ fn build_custom_companion(
         }
         // Grant the full level-based pool of free skill points: (level - 1).
         role.stats.skill_points = (role.stats.level - 1).max(0);
+        // SHXT level-90 skills default to max level when companion level >= 90
+        // (they are proficiency/exp-based and do not consume skill_points).
+        max_default_90_skills(&mut role, &world.player_tables);
     }
 
     super::birth::dress(&mut role, world, None, None, bot_id);
@@ -277,6 +283,37 @@ fn build_custom_companion(
     role.is_simbot = true;
     let _ = world.next_uid.load(Ordering::Relaxed);
     role
+}
+
+fn is_default_90_skill(req: i32, is_exp_skill: bool) -> bool {
+    req == MAX_SHXT_SKILL_REQ || (req >= 80 && req <= MAX_SHXT_SKILL_REQ && is_exp_skill)
+}
+
+/// Set SHXT level-90/9x skills (`req_level == 90`, or `req_level >= 80` with `is_exp_skill`)
+/// to their max level by default once the companion reaches level 90+.
+/// Does not consume `skill_points`.
+fn max_default_90_skills(role: &mut Role, tables: &crate::player::PlayerTables) {
+    if role.stats.level < MAX_SHXT_SKILL_REQ {
+        return;
+    }
+    let to_max: Vec<(u16, i32)> = role
+        .stats
+        .skills
+        .iter()
+        .filter_map(|sk| {
+            let def = tables.skill_def(sk.id)?;
+            let (req, max) = tables.skill_limits(sk.id);
+            let max_lv = max.max(1);
+            if is_default_90_skill(req, def.is_exp_skill) && sk.level < max_lv {
+                Some((sk.id, max_lv))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for (id, max_lv) in to_max {
+        role.stats.learn_magic(id, max_lv);
+    }
 }
 
 fn random_companion_name(world: &World, bot_id: u32) -> String {
@@ -487,8 +524,8 @@ fn cmd_toggle(world: &World, caller_acct: &str, args: &[&str]) -> String {
                 .expect("accounts")
                 .get(caller_acct)
                 .and_then(|a| a.role.as_ref())
-                .map(|r| (r.world, r.x + 64, r.y));
-            if let Some((w, x, y)) = caller_pos {
+                .map(|r| (r.world, r.x + 64, r.y, r.stats.fight_state));
+            if let Some((w, x, y, fs)) = caller_pos {
                 if let Some(bot) = world
                     .accounts
                     .lock()
@@ -499,6 +536,7 @@ fn cmd_toggle(world: &World, caller_acct: &str, args: &[&str]) -> String {
                     bot.world = w;
                     bot.x = x;
                     bot.y = y;
+                    sync_companion_fight_state(world, bot, fs);
                 }
             }
             if !invite_companion(world, caller_acct, &key) {
@@ -610,20 +648,18 @@ pub fn orders_for_owner(owner: &str) -> SquadOrders {
         .unwrap_or_default()
 }
 
-pub fn orders_for_team(world: &World, team_id: u32) -> SquadOrders {
-    if team_id == 0 {
-        return SquadOrders::default();
+/// Build `team_id -> SquadOrders` from an already-locked `accounts` map (avoids re-locking `world.accounts` during `simbot::tick`).
+pub fn squad_orders_map(
+    accounts: &std::collections::HashMap<String, crate::listen::Account>,
+) -> std::collections::HashMap<u32, SquadOrders> {
+    let mut out = std::collections::HashMap::new();
+    for (acct, a) in accounts {
+        let Some(r) = a.role.as_ref() else { continue };
+        if !r.is_simbot && r.team_id != 0 {
+            out.insert(r.team_id, orders_for_owner(acct));
+        }
     }
-    let owner = world
-        .accounts
-        .lock()
-        .expect("accounts")
-        .iter()
-        .find_map(|(acct, a)| {
-            let r = a.role.as_ref()?;
-            (!r.is_simbot && r.team_id == team_id).then_some(acct.clone())
-        });
-    owner.map(|o| orders_for_owner(&o)).unwrap_or_default()
+    out
 }
 
 fn reset_orders(owner: &str) {
@@ -681,8 +717,8 @@ fn cmd_summon(world: &World, caller_acct: &str) -> String {
         .expect("accounts")
         .get(caller_acct)
         .and_then(|a| a.role.as_ref())
-        .map(|r| (r.world, r.x, r.y, r.stats.faction.clone(), r.stats.lead_level));
-    let Some((cw, cx, cy, faction, lead_level)) = caller_info else {
+        .map(|r| (r.world, r.x, r.y, r.stats.faction.clone(), r.stats.lead_level, r.stats.fight_state));
+    let Some((cw, cx, cy, faction, lead_level, c_fs)) = caller_info else {
         return "fail enter first\n".into();
     };
     if faction.is_empty() {
@@ -719,7 +755,7 @@ fn cmd_summon(world: &World, caller_acct: &str) -> String {
                 bot.world = cw;
                 bot.x = cx + off_x;
                 bot.y = cy + off_y;
-                let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, bot);
+                sync_companion_fight_state(world, bot, c_fs);
                 moved += 1;
             }
             (in_p, ow)
@@ -851,6 +887,56 @@ fn cmd_addskill(world: &World, args: &[&str], fill: bool) -> String {
     out
 }
 
+fn cmd_set_level(world: &World, caller_acct: &str, args: &[&str]) -> String {
+    let Some(id_str) = args.first() else {
+        return "fail simbot_set_level <bot_id> <level>\n".into();
+    };
+    let Some(bot_id) = id_str.parse::<u32>().ok() else {
+        return "fail bad_bot_id\n".into();
+    };
+    let Some(raw_lv) = args.get(1).and_then(|v| v.parse::<i32>().ok()) else {
+        return "fail bad_level\n".into();
+    };
+    let new_lv = raw_lv.clamp(MIN_LEVEL, MAX_LEVEL);
+    let key = format!("{BOT_ACCOUNT_PREFIX}{bot_id}");
+    let (stat_out, skill_out, saved_data, name) = {
+        let mut accounts = world.accounts.lock().expect("accounts");
+        let Some(role) = accounts
+            .get_mut(&key)
+            .and_then(|a| a.role.as_mut())
+            .filter(|r| r.is_simbot)
+        else {
+            return "fail companion_not_found\n".into();
+        };
+        role.stats.set_level(new_lv, &world.player_tables);
+        max_default_90_skills(role, &world.player_tables);
+        role.stats.recalc_equip_bonuses(&world.player_tables);
+        role.stats.life = role.stats.life_max;
+        role.stats.mana = role.stats.mana_max;
+        role.stat_dirty = true;
+        (
+            format_stat(bot_id, role),
+            format_skills(bot_id, role, world),
+            role.to_role_data(&key),
+            role.name.clone(),
+        )
+    };
+    if let Some(host) = lock_host(world).as_mut() {
+        if let Some(profile) = host.snapshot.bots.iter_mut().find(|b| b.bot_id == bot_id) {
+            profile.level = new_lv as u16;
+            profile.set_role(saved_data);
+            host.dirty = true;
+        }
+    }
+    let mut out = String::new();
+    out.push_str(&stat_out);
+    out.push_str(&skill_out);
+    out.push_str(&format!("companion_msg Đã đổi cấp {name} thành Lv.{new_lv}.\n"));
+    out.push_str(&cmd_list(world, caller_acct));
+    out.push_str(&format!("ok simbot_set_level {bot_id} {new_lv}\n"));
+    out
+}
+
 fn cmd_reset_stats(world: &World, args: &[&str]) -> String {
     let Some(id_str) = args.first() else {
         return "fail simbot_reset_stats <bot_id>\n".into();
@@ -908,6 +994,15 @@ fn cmd_reset_skills(world: &World, args: &[&str]) -> String {
     out
 }
 
+fn sync_companion_fight_state(world: &World, bot: &mut Role, leader_fight_state: i32) {
+    if world.safe_zones.contains_key(&bot.world) {
+        let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, bot);
+    } else if bot.stats.fight_state != leader_fight_state {
+        bot.stats.set_fight_state(leader_fight_state);
+        bot.stat_dirty = true;
+    }
+}
+
 /// Pull any active custom companion onto its party leader's map when they are separated
 /// by a teleport/map change (`Xa Phu`, `Thần Hành Phù`, `Thổ Địa Phù`).
 pub fn sync_custom_companions_to_leader(world: &World) {
@@ -924,9 +1019,12 @@ pub fn sync_custom_companions_to_leader(world: &World) {
     if custom_ids.is_empty() {
         return;
     }
-    let moves: Vec<(String, i32, i32, i32, i32)> = {
+    let (moves, leader_states): (
+        Vec<(String, i32, i32, i32, i32, i32)>,
+        std::collections::HashMap<u32, (i32, i32)>,
+    ) = {
         let accounts = world.accounts.lock().expect("accounts");
-        let leaders: std::collections::HashMap<u32, (i32, i32, i32)> = accounts
+        let leaders: std::collections::HashMap<u32, (i32, i32, i32, i32)> = accounts
             .iter()
             .filter_map(|(acct, a)| {
                 let r = a.role.as_ref()?;
@@ -939,10 +1037,11 @@ pub fn sync_custom_companions_to_leader(world: &World) {
                 if !orders_for_owner(acct).follow {
                     return None;
                 }
-                Some((r.team_id, (r.world, r.x, r.y)))
+                Some((r.team_id, (r.world, r.x, r.y, r.stats.fight_state)))
             })
             .collect();
-        accounts
+        let ls = leaders.iter().map(|(&tid, &(lw, _, _, lfs))| (tid, (lw, lfs))).collect();
+        let mv = accounts
             .iter()
             .filter_map(|(k, a)| {
                 let id = parse_bot_id(k)?;
@@ -953,17 +1052,18 @@ pub fn sync_custom_companions_to_leader(world: &World) {
                 if r.team_id == 0 || r.stats.is_dead() {
                     return None;
                 }
-                let &(lw, lx, ly) = leaders.get(&r.team_id)?;
+                let &(lw, lx, ly, lfs) = leaders.get(&r.team_id)?;
                 let dist = crate::combat::scene_dist(r.x, r.y, lx, ly);
                 if r.world != lw || dist > 1500.0 {
-                    Some((k.clone(), r.world, lw, lx + 64, ly))
+                    Some((k.clone(), r.world, lw, lx + 64, ly, lfs))
                 } else {
                     None
                 }
             })
-            .collect()
+            .collect();
+        (mv, ls)
     };
-    for (key, old_world, new_world, nx, ny) in moves {
+    for (key, old_world, new_world, nx, ny, lfs) in moves {
         let hash = crate::team::fnv1a(&key);
         {
             let mut accounts = world.accounts.lock().expect("accounts");
@@ -971,14 +1071,15 @@ pub fn sync_custom_companions_to_leader(world: &World) {
                 bot.world = new_world;
                 bot.x = nx;
                 bot.y = ny;
-                let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, bot);
+                sync_companion_fight_state(world, bot, lfs);
             }
         }
         if old_world != new_world {
             crate::listen::push_to_world_others(world, &key, old_world, &format!("pleave {hash}\n"));
         }
     }
-    // Full heal and repair equipped gear when a living companion is in town (fight_state == 0).
+    // Keep wilderness/cave companions synced to leader's fight_state (avoids stuck "khu vực an toàn"),
+    // and full-heal/repair equipped gear when a living companion is in town (fight_state == 0).
     let mut accounts = world.accounts.lock().expect("accounts");
     for (k, a) in accounts.iter_mut() {
         let Some(id) = parse_bot_id(k) else { continue };
@@ -986,7 +1087,16 @@ pub fn sync_custom_companions_to_leader(world: &World) {
             continue;
         }
         let Some(bot) = a.role.as_mut() else { continue };
-        if bot.team_id == 0 || bot.stats.is_dead() || bot.stats.fight_state != 0 {
+        if bot.team_id == 0 || bot.stats.is_dead() {
+            continue;
+        }
+        if let Some(&(lw, lfs)) = leader_states.get(&bot.team_id) {
+            if bot.world == lw && !world.safe_zones.contains_key(&bot.world) && bot.stats.fight_state != lfs {
+                bot.stats.set_fight_state(lfs);
+                bot.stat_dirty = true;
+            }
+        }
+        if bot.stats.fight_state != 0 {
             continue;
         }
         bot.stats.life = bot.stats.life_max;
@@ -1369,8 +1479,96 @@ mod tests {
 
         let attack = cmd_order(&world, "player_ord", &["attack"]);
         assert!(attack.contains("companion_order follow attack"), "{attack}");
+        assert_eq!(orders_for_owner("player_ord").follow, true);
         assert!(orders_for_owner("player_ord").attack);
         assert!(cmd_order(&world, "player_ord", &["bogus"]).starts_with("fail "));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn tick_with_active_custom_companion_does_not_deadlock() {
+        let world = test_world();
+        let starter_data = jx_role::starter_role_data("leader_dl", "Leader", 0, 0, world.spawn_world);
+        let mut leader = Role::from_role_data(
+            &starter_data,
+            &world.player_tables,
+            &world.item_catalog,
+            &world.obstacles,
+            (world.spawn_world, world.spawn_x, world.spawn_y),
+        );
+        leader.stats.camp = 1;
+        leader.stats.cur_camp = 1;
+        leader.stats.faction = "wudang".into();
+        leader.stats.lead_level = 50;
+        world.accounts.lock().unwrap().insert(
+            "leader_dl".into(),
+            Account { password: String::new(), role: Some(leader), active_session: Some(1) },
+        );
+        let out = cmd_recruit(&world, "leader_dl", &["wudang", "60"]);
+        assert!(out.contains("ok simbot_recruit 1"), "{out}");
+        // Previously deadlocked on re-entrant `world.accounts.lock()` inside `orders_for_team`.
+        for now in 0..6 {
+            super::super::tick(&world, now);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn set_level_allows_200_and_clamps_above() {
+        let world = test_world();
+        let rec = cmd_recruit(&world, "player1", &["wudang", "60"]);
+        assert!(rec.contains("ok simbot_recruit 1"), "{rec}");
+
+        let ok200 = cmd_set_level(&world, "player1", &["1", "200"]);
+        assert!(ok200.contains("ok simbot_set_level 1 200"), "{ok200}");
+        let clamped = cmd_set_level(&world, "player1", &["1", "250"]);
+        assert!(clamped.contains("ok simbot_set_level 1 200"), "{clamped}");
+        let key = format!("{BOT_ACCOUNT_PREFIX}1");
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(&key).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.level, 200);
+        let skills90: Vec<_> = role
+            .stats
+            .skills
+            .iter()
+            .filter(|sk| {
+                world.player_tables.skill_def(sk.id).is_some_and(|def| {
+                    is_default_90_skill(world.player_tables.skill_limits(sk.id).0, def.is_exp_skill)
+                })
+            })
+            .collect();
+        assert!(!skills90.is_empty(), "wudang should have level-90/9x skills");
+        for sk in skills90 {
+            let max_lv = world.player_tables.skill_limits(sk.id).1.max(1);
+            assert_eq!(sk.level, max_lv, "skill {} should be maxed after leveling to 200", sk.id);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn recruit_level_90_maxes_90_skills_without_spending_points() {
+        let world = test_world();
+        let rec = cmd_recruit(&world, "player1", &["wudang", "90"]);
+        assert!(rec.contains("ok simbot_recruit 1"), "{rec}");
+        let key = format!("{BOT_ACCOUNT_PREFIX}1");
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get(&key).unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.skill_points, 89, "90 skills must not consume skill_points");
+        let skills90: Vec<_> = role
+            .stats
+            .skills
+            .iter()
+            .filter(|sk| {
+                world.player_tables.skill_def(sk.id).is_some_and(|def| {
+                    is_default_90_skill(world.player_tables.skill_limits(sk.id).0, def.is_exp_skill)
+                })
+            })
+            .collect();
+        assert!(!skills90.is_empty(), "wudang should have level-90/9x skills");
+        for sk in skills90 {
+            let max_lv = world.player_tables.skill_limits(sk.id).1.max(1);
+            assert_eq!(sk.level, max_lv, "skill {} should default to max level {}", sk.id, max_lv);
+        }
     }
 
     #[test]
@@ -1462,6 +1660,8 @@ mod tests {
         // 5. Full heal & durability repair in town (fight_state == 0).
         {
             let mut accounts = world.accounts.lock().unwrap();
+            let leader = accounts.get_mut("player1").unwrap().role.as_mut().unwrap();
+            leader.stats.fight_state = 0;
             let bot = accounts.get_mut(&key).unwrap().role.as_mut().unwrap();
             bot.stats.life = 10;
             bot.stats.mana = 5;
@@ -1483,6 +1683,25 @@ mod tests {
                     assert_eq!(it.durability, it.max_durability);
                 }
             }
+        }
+
+        // 6. Wilderness/cave map without safe_zones syncs fight_state from leader (avoids stuck "khu vực an toàn").
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let leader = accounts.get_mut("player1").unwrap().role.as_mut().unwrap();
+            leader.world = 319;
+            leader.x = 52_000;
+            leader.y = 114_000;
+            leader.stats.fight_state = 1;
+            let bot = accounts.get_mut(&key).unwrap().role.as_mut().unwrap();
+            bot.stats.fight_state = 0;
+        }
+        sync_custom_companions_to_leader(&world);
+        {
+            let accounts = world.accounts.lock().unwrap();
+            let bot = accounts.get(&key).unwrap().role.as_ref().unwrap();
+            assert_eq!(bot.world, 319);
+            assert_eq!(bot.stats.fight_state, 1, "wilderness companion must inherit leader fight_state=1");
         }
     }
 }

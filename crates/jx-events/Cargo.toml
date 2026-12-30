@@ -9,3 +9,6 @@ build = "../../bins/gameserver/build.rs"
 
 [dependencies]
 jx-data = { path = "../jx-data" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

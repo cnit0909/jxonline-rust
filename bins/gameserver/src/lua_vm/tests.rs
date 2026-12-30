@@ -2277,6 +2277,7 @@ fn set_punish_forbid_change_pk_and_set_create_team_lua_api() {
             str_stack: Vec::new(),
             rand_seed: 1,
             bench: None,
+            tongs: HashMap::new(),
         };
         unsafe {
             let lib = ctx.lib;

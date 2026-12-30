@@ -179,6 +179,19 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
             },
         }
     };
+    let parse_u16_range = |key: &'static str, min: u16, max: u16, out: &mut u16, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
+        match obj.get(key) {
+            None => missing.push(key),
+            Some(v) => match v.as_u64() {
+                Some(n) if n >= min as u64 && n <= max as u64 => *out = n as u16,
+                Some(n) => {
+                    *out = (n as u16).clamp(min, max);
+                    invalid.push(key);
+                }
+                None => invalid.push(key),
+            },
+        }
+    };
     let parse_i32_range = |key: &'static str, min: i32, max: i32, out: &mut i32, missing: &mut Vec<&'static str>, invalid: &mut Vec<&'static str>| {
         match obj.get(key) {
             None => missing.push(key),
@@ -242,8 +255,46 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
             _ => invalid.push("combo_life_slots"),
         },
     }
-    parse_bool("anti_poison", &mut cfg.anti_poison, &mut missing, &mut invalid);
     parse_bool("auto_buff", &mut cfg.auto_buff, &mut missing, &mut invalid);
+    match obj.get("support_skills") {
+        None => missing.push("support_skills"),
+        Some(v) => match serde_json::from_value::<[u16; 3]>(v.clone()) {
+            Ok(s) => cfg.support_skills = s,
+            Err(_) => invalid.push("support_skills"),
+        },
+    }
+    match obj.get("support_repeat_ms") {
+        None => missing.push("support_repeat_ms"),
+        Some(v) => match serde_json::from_value::<[u32; 3]>(v.clone()) {
+            Ok(s) => cfg.support_repeat_ms = s.map(|n| n.clamp(1000, 300_000)),
+            Err(_) => invalid.push("support_repeat_ms"),
+        },
+    }
+    match obj.get("aura_skills") {
+        None => missing.push("aura_skills"),
+        Some(v) => match serde_json::from_value::<[u16; 3]>(v.clone()) {
+            Ok(s) => cfg.aura_skills = s,
+            Err(_) => invalid.push("aura_skills"),
+        },
+    }
+    match obj.get("aura_repeat_ms") {
+        None => missing.push("aura_repeat_ms"),
+        Some(v) => match serde_json::from_value::<[u32; 3]>(v.clone()) {
+            Ok(s) => cfg.aura_repeat_ms = s.map(|n| n.clamp(1000, 300_000)),
+            Err(_) => invalid.push("aura_repeat_ms"),
+        },
+    }
+    match obj.get("buff_mode") {
+        None => missing.push("buff_mode"),
+        Some(v) => match serde_json::from_value::<crate::BuffMode>(v.clone()) {
+            Ok(m) => cfg.buff_mode = m,
+            Err(_) => invalid.push("buff_mode"),
+        },
+    }
+    parse_bool("life_rep_enabled", &mut cfg.life_rep_enabled, &mut missing, &mut invalid);
+    parse_i32_range("life_rep_pct", MIN_PCT, MAX_PCT, &mut cfg.life_rep_pct, &mut missing, &mut invalid);
+    parse_u16("life_rep_skill", &mut cfg.life_rep_skill, &mut missing, &mut invalid);
+    parse_bool("anti_poison", &mut cfg.anti_poison, &mut missing, &mut invalid);
 
     match obj.get("pickup") {
         None => missing.push("pickup"),
@@ -252,7 +303,82 @@ pub fn parse_config_tolerant(raw: &str) -> LoadOutcome {
             Err(_) => invalid.push("pickup"),
         },
     }
-
+    parse_bool("auto_repair", &mut cfg.auto_repair, &mut missing, &mut invalid);
+    parse_bool("sell_trash", &mut cfg.sell_trash, &mut missing, &mut invalid);
+    parse_i32_range("save_trash_price", 0, 100_000_000, &mut cfg.save_trash_price, &mut missing, &mut invalid);
+    parse_bool("buy_hp_enabled", &mut cfg.buy_hp_enabled, &mut missing, &mut invalid);
+    parse_u16_range("buy_hp_target", 1, 200, &mut cfg.buy_hp_target, &mut missing, &mut invalid);
+    parse_u16_range("buy_hp_threshold", 0, 200, &mut cfg.buy_hp_threshold, &mut missing, &mut invalid);
+    parse_bool("buy_mp_enabled", &mut cfg.buy_mp_enabled, &mut missing, &mut invalid);
+    parse_u16_range("buy_mp_target", 1, 200, &mut cfg.buy_mp_target, &mut missing, &mut invalid);
+    parse_u16_range("buy_mp_threshold", 0, 200, &mut cfg.buy_mp_threshold, &mut missing, &mut invalid);
+    parse_bool("pick_money", &mut cfg.pick_money, &mut missing, &mut invalid);
+    parse_bool("pick_equip", &mut cfg.pick_equip, &mut missing, &mut invalid);
+    parse_bool("pick_not_equip", &mut cfg.pick_not_equip, &mut missing, &mut invalid);
+    match obj.get("pick_kind") {
+        None => missing.push("pick_kind"),
+        Some(v) => match serde_json::from_value::<crate::PickKind>(v.clone()) {
+            Ok(k) => cfg.pick_kind = k,
+            Err(_) => invalid.push("pick_kind"),
+        },
+    }
+    parse_bool("follow_pick", &mut cfg.follow_pick, &mut missing, &mut invalid);
+    parse_bool("pick_fight_none", &mut cfg.pick_fight_none, &mut missing, &mut invalid);
+    parse_bool("save_jewelry", &mut cfg.save_jewelry, &mut missing, &mut invalid);
+    parse_bool("filter_equip_enabled", &mut cfg.filter_equip_enabled, &mut missing, &mut invalid);
+    match obj.get("filter_magic") {
+        None => missing.push("filter_magic"),
+        Some(v) => match serde_json::from_value::<Vec<crate::MagicFilterRule>>(v.clone()) {
+            Ok(rules) => cfg.filter_magic = rules,
+            Err(_) => invalid.push("filter_magic"),
+        },
+    }
+    parse_bool("stash_items", &mut cfg.stash_items, &mut missing, &mut invalid);
+    parse_bool("stash_money", &mut cfg.stash_money, &mut missing, &mut invalid);
+    parse_i32_range("stash_keep_money", 0, 1_000_000_000, &mut cfg.stash_keep_money, &mut missing, &mut invalid);
+    parse_bool("withdraw_money", &mut cfg.withdraw_money, &mut missing, &mut invalid);
+    parse_i32_range("withdraw_target_money", 0, 1_000_000_000, &mut cfg.withdraw_target_money, &mut missing, &mut invalid);
+    parse_bool("sort_bag", &mut cfg.sort_bag, &mut missing, &mut invalid);
+    parse_u32_range("sort_bag_interval_secs", 10, 600, &mut cfg.sort_bag_interval_secs, &mut missing, &mut invalid);
+    parse_bool("follow_enabled", &mut cfg.follow_enabled, &mut missing, &mut invalid);
+    match obj.get("follow_name") {
+        None => missing.push("follow_name"),
+        Some(v) => match v.as_str() {
+            Some(s) => cfg.follow_name = s.to_string(),
+            None => invalid.push("follow_name"),
+        },
+    }
+    match obj.get("follow_radius") {
+        None => missing.push("follow_radius"),
+        Some(v) => match v.as_f64() {
+            Some(r) if r.is_finite() => cfg.follow_radius = (r as f32).clamp(40.0, 1200.0),
+            _ => invalid.push("follow_radius"),
+        },
+    }
+    parse_bool("move_waypoints_enabled", &mut cfg.move_waypoints_enabled, &mut missing, &mut invalid);
+    match obj.get("move_waypoints") {
+        None => missing.push("move_waypoints"),
+        Some(v) => match serde_json::from_value::<Vec<[i32; 2]>>(v.clone()) {
+            Ok(wps) => cfg.move_waypoints = wps,
+            Err(_) => invalid.push("move_waypoints"),
+        },
+    }
+    parse_bool("party_enabled", &mut cfg.party_enabled, &mut missing, &mut invalid);
+    match obj.get("party_kind") {
+        None => missing.push("party_kind"),
+        Some(v) => match serde_json::from_value::<crate::PartyKind>(v.clone()) {
+            Ok(k) => cfg.party_kind = k,
+            Err(_) => invalid.push("party_kind"),
+        },
+    }
+    match obj.get("party_list") {
+        None => missing.push("party_list"),
+        Some(v) => match serde_json::from_value::<Vec<String>>(v.clone()) {
+            Ok(list) => cfg.party_list = list,
+            Err(_) => invalid.push("party_list"),
+        },
+    }
+    parse_bool("auto_horse", &mut cfg.auto_horse, &mut missing, &mut invalid);
     parse_bool("return_to_anchor", &mut cfg.return_to_anchor, &mut missing, &mut invalid);
     parse_bool("auto_portal", &mut cfg.auto_portal, &mut missing, &mut invalid);
     parse_bool("tp_life_less", &mut cfg.tp_life_less, &mut missing, &mut invalid);

@@ -118,5 +118,6 @@ pub(crate) fn new_simbot_test_world(host: crate::module::simbot::SimbotHost) -> 
         map_names,
         pending_dismiss_mates: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
     }
 }

@@ -629,7 +629,7 @@ fn scenario_simbot_pk_ai_631() {
         let empty = HashMap::new();
         let scene = Scene { world: &sc.world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
             leaders: &empty, positions: &HashMap::new(), heal_targets: &empty,
-            npcs: &[], ground: &[], pk_targets: &targets };
+            npcs: &[], ground: &[], pk_targets: &targets, squad_orders: &HashMap::new(), party_allies: &HashMap::new() };
         let mut me = Me { rank: 0, key: "simbot:631", bot, role, pace: 2 };
         life.pk_fight(&scene, &mut me)
     };

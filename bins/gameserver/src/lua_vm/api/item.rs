@@ -656,6 +656,32 @@ lua_cb!(cb_get_item_magic_attrib, |ctx, lib, l| {
     4
 });
 
+lua_cb!(cb_get_item_stack_count, |ctx, lib, l| {
+    // Verified `jx_linux_y::LuaGetItemStackCount` (`0x08115fd0`):
+    // requires 1 argument (`lua_gettop == 1`), returns `-1` if missing or invalid item index,
+    // otherwise returns `m_nStackNum` (+0x218, clamped to >= 1).
+    if (lib.gettop)(l) != 1 {
+        (lib.pushnumber)(l, -1.0);
+        return 1;
+    }
+    let idx = (lib.tointegerx)(l, 1, ptr::null_mut());
+    if idx <= 0 {
+        (lib.pushnumber)(l, -1.0);
+        return 1;
+    }
+    let uid = idx as u32;
+    let stack = ctx.cur_player(l).and_then(|p| {
+        p.stats
+            .bag
+            .iter()
+            .chain(p.stats.equipped.iter().flatten())
+            .find(|it| it.uid == uid)
+            .map(|it| it.count.max(1) as f64)
+    });
+    (lib.pushnumber)(l, stack.unwrap_or(-1.0));
+    1
+});
+
 lua_cb!(cb_remove_item_by_index, |ctx, lib, l| {
     // Verified `jx_linux_y::LuaRemoveItemByIndex` (`0x081270e0`): calls
     // `KItemList::Remove(int)` (`0x0807af60`) and `KItemSet::Remove(idx, player, 0x0d, 1)`

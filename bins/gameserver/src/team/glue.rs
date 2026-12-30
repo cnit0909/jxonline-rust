@@ -89,6 +89,7 @@ fn snapshot_lines(people: &People, tables: &PlayerTables, team: &Team) -> (Signa
             ));
         }
     }
+    lines.push(format!("team_open_state {}", u8::from(team.open)));
     lines.push("team_end".to_string());
     (sig, lines)
 }
@@ -133,6 +134,29 @@ pub fn apply(people: &mut People, teams: &mut TeamManager, tables: &PlayerTables
                     r.team_id = 0;
                 }
                 people.send(&acct, "team_none".to_string());
+            }
+            Effect::MenuState(acct, state) => {
+                if let Some(r) = people.role_mut(&acct) {
+                    r.menu_state = state;
+                    r.trade_banner.clear();
+                }
+                let line = format!("menu_state {} {state}", fnv1a(&acct));
+                let world_id = people.role(&acct).map(|r| r.world);
+                let recipients: Vec<String> = people
+                    .accounts
+                    .iter()
+                    .filter_map(|(k, a)| {
+                        let r = a.role.as_ref()?;
+                        if k == &acct || world_id.is_some_and(|w| r.world == w) {
+                            Some(k.clone())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                for who in recipients {
+                    people.send(&who, line.clone());
+                }
             }
         }
     }
@@ -243,6 +267,28 @@ pub fn handle(
             let accept = parts.next() == Some("1");
             teams.reply(name, &leader, accept, &|a| people.facts(tables, a))
         }
+        "team_open" | "team_close" => {
+            teams.set_open(name, verb == "team_open", &|a| people.facts(tables, a))
+        }
+        "team_apply" => {
+            let leader = match target_of(people, parts) {
+                Ok(t) => t,
+                Err(reply) => return reply,
+            };
+            let t = people.role(&leader).map(|r| (r.world, r.x, r.y)).unwrap_or_default();
+            if !around(my_pos, t) {
+                return fail("team_too_far", "Người chơi đó ở quá xa.");
+            }
+            teams.apply(name, &leader, &|a| people.facts(tables, a))
+        }
+        "team_reply_apply" => {
+            let applicant = match target_of(people, parts) {
+                Ok(t) => t,
+                Err(reply) => return reply,
+            };
+            let accept = parts.next() == Some("1");
+            teams.reply_apply(name, &applicant, accept, &|a| people.facts(tables, a))
+        }
         "team_leave" => Ok(teams.leave(name, &|a| people.facts(tables, a))),
         "team_dismiss" => teams.dismiss(name),
         "team_kick" | "team_captain" => {
@@ -278,6 +324,11 @@ pub fn handle(
 
 /// Lock order: `accounts` -> `teams`.
 pub fn command(world: &World, name: &str, verb: &str, parts: &mut SplitWhitespace) -> String {
+    // Original `KTeam::SetTeamOpen` (`0x080e51ee`) and `KTeam::SetTeamClose` (`0x080e50be`):
+    // refuse while trading (`CheckTrading`).
+    if matches!(verb, "team_open" | "team_close") && world.modules.is_busy(name) {
+        return fail("team_trading", "Đang giao dịch, không thể thay đổi trạng thái tuyển thành viên.");
+    }
     let mut accounts = world.accounts.lock().expect("accounts");
     let mut teams = world.teams.lock().expect("teams");
     let mut people = People::new(&mut accounts);
@@ -504,6 +555,9 @@ mod glue_tests {
             action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
             last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
@@ -830,5 +884,58 @@ mod glue_tests {
         acc.get_mut("a").unwrap().role.as_mut().unwrap().x = 9000;
         acc.get_mut("b").unwrap().role.as_mut().unwrap().x = 9000;
         assert_eq!(share_kill_exp(&mut People::new(&mut acc), &teams, &t, "b", 1000, 50, (53, 1000, 2000)), Some((0, 0)));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn team_open_broadcasts_menu_state_and_apply_reply_flow_620() {
+        let Some(t) = tables() else { return };
+        let mut acc = accounts(
+            &t,
+            &[
+                ("a", 53, 1000, 2000, 1),
+                ("b", 53, 1050, 2000, 1),
+                ("other_map", 11, 1000, 2000, 1),
+            ],
+        );
+        let mut teams = TeamManager::default();
+        // Create party for "a"
+        run(&mut acc, &mut teams, &t, "a", "team_invite", &fnv1a("b").to_string());
+        drain(&mut acc, "a");
+        drain(&mut acc, "b");
+        drain(&mut acc, "other_map");
+
+        // Leader opens recruitment -> broadcasts `menu_state <a_id> 1` to self and same-map players
+        let out = run(&mut acc, &mut teams, &t, "a", "team_open", "");
+        let open_line = format!("menu_state {} 1", fnv1a("a"));
+        let close_line = format!("menu_state {} 0", fnv1a("a"));
+        assert!(out.contains(&open_line), "leader must receive menu_state 1: {out}");
+        assert!(out.contains("team_open_state 1"), "snapshot must include open flag: {out}");
+        let b_lines = drain(&mut acc, "b");
+        assert!(b_lines.contains(&open_line), "same-map observer must receive menu_state 1: {b_lines:?}");
+        assert!(drain(&mut acc, "other_map").is_empty(), "other-map player must not receive menu_state");
+
+        // Observer "b" applies to join "a"'s open party
+        let out = run(&mut acc, &mut teams, &t, "b", "team_apply", &fnv1a("a").to_string());
+        assert!(out.contains("ok team_apply"), "{out}");
+        let a_lines = drain(&mut acc, "a");
+        assert!(
+            a_lines.iter().any(|l| l.starts_with(&format!("team_apply_req {} ", fnv1a("b")))),
+            "leader must receive team_apply_req: {a_lines:?}"
+        );
+
+        // Leader accepts "b" -> both receive updated team snapshot
+        let out = run(&mut acc, &mut teams, &t, "a", "team_reply_apply", &format!("{} 1", fnv1a("b")));
+        assert!(out.contains("ok team_reply_apply"), "{out}");
+        assert_eq!(r(&acc, "a").team_id, r(&acc, "b").team_id);
+        assert_ne!(r(&acc, "b").team_id, 0);
+        drain(&mut acc, "b");
+
+        // Leader closes recruitment -> broadcasts `menu_state <a_id> 0`
+        let out = run(&mut acc, &mut teams, &t, "a", "team_close", "");
+        assert!(out.contains(&close_line), "leader must receive menu_state 0: {out}");
+        assert!(out.contains("team_open_state 0"), "{out}");
+        let b_lines = drain(&mut acc, "b");
+        assert!(b_lines.contains(&close_line), "same-map player must receive menu_state 0: {b_lines:?}");
     }
 }

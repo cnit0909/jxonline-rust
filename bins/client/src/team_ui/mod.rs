@@ -81,6 +81,8 @@ pub struct PeopleMenu {
     pub pos: Vec2,
     /// Show "Mời vào nhóm" ([`TeamState::can_invite`]).
     pub invite: bool,
+    /// Show "Xin vào nhóm" when local player has no party and target is recruiting (`#620`).
+    pub can_apply: bool,
 }
 
 /// Result of clicking one entry in [`PeopleMenu`].
@@ -107,6 +109,10 @@ pub enum PeopleItem {
     Stall,
     /// SHXT slot 4 (`tổ đội`): shown when player can invite into party.
     Invite,
+    /// Apply to join an open party (`team_apply <leader_id>`).
+    ApplyTeam,
+    /// View another player's equipped items (`c2sViewEquip`).
+    ViewEquip,
     Follow,
     /// SHXT slot 8 (`sổ bìa đen`): shown when not a friend and not already blacklisted.
     Blacklist,
@@ -115,12 +121,14 @@ pub enum PeopleItem {
 }
 
 impl PeopleItem {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Chat,
         Self::AddFriend,
         Self::Trade,
         Self::Stall,
         Self::Invite,
+        Self::ApplyTeam,
+        Self::ViewEquip,
         Self::Follow,
         Self::Blacklist,
         Self::Revenge,
@@ -133,6 +141,8 @@ impl PeopleItem {
             PeopleItem::Trade => "Giao dịch",
             PeopleItem::Stall => "Xem sạp bot",
             PeopleItem::Invite => "Mời vào nhóm",
+            PeopleItem::ApplyTeam => "Xin vào nhóm",
+            PeopleItem::ViewEquip => "Xem trang bị",
             PeopleItem::Follow => "Đi theo",
             PeopleItem::Blacklist => "Danh sách đen",
             PeopleItem::Revenge => "Cừu sát",
@@ -145,8 +155,9 @@ impl PeopleItem {
         match self {
             PeopleItem::Chat => has_name,
             PeopleItem::AddFriend => has_name && !friend.is_friend(&menu.target_name),
-            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Stall | PeopleItem::Follow => true,
+            PeopleItem::Trade | PeopleItem::Revenge | PeopleItem::Stall | PeopleItem::ViewEquip | PeopleItem::Follow => true,
             PeopleItem::Invite => menu.invite,
+            PeopleItem::ApplyTeam => menu.can_apply,
             PeopleItem::Blacklist => {
                 has_name && !friend.is_friend(&menu.target_name) && !friend.is_blacklisted(&menu.target_name)
             }
@@ -162,6 +173,8 @@ impl PeopleItem {
             PeopleItem::Trade => Some(PeopleAction::SendCommand(format!("trade {target}"))),
             PeopleItem::Stall => Some(PeopleAction::SendCommand(format!("simbot_stall {target}"))),
             PeopleItem::Invite => Some(PeopleAction::SendCommand(format!("team_invite {target}"))),
+            PeopleItem::ApplyTeam => Some(PeopleAction::SendCommand(format!("team_apply {target}"))),
+            PeopleItem::ViewEquip => Some(PeopleAction::SendCommand(format!("viewequip {target}"))),
             PeopleItem::Follow => Some(PeopleAction::Follow(target)),
             PeopleItem::Blacklist => blacklist_add_command(name).map(PeopleAction::SendCommand),
             PeopleItem::Revenge => Some(PeopleAction::SendCommand(format!("pk_revenge {target}"))),
@@ -176,6 +189,10 @@ pub struct TeamState {
     pub id: u32,
     /// Member cap of the leader (leader not counted).
     pub cap: i32,
+    /// Whether the leader opened recruitment (`KTeam::m_nState`).
+    pub open: bool,
+    /// Pending join applications shown to the leader: `(player_id, display_name)`.
+    pub applications: Vec<(u32, String)>,
     /// Leader first.
     pub members: Vec<TeamMember>,
     building: Option<(u32, i32, Vec<TeamMember>)>,
@@ -222,6 +239,16 @@ impl TeamState {
                 let name = parts.get(2..).map(|p| p.join(" ")).unwrap_or_default();
                 self.invite = Some((num(1) as u32, name.replace('_', " ")));
             }
+            Some("team_apply_req") => {
+                let id = num(1) as u32;
+                let name = parts.get(2..).map(|p| p.join(" ")).unwrap_or_default().replace('_', " ");
+                if !self.applications.iter().any(|(pid, _)| *pid == id) {
+                    self.applications.push((id, name));
+                }
+            }
+            Some("team_open_state") => {
+                self.open = num(1) == 1;
+            }
             Some("team_begin") => self.building = Some((num(1) as u32, num(2) as i32, Vec::new())),
             Some("team_member") => {
                 if let Some((_, _, list)) = self.building.as_mut() {
@@ -248,6 +275,8 @@ impl TeamState {
             Some("team_none") => {
                 self.id = 0;
                 self.cap = 0;
+                self.open = false;
+                self.applications.clear();
                 self.members.clear();
                 self.hp.clear();
                 self.building = None;
@@ -298,19 +327,32 @@ impl TeamState {
         self.id != 0 && self.members.iter().any(|m| m.id == id)
     }
 
-    /// The line of the invite prompt.
+    /// The line of the invite prompt (party invite, trade invite, or pending join application).
     fn invite_text(&self) -> Option<String> {
-        let party = self.invite.as_ref().map(|(_, name)| format!("[{name}] mời bạn gia nhập đội ngũ."));
-        party.or_else(|| self.trade_invite.as_ref().map(|name| format!("{name} mời được giao dịch với bạn.")))
+        if let Some((_, name)) = self.invite.as_ref() {
+            return Some(format!("[{name}] mời bạn gia nhập đội ngũ."));
+        }
+        if let Some(name) = self.trade_invite.as_ref() {
+            return Some(format!("{name} mời được giao dịch với bạn."));
+        }
+        self.applications
+            .first()
+            .map(|(_, name)| format!("[{name}] xin gia nhập đội ngũ."))
     }
 
-    /// Answers the shown invite. Returns the command.
+    /// Answers the shown invite or pending join application. Returns the command.
     fn answer_invite(&mut self, accept: bool) -> Option<String> {
         if let Some((leader, _)) = self.invite.take() {
             return Some(format!("team_reply {leader} {}", u8::from(accept)));
         }
-        self.trade_invite.take()?;
-        Some(if accept { "trade_accept" } else { "trade_decline" }.into())
+        if self.trade_invite.take().is_some() {
+            return Some(if accept { "trade_accept" } else { "trade_decline" }.into());
+        }
+        if !self.applications.is_empty() {
+            let (applicant, _) = self.applications.remove(0);
+            return Some(format!("team_reply_apply {applicant} {}", u8::from(accept)));
+        }
+        None
     }
 
     /// The "Mời vào nhóm" item shows with no party, or for the leader of a party that is not full.
@@ -642,6 +684,8 @@ mod tests {
                 PeopleItem::Trade,
                 PeopleItem::Stall,
                 PeopleItem::Invite,
+                PeopleItem::ApplyTeam,
+                PeopleItem::ViewEquip,
                 PeopleItem::Follow,
                 PeopleItem::Blacklist,
                 PeopleItem::Revenge,
@@ -675,6 +719,14 @@ mod tests {
             Some(PeopleAction::SendCommand("team_invite 7".into()))
         );
         assert_eq!(
+            PeopleItem::ApplyTeam.action(7, "Tieu Phong"),
+            Some(PeopleAction::SendCommand("team_apply 7".into()))
+        );
+        assert_eq!(
+            PeopleItem::ViewEquip.action(7, "Tieu Phong"),
+            Some(PeopleAction::SendCommand("viewequip 7".into()))
+        );
+        assert_eq!(
             PeopleItem::Blacklist.action(7, "Tieu Phong"),
             Some(PeopleAction::SendCommand("blacklist_add Tieu_Phong".into()))
         );
@@ -692,11 +744,15 @@ mod tests {
             target_name: "Tieu Phong".into(),
             pos: Vec2::ZERO,
             invite: true,
+            can_apply: false,
         };
         let mut fr = FriendState::default();
         assert!(PeopleItem::Chat.is_visible(&menu, &fr));
         assert!(PeopleItem::AddFriend.is_visible(&menu, &fr));
         assert!(PeopleItem::Blacklist.is_visible(&menu, &fr));
+        assert!(!PeopleItem::ApplyTeam.is_visible(&menu, &fr), "ApplyTeam hidden unless target is recruiting and self has no party");
+        let open_menu = PeopleMenu { can_apply: true, ..menu.clone() };
+        assert!(PeopleItem::ApplyTeam.is_visible(&open_menu, &fr));
 
         fr.handle_line("friend_added Tieu_Phong Hảo_hữu 1");
         assert!(PeopleItem::Chat.is_visible(&menu, &fr));

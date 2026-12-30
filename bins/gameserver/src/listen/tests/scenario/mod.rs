@@ -222,6 +222,7 @@ impl ScenarioWorld {
             laid_traps: Default::default(),
             pending_dismiss_mates: Default::default(),
             social: Default::default(),
+            tongs: Default::default(),
             traps: Default::default(),
             trap_scripts: Default::default(),
             map_rules: crate::map_rules::MapRules::of_jx(),
@@ -290,6 +291,9 @@ impl ScenarioWorld {
             action_ready_frame: 0,
             skill_next_cast_frame: HashMap::new(),
             last_chat_tick: None,
+            last_view_equip_frame: None,
+            menu_state: 0,
+            trade_banner: String::new(),
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
@@ -1408,6 +1412,7 @@ mod auto;
 mod buffs;
 mod cuiyan;
 mod emei;
+mod fengling;
 mod five_sects;
 mod kunlun_curses;
 mod kunlun_zones;
@@ -1420,5 +1425,6 @@ mod simbot;
 mod tangmen;
 mod tianren;
 mod tianwang;
+mod tong;
 mod wudang;
 mod wudu;

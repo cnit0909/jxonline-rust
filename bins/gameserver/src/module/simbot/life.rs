@@ -73,6 +73,10 @@ pub struct Scene<'a> {
     pub npcs: &'a [NpcInstance],
     pub ground: &'a [GroundItem],
     pub pk_targets: &'a HashMap<String, super::pk_ai::PkTarget>,
+    /// Precomputed `team_id -> SquadOrders` (avoids re-locking `world.accounts` inside `decide`).
+    pub squad_orders: &'a HashMap<u32, super::companion::SquadOrders>,
+    /// Same-map living allies per simbot (real players first, then lowest HP%).
+    pub party_allies: &'a HashMap<String, Vec<super::social::AllySnapshot>>,
 }
 
 /// The bot that decides now.
@@ -336,7 +340,7 @@ impl Life {
         };
         let is_custom = me.bot.archetype == "custom";
         let orders = if is_custom {
-            super::companion::orders_for_team(scene.world, me.role.team_id)
+            scene.squad_orders.get(&me.role.team_id).copied().unwrap_or_default()
         } else {
             super::companion::SquadOrders::default()
         };
@@ -380,29 +384,100 @@ impl Life {
         if !is_custom && me.archetype(scene.cfg).is_none_or(|a| a.role != "support") {
             return Act::Pass;
         }
-        let Some(target) = scene
-            .heal_targets
-            .get(me.key)
-            .and_then(|k| scene.positions.get(k))
-        else {
-            return Act::Pass;
+        let tables = &scene.world.player_tables;
+        let can_use = |id: u16| -> bool {
+            let Some(d) = tables.skill_def(id) else {
+                return false;
+            };
+            me.role.stats.have_magic(id) > 0
+                && d.check_horse(me.role.stats.horse).is_ok()
+                && d.check_weapon(me.role.stats.equipped_weapon_code()).is_ok()
+                && me.role.check_skill_cadence(id, scene.now).is_ok()
+                && {
+                    let lv = me.role.stats.effective_skill_level(id, tables);
+                    let root = scene.world.root.lock().expect("root");
+                    let (kind, cost) = d.skill_cost_at_level(&root, lv);
+                    me.role.stats.can_pay_skill_cost(kind, cost)
+                }
         };
-        if target.0 != me.role.world {
+
+        // 1. Targeted ally heal (Nga Mi 93 Từ Hàng Phổ Độ) when a same-map ally is below 75% HP.
+        //    Only cast in combat (town heals automatically).
+        const EMEI_HEAL_SKILL: u16 = 93;
+        const ALLY_HEAL_PCT: i32 = 75;
+        const ALLY_SUPPORT_RANGE: f64 = 520.0;
+        let allies = scene.party_allies.get(me.key).map(Vec::as_slice).unwrap_or(&[]);
+        if me.role.stats.fight_state != 0 && can_use(EMEI_HEAL_SKILL) {
+            if let Some(hurt) = allies
+                .iter()
+                .find(|a| a.hp_pct < ALLY_HEAL_PCT && scene_dist(me.role.x, me.role.y, a.x, a.y) <= ALLY_SUPPORT_RANGE)
+            {
+                return Act::Cmd(format!("cast {EMEI_HEAL_SKILL} @{}", hurt.player_id));
+            }
+        }
+
+        // 2. Non-aura ally buffs (e.g. Côn Lôn 171 Thanh Phong Phù, 173 Thiên Thanh Địa Trọc,
+        //    178 Nhất Khí Tam Thanh; Nga Mi 101 Phật Quang Phổ Chiếu). Cast even at full HP
+        //    when the ally is missing that timed buff state.
+        const PREFERRED_ALLY_BUFFS: &[u16] = &[171, 178, 173, 101];
+        let mut buff_candidates: Vec<u16> = Vec::new();
+        for &id in PREFERRED_ALLY_BUFFS {
+            if me.role.stats.have_magic(id) > 0 {
+                buff_candidates.push(id);
+            }
+        }
+        for s in &me.role.stats.skills {
+            if s.level > 0 && s.id != EMEI_HEAL_SKILL && !buff_candidates.contains(&s.id) {
+                if let Some(d) = tables.skill_def(s.id) {
+                    if !d.is_aura && d.target_ally && !d.target_enemy && d.skill_style != 3 {
+                        buff_candidates.push(s.id);
+                    }
+                }
+            }
+        }
+        for id in buff_candidates {
+            if !can_use(id) {
+                continue;
+            }
+            if let Some(target) = allies.iter().find(|a| {
+                !a.active_states.contains(&id)
+                    && scene_dist(me.role.x, me.role.y, a.x, a.y) <= ALLY_SUPPORT_RANGE
+            }) {
+                return Act::Cmd(format!("cast {id} @{}", target.player_id));
+            }
+        }
+
+        // 3. Ally aura (runs even when allies are at full HP). Prefer higher-tier Nga Mi auras:
+        //    332 Phổ Độ Chúng Sinh > 92 Phật Tâm Từ Hựu > 86 Lưu Thủy > 89 Mộng Điệp > 282 Thanh Âm Phạn Xướng.
+        let need_aura = !allies.is_empty()
+            || scene
+                .heal_targets
+                .get(me.key)
+                .and_then(|k| scene.positions.get(k))
+                .is_some_and(|t| t.0 == me.role.world);
+        if !need_aura {
             return Act::Pass;
         }
-        let tables = &scene.world.player_tables;
-        let candidate_ids: Vec<u16> = if let Some(arch) = me.archetype(scene.cfg) {
-            arch.skill_priority.clone()
-        } else {
-            me.role
-                .stats
-                .skills
-                .iter()
-                .filter(|s| s.level > 0)
-                .map(|s| s.id)
-                .collect()
-        };
-        let skill = candidate_ids.iter().copied().find(|&id| {
+        const PREFERRED_ALLY_AURAS: &[u16] = &[332, 92, 86, 89, 282];
+        let mut aura_candidates: Vec<u16> = Vec::new();
+        for &id in PREFERRED_ALLY_AURAS {
+            if me.role.stats.have_magic(id) > 0 {
+                aura_candidates.push(id);
+            }
+        }
+        if let Some(arch) = me.archetype(scene.cfg) {
+            for &id in &arch.skill_priority {
+                if !aura_candidates.contains(&id) {
+                    aura_candidates.push(id);
+                }
+            }
+        }
+        for s in &me.role.stats.skills {
+            if s.level > 0 && !aura_candidates.contains(&s.id) {
+                aura_candidates.push(s.id);
+            }
+        }
+        let skill = aura_candidates.iter().copied().find(|&id| {
             let Some(d) = tables.skill_def(id) else {
                 return false;
             };
@@ -854,7 +929,12 @@ impl Life {
     fn hunt(&mut self, scene: &Scene, me: &mut Me) -> Act {
         if me.bot.archetype == "custom"
             && me.role.team_id != 0
-            && !super::companion::orders_for_team(scene.world, me.role.team_id).attack
+            && !scene
+                .squad_orders
+                .get(&me.role.team_id)
+                .copied()
+                .unwrap_or_default()
+                .attack
         {
             return Act::Pass;
         }

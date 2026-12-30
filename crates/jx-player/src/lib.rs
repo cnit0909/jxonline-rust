@@ -2328,6 +2328,12 @@ pub struct CharacterStats {
     pub mate_name: String,
     /// Persistent social relations (`KPlayerChat`, `CChatFriendTeam`, `PR_Brother`, `PR_Enemy`, blacklist).
     pub social: jx_role::SocialData,
+    /// Guild name the character belongs to (empty when not in a guild).
+    pub tong_name: String,
+    /// Guild rank if in a guild.
+    pub tong_figure: Option<jx_role::TongFigure>,
+    /// Unix timestamp when the character joined the guild.
+    pub tong_joined_at_unix: u64,
     /// `SetDeathScript(path)`: script executed on player death (e.g. inside a mission).
     pub death_script: String,
     /// `SetPunish(flag)` (`0x081228f0`): whether death applies EXP/money/item penalties (`KNpc::DeathPunish`).
@@ -2554,6 +2560,9 @@ impl CharacterStats {
             logout_rv: false,
             mate_name: String::new(),
             social: jx_role::SocialData::default(),
+            tong_name: String::new(),
+            tong_figure: None,
+            tong_joined_at_unix: 0,
             death_script: String::new(),
             death_punish: true,
             forbid_change_pk: false,

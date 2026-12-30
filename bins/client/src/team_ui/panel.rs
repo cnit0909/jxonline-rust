@@ -13,7 +13,7 @@ impl TeamState {
         }
     }
 
-    /// `CloseTeam` has no action in V1 and stays disabled.
+    /// `CloseTeam` (`to_doi_khai_quan.spr`) toggles party recruitment (`team_open` / `team_close`).
     pub fn panel_btn_enabled(&self, my_name: &str, b: PanelBtn) -> bool {
         let me = wire_name(my_name);
         let other_selected = self
@@ -25,16 +25,21 @@ impl TeamState {
             PanelBtn::Dismiss => self.is_leader(my_name),
             PanelBtn::Cancel | PanelBtn::Refresh => true,
             PanelBtn::Invite => self.can_invite(my_name) && self.near_selected.is_some(),
-            PanelBtn::CloseTeam => false,
+            PanelBtn::CloseTeam => {
+                self.is_leader(my_name) && (self.open || (self.members.len() as i32 - 1) < self.cap)
+            }
         }
     }
 
-    /// Sprite frame of a button. `CloseTeam` has no action; it shows the party state:
-    /// checked (`Down`) in a party, else the dimmed empty box (`DisableFrame`).
+    /// Sprite frame of a button. `CloseTeam` shows checked (`Down`) when recruitment is open,
+    /// unchecked (`Up`) when closed, or dimmed (`DisableFrame`) when the player cannot toggle it.
     pub fn panel_btn_frame(&self, my_name: &str, b: PanelBtn, hot: bool, pressed: bool) -> usize {
         let s = b.spec();
         if b == PanelBtn::CloseTeam {
-            return if self.id != 0 { s.down } else { s.disable.unwrap_or(s.up) };
+            if !self.panel_btn_enabled(my_name, b) {
+                return s.disable.unwrap_or(s.up);
+            }
+            return if self.open { s.down } else { s.up };
         }
         match (self.panel_btn_enabled(my_name, b), s.disable) {
             (false, Some(d)) => d,
@@ -58,7 +63,8 @@ impl TeamState {
                 Some(id) => vec![format!("team_invite {id}"), NEARBY_CMD.into()],
                 None => Vec::new(),
             },
-            PanelBtn::CloseTeam | PanelBtn::Cancel => Vec::new(),
+            PanelBtn::CloseTeam => one(Some(if self.open { "team_close" } else { "team_open" }.into())),
+            PanelBtn::Cancel => Vec::new(),
         }
     }
 }
@@ -532,7 +538,8 @@ mod tests {
         assert!(!t.panel_btn_enabled("A", PanelBtn::Kick), "self selected");
         t.selected = Some(22);
         assert!(t.panel_btn_enabled("A", PanelBtn::Kick) && t.panel_btn_enabled("A", PanelBtn::Appoint));
-        assert!(!t.panel_btn_enabled("A", PanelBtn::CloseTeam), "CloseTeam has no action in V1");
+        assert!(t.panel_btn_enabled("A", PanelBtn::CloseTeam), "leader below cap can open recruitment");
+        assert!(!t.panel_btn_enabled("B", PanelBtn::CloseTeam), "member cannot toggle recruitment");
     }
 
     #[test]
@@ -575,7 +582,11 @@ mod tests {
         party(&mut t);
         assert!(t.panel_btn_enabled("A", PanelBtn::Invite), "leader below cap");
         assert!(!t.panel_btn_enabled("B", PanelBtn::Invite), "a member cannot invite");
-        assert!(!t.panel_btn_enabled("A", PanelBtn::CloseTeam));
+        assert!(t.panel_btn_enabled("A", PanelBtn::CloseTeam), "leader below cap can open recruitment");
+        t.cap = 1;
+        assert!(!t.panel_btn_enabled("A", PanelBtn::CloseTeam), "full closed party cannot open");
+        t.open = true;
+        assert!(t.panel_btn_enabled("A", PanelBtn::CloseTeam), "leader can still close an open party");
     }
 
     #[test]
@@ -610,12 +621,16 @@ mod tests {
     }
 
     #[test]
-    fn close_team_box_is_checked_in_a_party() {
+    fn close_team_box_toggles_open_and_checked_frame_620() {
         let mut t = TeamState::default();
         assert_eq!(t.panel_btn_frame("A", PanelBtn::CloseTeam, false, false), 1, "no party: dimmed empty box");
         party(&mut t);
-        assert_eq!(t.panel_btn_frame("A", PanelBtn::CloseTeam, false, false), 2, "leader: checked");
-        assert_eq!(t.panel_btn_frame("B", PanelBtn::CloseTeam, true, true), 2, "member: checked, no hover change");
+        assert_eq!(t.panel_btn_frame("A", PanelBtn::CloseTeam, false, false), 0, "leader closed: unchecked");
+        assert_eq!(t.panel_btn_commands(PanelBtn::CloseTeam), ["team_open"]);
+        assert_eq!(t.panel_btn_frame("B", PanelBtn::CloseTeam, true, true), 1, "member: disabled dimmed frame");
+        feed(&mut t, &["team_open_state 1"]);
+        assert_eq!(t.panel_btn_frame("A", PanelBtn::CloseTeam, false, false), 2, "leader open: checked");
+        assert_eq!(t.panel_btn_commands(PanelBtn::CloseTeam), ["team_close"]);
         // Other buttons keep the ini frames.
         assert_eq!(t.panel_btn_frame("A", PanelBtn::Dismiss, false, false), 0);
         assert_eq!(t.panel_btn_frame("A", PanelBtn::Dismiss, true, false), 3);

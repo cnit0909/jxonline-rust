@@ -419,6 +419,12 @@ pub struct ScriptOutcome {
     pub open_box: bool,
     /// `FoundryItem()`: the client opens the khảm nạm window.
     pub open_enchase: bool,
+    /// `CreateTong()` / `OpenTong()`: the client opens the guild creation prompt (`tong_create_open`).
+    pub open_tong_create: bool,
+    /// `ForceLeaveTong()` was called; holds the previous guild name so the caller removes the player from `World.tongs` + `goddess`.
+    pub force_leave_tong: Option<String>,
+    /// `Msg2Tong(dwTongID, szMsg)` messages `(tong_name, msg)` to broadcast to online guild members.
+    pub tong_messages: Vec<(String, String)>,
     pub open_datau: bool,
     /// `KillPlayer()` killed the player while in fight mode.
     pub killed_player: bool,
@@ -751,6 +757,8 @@ struct ScriptCtx<'a> {
     rand_seed: u64,
     /// Items on the enchasing table; only set while a script of `script/item/compound` runs.
     bench: Option<enchase::Bench<'a>>,
+    /// Read-only snapshot of guilds for `GetTongCamp`, `GetTongMaster`, `GetTongMemberCount`.
+    tongs: HashMap<String, api::tong::ScriptTongInfo>,
 }
 
 impl<'a> ScriptCtx<'a> {
@@ -859,7 +867,7 @@ macro_rules! lua_cb {
 mod enchase;
 pub use enchase::{describe_item, preview_enchase, run_enchase, EnchaseEnv, EnchaseType, MAX_EXTRA, RESULT_UNKNOWN};
 
-mod api;
+pub(crate) mod api;
 
 /// Travel tables for the map graph of simbots.
 #[cfg(feature = "simbot")]
@@ -974,6 +982,16 @@ fn register_jx_api(st: &LuaState) {
         ("ConsumeItem", cb_consume_item),
         ("Msg2Faction", cb_msg2faction),
         ("Msg2Team", cb_msg2team),
+        ("Msg2Tong", cb_msg2tong),
+        ("CreateTong", cb_open_tong),
+        ("OpenTong", cb_open_tong),
+        ("GetTong", cb_get_tong),
+        ("GetTongName", cb_get_tong_name),
+        ("GetTongCamp", cb_get_tong_camp),
+        ("GetTongFigure", cb_get_tong_figure),
+        ("GetTongMaster", cb_get_tong_master),
+        ("GetTongMemberCount", cb_get_tong_member_count),
+        ("ForceLeaveTong", cb_force_leave_tong),
         ("Msg2SubWorld", cb_msg2subworld),
         ("AddGlobalNews", cb_add_global_news),
         ("AddGlobalCountNews", cb_add_global_count_news),
@@ -1138,6 +1156,7 @@ fn register_jx_api(st: &LuaState) {
         ("GiveItemUI", cb_give_item_ui),
         ("GetGiveItemUnit", cb_get_give_item_unit),
         ("GetItemProp", cb_get_item_prop),
+        ("GetItemStackCount", cb_get_item_stack_count),
         ("GetItemMagicAttrib", cb_get_item_magic_attrib),
         ("RemoveItemByIndex", cb_remove_item_by_index),
         ("Prise", cb_prise),
@@ -1503,6 +1522,7 @@ fn run_loaded_script_multi(
         str_stack: Vec::new(),
         rand_seed: 1,
         bench: None,
+        tongs: api::tong::current_tong_snapshot(),
     };
     ctx.included
         .insert(script_cache_key(script_vpath));

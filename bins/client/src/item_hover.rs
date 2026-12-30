@@ -628,6 +628,7 @@ pub enum HoverTarget {
     Shop(i32, usize),
     Skill(SkillPlace, u16),
     ChatItem(Entity),
+    KitSlot(Entity),
 }
 
 /// Where the mouse finds a skill.
@@ -691,6 +692,7 @@ pub struct HoverSources<'w, 's> {
     potions: Res<'w, PotionCatalog>,
     magics: Res<'w, MagicItemCatalog>,
     stories: Res<'w, ItemStories>,
+    kit_slots: Query<'w, 's, (Entity, &'static crate::ui_kit::ItemSlot)>,
     hud_btns: Query<'w, 's, &'static HudBtn>,
     chat_items: Query<'w, 's, (Entity, &'static crate::chat_ui::ChatItemLink, &'static ComputedNode, &'static UiGlobalTransform)>,
     skill: SkillHover<'w>,
@@ -759,6 +761,15 @@ impl HoverSources<'_, '_> {
     fn current_item(&self) -> Option<(HoverTarget, Tip)> {
         if !self.f.in_game {
             return None;
+        }
+        for (entity, slot) in &self.kit_slots {
+            if slot.hovered && self.pointer.allows(slot.surface) {
+                if let Some(item) = slot.item.as_ref() {
+                    let lines = item_lines(item, self.stories.of(item), slot.worn_slot, &self.stats, false);
+                    let tip = Tip::of_item(&item.icon, item.dims(), wrap_lines(lines));
+                    return Some((HoverTarget::KitSlot(entity), tip));
+                }
+            }
         }
         if self.pointer.allows(UiSurfaceKind::Chat) && !self.chat.link_popup_open() {
             let cursor = self.pointer.cursor_phys?;
