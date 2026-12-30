@@ -1206,3 +1206,200 @@ fn scenario_pk_enemy_relation_and_revenge_end_806() {
     report.assert_all_passed();
 }
 
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_emei_282_fatally_strike_res_pk_and_shxt_skills_table_105() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new(
+        "Nga Mi 282 fatallystrikeres_p trong PK, đủ thuộc tính 282/332 (#105) và sạch skill 120 cả 10 phái (#131/#782)",
+    );
+
+    sc.spawn_player(PlayerCfg {
+        faction: "峨嵋派",
+        series: 2,
+        camp: 1,
+        pk_mode: 0,
+        team_id: 55,
+        fight_state: 1,
+        x: 1000,
+        y: 1000,
+        life: 10_000,
+        mana: 5_000,
+        skills: vec![(282, 20), (332, 20)],
+        ..PlayerCfg::new("em282", "NgaMi282")
+    });
+    sc.spawn_player(PlayerCfg {
+        faction: "少林派",
+        series: 0,
+        camp: 1,
+        pk_mode: 0,
+        team_id: 55,
+        fight_state: 1,
+        x: 1064,
+        y: 1000,
+        life: 10_000,
+        mana: 5_000,
+        ..PlayerCfg::new("ally282", "DongDoi282")
+    });
+    sc.spawn_player(PlayerCfg {
+        faction: "天忍教",
+        series: 3,
+        camp: 2,
+        pk_mode: 2,
+        team_id: 0,
+        fight_state: 1,
+        x: 1120,
+        y: 1000,
+        life: 10_000,
+        mana: 5_000,
+        ..PlayerCfg::new("atk282", "SatThu282")
+    });
+
+    let run_fatal_blow = |sc: &mut ScenarioWorld| -> i32 {
+        sc.with_role_mut("ally282", |r| {
+            r.stats.life_max = 10_000;
+            r.stats.life = 10_000;
+            r.stats.mana_max = 5_000;
+            r.stats.mana = 5_000;
+        });
+        let mut eval = crate::player::EvaluatedSkillDamage::default();
+        eval.fatally_strike_pct = 100; // 100% kích hoạt chí mạng (fatally strike)
+        eval.do_hurt = 0;
+        let blow = crate::pk::Blow {
+            eval: &eval,
+            attack_rating: 10_000,
+            is_melee: true,
+            uses_ar: false,
+            now: 100,
+            seed: 42,
+        };
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        let mut attacker = accounts.get_mut("atk282").unwrap().role.take().unwrap();
+        let target = accounts.get_mut("ally282").unwrap().role.as_mut().unwrap();
+        let _ = crate::pk::strike(
+            &sc.world.player_tables,
+            &mut attacker,
+            "atk282",
+            target,
+            "ally282",
+            &blow,
+        );
+        let lost = 10_000 - target.stats.life;
+        accounts.get_mut("atk282").unwrap().role = Some(attacker);
+        lost
+    };
+
+    // 1. Chưa bật vòng sáng 282 -> fatally_strike gây 25% HP hiện tại (2500).
+    let dmg_no_282 = run_fatal_blow(&mut sc);
+
+    // 2. Bật vòng sáng 282 (Thanh Âm Phạn Xướng lv 20) -> tick aura đến nhịp % 10 == 0.
+    let out_282 = sc.exec("em282", "aura 282");
+    sc.tick(15);
+    let (eb282_hit, eb282_fres, eb282_frz, eb282_poi, eb282_stn) = {
+        let accounts = sc.world.accounts.lock().unwrap();
+        let eb = accounts["ally282"].role.as_ref().unwrap().stats.compute_equip_bonuses();
+        (eb.hit_recover, eb.fatally_strike_res, eb.freeze_reduce, eb.poison_reduce, eb.stun_reduce)
+    };
+    let dmg_with_282 = run_fatal_blow(&mut sc);
+    // Với fatallystrikeres_p = 20%: (100 - 20) * (10000 / 4) / 100 = 2000 (giảm đúng 20% so với 2500).
+    let ok_282_pk = !out_282.contains("fail ")
+        && dmg_no_282 == 2_500
+        && eb282_fres == 20
+        && dmg_with_282 == 2_000
+        && eb282_hit > 0
+        && eb282_frz > 0
+        && eb282_poi > 0
+        && eb282_stn > 0;
+    report.record(
+        "Vòng sáng 282 (cấp 20) đủ 5 thuộc tính và giảm sát thương chí mạng trong PK (2500 -> 2000)",
+        "dmg=2500->2000, fres=20, hit/frz/poi/stn > 0",
+        format!(
+            "dmg={dmg_no_282}->{dmg_with_282}, fres={eb282_fres}, hit={eb282_hit}, frz={eb282_frz}, poi={eb282_poi}, stn={eb282_stn}"
+        ),
+        ok_282_pk,
+        out_282,
+    );
+
+    // 3. Chuyển sang vòng sáng 332 (Phổ Độ Chúng Sinh lv 20): kiểm tra allres_p + hồi HP/MP cho đồng minh.
+    sc.with_role_mut("ally282", |r| {
+        r.stats.life_max = 10_000;
+        r.stats.life = 2_000;
+        r.stats.mana_max = 5_000;
+        r.stats.mana = 1_000;
+    });
+    let out_332 = sc.exec("em282", "aura 332");
+    {
+        let root = sc.world.root.lock().unwrap();
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        let mut npcs = sc.world.npcs.lock().unwrap();
+        let mut pk_kills = Vec::new();
+        let team_leaders = HashMap::new();
+        let base = sc.world.frames.load(Ordering::Relaxed);
+        for step in 1..=20u64 {
+            crate::aura::tick_auras(
+                base + step,
+                &root,
+                &sc.world.player_tables,
+                &sc.world.safe_zones,
+                &mut accounts,
+                &mut npcs,
+                &mut pk_kills,
+                &team_leaders,
+            );
+        }
+    }
+    let (hp_332, mp_332, allres_332) = {
+        let accounts = sc.world.accounts.lock().unwrap();
+        let st = &accounts["ally282"].role.as_ref().unwrap().stats;
+        let eb = st.compute_equip_bonuses();
+        (st.life, st.mana, (eb.rphy, eb.rcold, eb.rfire, eb.rlight, eb.rpois))
+    };
+    let ok_332 = !out_332.contains("fail ")
+        && hp_332 > 2_000
+        && mp_332 > 1_000
+        && allres_332.0 > 0
+        && allres_332.1 > 0
+        && allres_332.2 > 0
+        && allres_332.3 > 0
+        && allres_332.4 > 0;
+    report.record(
+        "Vòng sáng 332 (cấp 20) hồi HP, hồi MP và tăng kháng tất cả cho đồng minh",
+        "hp>2000, mp>1000, 5 kháng > 0",
+        format!("hp={hp_332}, mp={mp_332}, res={allres_332:?}"),
+        ok_332,
+        out_332,
+    );
+
+    // 4. Kiểm tra data/server/script/global/skills_table.lua: sạch 100% skill 120/150 hậu SHXT trong tbAllSkill cả 10 phái.
+    let post_shxt_found: Vec<&str> = {
+        let root = sc.world.root.lock().unwrap();
+        let txt = root.read_text(r"\script\global\skills_table.lua").unwrap_or_default();
+        let tb_pos = txt.find("tbAllSkill").unwrap_or(txt.len());
+        let tb_tail = &txt[tb_pos..];
+        let banned = [
+            "708", "709", "710", "711", "712", "713", "714", "715", "716", "717",
+            "1055", "1058", "1061", "1063", "1066", "1069", "1073", "1075", "1078", "1080", "1114",
+        ];
+        banned
+            .into_iter()
+            .filter(|id| {
+                tb_tail
+                    .split(|c: char| !c.is_ascii_digit())
+                    .any(|tok| tok == *id)
+            })
+            .collect()
+    };
+    report.record(
+        "tbAllSkill trong skills_table.lua sạch 100% skill hậu SHXT (708..717, 150+) cả 10 phái",
+        "found=[]",
+        format!("found={post_shxt_found:?}"),
+        post_shxt_found.is_empty(),
+        String::new(),
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
+

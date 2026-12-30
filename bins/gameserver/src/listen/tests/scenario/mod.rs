@@ -1410,6 +1410,7 @@ fn scenario_offline_whisper_queue_relog_and_blacklist_754() {
 mod ally_buffs;
 mod auto;
 mod buffs;
+mod cell_range;
 mod cuiyan;
 mod emei;
 mod fengling;

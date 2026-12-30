@@ -926,6 +926,9 @@ fn cmd_set_level(world: &World, caller_acct: &str, args: &[&str]) -> String {
             profile.level = new_lv as u16;
             profile.set_role(saved_data);
             host.dirty = true;
+            if let Err(err) = host.flush() {
+                eprintln!("[simbot] flush after simbot_set_level({bot_id}, {new_lv}) failed: {err}");
+            }
         }
     }
     let mut out = String::new();

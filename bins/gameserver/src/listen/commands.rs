@@ -2140,110 +2140,153 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     is_boss,
                     name,
                 } => {
+                    let lv = (*level).clamp(1, i16::MAX as i32) as i16;
+                    let elite = if *is_boss != 0 { 1 } else { 0 };
+                    // Release `npcs` before locking `world.root` (avoid holding two locks).
+                    drop(npcs);
+                    let from_tpl = {
+                        let root = world.root.lock().expect("root");
+                        let mut built = crate::combat::build_npc_from_template(
+                            &root,
+                            &world.npc_templates,
+                            0,
+                            *world_id,
+                            *template_id,
+                            lv,
+                            *mps_x,
+                            *mps_y,
+                            name.clone(),
+                            elite,
+                        );
+                        if let Some(ref mut n) = built {
+                            if n.kind == 0 {
+                                crate::combat::apply_npc_passive_skill(
+                                    n,
+                                    &root,
+                                    &world.player_tables,
+                                );
+                            }
+                        }
+                        built
+                    };
+                    npcs = world.npcs.lock().expect("npcs");
                     let next_id = npcs.iter().map(|n| n.id).max().unwrap_or(0).saturating_add(1);
                     if *pending_id > 0 {
                         pending_id_map.insert(*pending_id, next_id);
                     }
-                    let lv = (*level).clamp(1, i16::MAX as i32) as i16;
-                    let proto = npcs
-                        .iter()
-                        .find(|n| n.template == *template_id)
-                        .cloned();
-                    let mut spawned = proto.unwrap_or_else(|| NpcInstance {
-                        id: next_id,
-                        world: *world_id,
-                        template: *template_id,
-                        name: name.clone(),
-                        base_name: name.clone(),
-                        script: String::new(),
-                        kind: 0,
-                        level: lv,
-                        elite: if *is_boss != 0 { 1 } else { 0 },
-                        can_be_gold: false,
-                        gold_type: None,
-                        series: 0,
-                        treasure: 0,
-                        base_treasure: 0,
-                        cur_frame: 0,
-                        spawn_x: *mps_x,
-                        spawn_y: *mps_y,
-                        x: *mps_x,
-                        y: *mps_y,
-                        hp: (lv as i32).saturating_mul(100).max(100),
-                        hp_max: (lv as i32).saturating_mul(100).max(100),
-                        exp: (lv as i32).saturating_mul(10),
-                        ar: 100,
-                        def: 20,
-                        min_dmg: 10,
-                        max_dmg: 20,
-                        walk_speed: 6,
-                        run_speed: 10,
-                        attack_frame: 18,
-                        cast_frame: 20,
-                        ai_mode: 1,
-                        ai_params: [0; 9],
-                        ai_max_time: 25,
-                        vision_radius: 256,
-                        active_radius: 512,
-                        current_active_radius: 512,
-                        skills: [(0, 0); 4],
-                        aura_skill: (0, 0),
-                        passive_skill: (0, 0),
-                        base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
-                        phys_res: 0,
-                        fire_res: 0,
-                        cold_res: 0,
-                        light_res: 0,
-                        poison_res: 0,
-                        phys_res_max: 0,
-                        fire_res_max: 0,
-                        cold_res_max: 0,
-                        light_res_max: 0,
-                        poison_res_max: 0,
-                        fatally_strike_res: 0,
-                        life_replenish: 0,
-                        hit_recover: 0,
-                        hurt_frame: 10,
-                        base_hp_max: (lv as i32).saturating_mul(100).max(100),
-                        base_exp: (lv as i32).saturating_mul(10),
-                        base_ar: 100,
-                        base_def: 20,
-                        base_min_dmg: 10,
-                        base_max_dmg: 20,
-                        base_walk_speed: 6,
-                        base_has_drops: false,
-                        base_phys_res: 0,
-                        base_fire_res: 0,
-                        base_cold_res: 0,
-                        base_light_res: 0,
-                        base_poison_res: 0,
-                        base_phys_res_max: 0,
-                        base_fire_res_max: 0,
-                        base_cold_res_max: 0,
-                        base_light_res_max: 0,
-                        base_poison_res_max: 0,
-                        base_life_replenish: 0,
-                        revive_ticks: 0,
-                        has_drops: false,
-                        drop_rate_file: String::new(),
-                        state: NpcState::Stand,
-                        aggro: None,
-                        next_attack_tick: 0,
-                        patrol_target: None,
-                        next_patrol_tick: now + 18,
-                        next_ai_tick: 0,
-                        patrol_is_chase: false,
-                        status: crate::combat::CombatStatus {
-                            poison_interval: 10,
-                            ..Default::default()
-                        },
-                        cur_camp: None,
-                        death_calc_exp: Default::default(),
-                    });
+                    let fallback_name = if name.is_empty() {
+                        npcs.iter()
+                            .find(|n| n.template == *template_id && !n.base_name.is_empty())
+                            .map(|n| n.base_name.clone())
+                    } else {
+                        None
+                    };
+                    // Prefer `world.npc_templates` (`KNpcSet::Add` `0x080b5a50`, `LuaAddNpc`
+                    // `0x0813cf70`, `LuaAddNpcEx` `0x0812b900`). Never clone a `kind != 0`
+                    // dialogue NPC into a combat spawn (that leaked `kind = 3`, `hp = 100`,
+                    // and its dialogue script).
+                    let mut spawned = from_tpl
+                        .or_else(|| {
+                            npcs.iter()
+                                .find(|n| n.template == *template_id && n.kind == 0)
+                                .cloned()
+                        })
+                        .unwrap_or_else(|| NpcInstance {
+                            id: next_id,
+                            world: *world_id,
+                            template: *template_id,
+                            name: name.clone(),
+                            base_name: name.clone(),
+                            script: String::new(),
+                            kind: 0,
+                            level: lv,
+                            elite,
+                            can_be_gold: false,
+                            gold_type: None,
+                            series: 0,
+                            treasure: 0,
+                            base_treasure: 0,
+                            cur_frame: 0,
+                            spawn_x: *mps_x,
+                            spawn_y: *mps_y,
+                            x: *mps_x,
+                            y: *mps_y,
+                            hp: (lv as i32).saturating_mul(100).max(100),
+                            hp_max: (lv as i32).saturating_mul(100).max(100),
+                            exp: (lv as i32).saturating_mul(10),
+                            ar: 100,
+                            def: 20,
+                            min_dmg: 10,
+                            max_dmg: 20,
+                            walk_speed: 6,
+                            run_speed: 10,
+                            attack_frame: 18,
+                            cast_frame: 20,
+                            ai_mode: 1,
+                            ai_params: [0; 9],
+                            ai_max_time: 25,
+                            vision_radius: 256,
+                            active_radius: 512,
+                            current_active_radius: 512,
+                            skills: [(0, 0); 4],
+                            aura_skill: (0, 0),
+                            passive_skill: (0, 0),
+                            base_elem_damage: crate::combat::NpcBaseElemDamage::default(),
+                            phys_res: 0,
+                            fire_res: 0,
+                            cold_res: 0,
+                            light_res: 0,
+                            poison_res: 0,
+                            phys_res_max: 0,
+                            fire_res_max: 0,
+                            cold_res_max: 0,
+                            light_res_max: 0,
+                            poison_res_max: 0,
+                            fatally_strike_res: 0,
+                            life_replenish: 0,
+                            hit_recover: 0,
+                            hurt_frame: 10,
+                            base_hp_max: (lv as i32).saturating_mul(100).max(100),
+                            base_exp: (lv as i32).saturating_mul(10),
+                            base_ar: 100,
+                            base_def: 20,
+                            base_min_dmg: 10,
+                            base_max_dmg: 20,
+                            base_walk_speed: 6,
+                            base_has_drops: false,
+                            base_phys_res: 0,
+                            base_fire_res: 0,
+                            base_cold_res: 0,
+                            base_light_res: 0,
+                            base_poison_res: 0,
+                            base_phys_res_max: 0,
+                            base_fire_res_max: 0,
+                            base_cold_res_max: 0,
+                            base_light_res_max: 0,
+                            base_poison_res_max: 0,
+                            base_life_replenish: 0,
+                            revive_ticks: 0,
+                            has_drops: false,
+                            drop_rate_file: String::new(),
+                            state: NpcState::Stand,
+                            aggro: None,
+                            next_attack_tick: 0,
+                            patrol_target: None,
+                            next_patrol_tick: now + 18,
+                            next_ai_tick: 0,
+                            patrol_is_chase: false,
+                            status: crate::combat::CombatStatus {
+                                poison_interval: 10,
+                                ..Default::default()
+                            },
+                            cur_camp: None,
+                            death_calc_exp: Default::default(),
+                        });
                     spawned.id = next_id;
                     spawned.world = *world_id;
                     spawned.template = *template_id;
                     spawned.level = lv;
+                    spawned.script.clear();
                     if (0..=4).contains(series) {
                         spawned.series = *series as u8;
                     }
@@ -2253,6 +2296,11 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     if !name.is_empty() {
                         spawned.name = name.clone();
                         spawned.base_name = name.clone();
+                    } else if spawned.name.is_empty() {
+                        if let Some(fb) = fallback_name {
+                            spawned.name = fb.clone();
+                            spawned.base_name = fb;
+                        }
                     }
                     spawned.spawn_x = *mps_x;
                     spawned.spawn_y = *mps_y;
@@ -2261,7 +2309,11 @@ pub(super) fn apply_mission_and_npc_ops_depth(
                     spawned.hp = spawned.hp_max;
                     spawned.state = NpcState::Stand;
                     spawned.aggro = None;
-                    spawned.elite = if *is_boss != 0 { 1 } else { 0 };
+                    spawned.elite = elite;
+                    if spawned.status.poison_interval == 0 {
+                        spawned.status.poison_interval = 10;
+                    }
+                    spawned.next_patrol_tick = now + 18;
                     if *is_boss != 0 {
                         if remaining_script_news > 0 {
                             remaining_script_news -= 1;
@@ -2669,6 +2721,54 @@ pub(super) fn find_nearest_open_walkable(
     None
 }
 
+fn cell_obstacle_raw(
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    real_regions: &HashMap<i32, HashSet<(i32, i32)>>,
+    world_id: i32,
+    gx: i32,
+    gy: i32,
+) -> Option<u8> {
+    let rx = gx.div_euclid(16);
+    let ry = gy.div_euclid(32);
+    if let Some(regs) = real_regions.get(&world_id) {
+        if !regs.contains(&(rx, ry)) {
+            return None;
+        }
+    }
+    let cx = gx.rem_euclid(16) as usize;
+    let cy = gy.rem_euclid(32) as usize;
+    obstacles
+        .get(&(world_id, rx, ry))
+        .map(|g| jx_data::obstacle_raw(g, cx * 32 + cy))
+}
+
+fn obstacle_edge_open(raw: u8, dx: i32, dy: i32) -> bool {
+    if jx_data::raw_obstacle_kind(raw) == jx_data::OBSTACLE_NULL {
+        return true;
+    }
+    match jx_data::raw_obstacle_type(raw) {
+        jx_data::OBSTACLE_TYPE_LT => (dx == 1 && dy == 0) || (dx == 0 && dy == 1),
+        jx_data::OBSTACLE_TYPE_RT => (dx == -1 && dy == 0) || (dx == 0 && dy == 1),
+        jx_data::OBSTACLE_TYPE_LB => (dx == 1 && dy == 0) || (dx == 0 && dy == -1),
+        jx_data::OBSTACLE_TYPE_RB => (dx == -1 && dy == 0) || (dx == 0 && dy == -1),
+        _ => false,
+    }
+}
+
+fn can_step_obstacle_cell(
+    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    real_regions: &HashMap<i32, HashSet<(i32, i32)>>,
+    world_id: i32,
+    gx: i32,
+    gy: i32,
+    dx: i32,
+    dy: i32,
+) -> bool {
+    cell_obstacle_raw(obstacles, real_regions, world_id, gx, gy)
+        .zip(cell_obstacle_raw(obstacles, real_regions, world_id, gx + dx, gy + dy))
+        .is_some_and(|(a, b)| obstacle_edge_open(a, dx, dy) && obstacle_edge_open(b, -dx, -dy))
+}
+
 pub(super) fn is_fully_walkable_cell(
     obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
     real_regions: &HashMap<i32, HashSet<(i32, i32)>>,
@@ -2676,18 +2776,8 @@ pub(super) fn is_fully_walkable_cell(
     gx: i32,
     gy: i32,
 ) -> bool {
-    let rx = gx.div_euclid(16);
-    let ry = gy.div_euclid(32);
-    if let Some(regs) = real_regions.get(&world_id) {
-        if !regs.contains(&(rx, ry)) {
-            return false;
-        }
-    }
-    let cx = gx.rem_euclid(16) as usize;
-    let cy = gy.rem_euclid(32) as usize;
-    obstacles
-        .get(&(world_id, rx, ry))
-        .is_some_and(|g| !jx_data::is_blocked(g, cx * 32 + cy))
+    cell_obstacle_raw(obstacles, real_regions, world_id, gx, gy)
+        .is_some_and(|raw| jx_data::raw_obstacle_kind(raw) == jx_data::OBSTACLE_NULL)
 }
 
 /// Builds a playable mask for `world_id` by flood-filling strictly `OBSTACLE_NULL` cells inside
@@ -2735,15 +2825,17 @@ pub(super) fn build_playable_mask(
         let mut has_revive = false;
         let mut npc_count = 0usize;
         while let Some((gx, gy)) = queue.pop_front() {
-            if revive_set.contains(&(gx, gy)) {
-                has_revive = true;
+            if is_fully_walkable_cell(obstacles, real_regions, world_id, gx, gy) {
+                if revive_set.contains(&(gx, gy)) {
+                    has_revive = true;
+                }
+                npc_count += npc_counts.get(&(gx, gy)).copied().unwrap_or(0);
+                cells.push((gx, gy));
             }
-            npc_count += npc_counts.get(&(gx, gy)).copied().unwrap_or(0);
-            cells.push((gx, gy));
             for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                 let nx = gx + dx;
                 let ny = gy + dy;
-                if is_fully_walkable_cell(obstacles, real_regions, world_id, nx, ny)
+                if can_step_obstacle_cell(obstacles, real_regions, world_id, gx, gy, dx, dy)
                     && visited.insert(nx, ny)
                 {
                     queue.push_back((nx, ny));
@@ -2846,6 +2938,124 @@ pub(super) fn find_safe_quest_tp_landing(
     let gy = y.div_euclid(32);
     let min_open = if is_indoor { 16 } else { MIN_OUTDOOR_OPEN_CELLS };
 
+    let cell_walkable = |cgx: i32, cgy: i32| -> bool {
+        if let Some(mask) = playable {
+            mask.contains(cgx, cgy)
+        } else {
+            is_fully_walkable_cell(obstacles, real_regions, world_id, cgx, cgy)
+        }
+    };
+
+    let cell_safe = |cgx: i32, cgy: i32, clear_margin: i32, trap_margin: i32, need_open: usize| -> bool {
+        if has_trap_within(traps, world_id, cgx, cgy, trap_margin) {
+            return false;
+        }
+        let cx = cgx * 32 + 16;
+        let cy = cgy * 32 + 16;
+        if let Some(mask) = playable {
+            has_clear_playable_margin(mask, cgx, cgy, clear_margin)
+        } else {
+            has_clear_walkable_margin(obstacles, real_regions, world_id, cgx, cgy, clear_margin)
+                && is_open_walkable_pos(obstacles, world_id, cx, cy, need_open)
+        }
+    };
+
+    // Bounded 4-neighbor BFS from the target (or nearest walkable cell within radius 6)
+    // so landing spots stay on the same side of walls instead of jumping over large obstacles.
+    let mut seed = None;
+    'find_seed: for r in 0i32..=6 {
+        let mut best: Option<(i32, i32, i32)> = None;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx.abs() != r && dy.abs() != r {
+                    continue;
+                }
+                let cgx = gx + dx;
+                let cgy = gy + dy;
+                if !cell_walkable(cgx, cgy) {
+                    continue;
+                }
+                let dist_sq = dx * dx + dy * dy;
+                if best.is_none_or(|b| dist_sq < b.0) {
+                    best = Some((dist_sq, cgx, cgy));
+                }
+            }
+        }
+        if let Some((_, sx, sy)) = best {
+            seed = Some((sx, sy));
+            break 'find_seed;
+        }
+    }
+
+    if let Some((sx, sy)) = seed {
+        const MAX_BFS_STEPS: i32 = 12;
+        let mut visited: HashSet<(i32, i32)> = HashSet::new();
+        let mut reachable: Vec<(i32, i32, i32)> = Vec::new();
+        let mut queue: VecDeque<(i32, i32, i32)> = VecDeque::new();
+        visited.insert((sx, sy));
+        queue.push_back((sx, sy, 0));
+        while let Some((cgx, cgy, steps)) = queue.pop_front() {
+            if cell_walkable(cgx, cgy) {
+                reachable.push((cgx, cgy, steps));
+            }
+            if steps >= MAX_BFS_STEPS {
+                continue;
+            }
+            let has_obs = cell_obstacle_raw(obstacles, real_regions, world_id, cgx, cgy).is_some();
+            for (ddx, ddy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let nx = cgx + ddx;
+                let ny = cgy + ddy;
+                if visited.contains(&(nx, ny)) {
+                    continue;
+                }
+                let can_step = if has_obs {
+                    if !can_step_obstacle_cell(obstacles, real_regions, world_id, cgx, cgy, ddx, ddy)
+                    {
+                        false
+                    } else if let Some(mask) = playable {
+                        !is_fully_walkable_cell(obstacles, real_regions, world_id, nx, ny)
+                            || mask.contains(nx, ny)
+                    } else {
+                        true
+                    }
+                } else {
+                    cell_walkable(nx, ny)
+                };
+                if !can_step {
+                    continue;
+                }
+                visited.insert((nx, ny));
+                queue.push_back((nx, ny, steps + 1));
+            }
+        }
+
+        let pick_reachable = |r_min: i32, clear_margin: i32, trap_margin: i32, need_open: usize| {
+            reachable
+                .iter()
+                .copied()
+                .filter(|&(cgx, cgy, _)| {
+                    let cheb = (cgx - gx).abs().max((cgy - gy).abs());
+                    cheb >= r_min && cell_safe(cgx, cgy, clear_margin, trap_margin, need_open)
+                })
+                .min_by_key(|&(cgx, cgy, steps)| {
+                    let dx = cgx - gx;
+                    let dy = cgy - gy;
+                    (dx * dx + dy * dy, steps)
+                })
+                .map(|(cgx, cgy, _)| (cgx * 32 + 16, cgy * 32 + 16))
+        };
+
+        let r_min = if is_indoor { 2 } else { 3 };
+        if let Some(pos) = pick_reachable(r_min, 2, 1, min_open)
+            .or_else(|| pick_reachable(2, 1, 0, min_open))
+            .or_else(|| pick_reachable(1, 0, 0, min_open))
+            .or_else(|| pick_reachable(0, 0, 0, 8))
+            .or_else(|| pick_reachable(0, 0, -1, 0))
+        {
+            return Some(pos);
+        }
+    }
+
     let search_ring = |r_min: i32, r_max: i32, clear_margin: i32, trap_margin: i32, need_open: usize| {
         for r in r_min..=r_max {
             let mut best: Option<(i32, i32, i32)> = None;
@@ -2856,23 +3066,11 @@ pub(super) fn find_safe_quest_tp_landing(
                     }
                     let cgx = gx + dx;
                     let cgy = gy + dy;
-                    if has_trap_within(traps, world_id, cgx, cgy, trap_margin) {
+                    if !cell_safe(cgx, cgy, clear_margin, trap_margin, need_open) {
                         continue;
                     }
                     let cx = cgx * 32 + 16;
                     let cy = cgy * 32 + 16;
-                    if let Some(mask) = playable {
-                        if !has_clear_playable_margin(mask, cgx, cgy, clear_margin) {
-                            continue;
-                        }
-                    } else {
-                        if !has_clear_walkable_margin(obstacles, real_regions, world_id, cgx, cgy, clear_margin) {
-                            continue;
-                        }
-                        if !is_open_walkable_pos(obstacles, world_id, cx, cy, need_open) {
-                            continue;
-                        }
-                    }
                     let dist_sq = dx * dx + dy * dy;
                     if best.is_none_or(|b| dist_sq < b.0) {
                         best = Some((dist_sq, cx, cy));
@@ -3566,7 +3764,7 @@ fn apply_curse_aoe(
             {
                 continue;
             }
-            if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), curse_cells) {
+            if !crate::combat::in_missile_damage_cells((tx, ty), (other.x, other.y), curse_cells, false) {
                 continue;
             }
             other.apply_curse(now, curse);
@@ -3590,7 +3788,7 @@ fn apply_curse_aoe(
                         && !other.stats.is_dead()
                         && other.stats.fight_state != 0
                         && crate::pk::relation(attacker, other, k) == crate::pk::Relation::Enemy
-                        && crate::combat::in_skill_cells((tx, ty), (other.x, other.y), curse_cells)
+                        && crate::combat::in_missile_damage_cells((tx, ty), (other.x, other.y), curse_cells, false)
                 })
                 .map(|(k, _)| k.clone())
                 .collect()
@@ -5501,20 +5699,19 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
             let Some(skill_id) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
                 return "fail cast <skill_id>\n".to_string();
             };
-            let first_arg = parts.next();
-            let second_arg = parts.next();
-            let (target_player_id, ground_xy) = match (first_arg, second_arg) {
-                (Some(tok), None) if tok.starts_with('@') => {
-                    let Ok(pid) = tok[1..].parse::<u32>() else {
-                        return "fail bad_target\n".to_string();
-                    };
-                    (Some(pid), None)
-                }
+            let arg1 = parts.next();
+            let arg2 = parts.next();
+            let (target_player_id, ground_xy) = match (arg1, arg2) {
+                (Some(tok), None) if tok.starts_with('@') => match tok[1..].parse::<u32>() {
+                    Ok(pid) => (Some(pid), None),
+                    Err(_) => return "fail bad_target\n".to_string(),
+                },
                 (Some(xs), Some(ys)) => match (xs.parse::<i32>(), ys.parse::<i32>()) {
                     (Ok(x), Ok(y)) => (None, Some((x, y))),
                     _ => return "fail bad_coords\n".to_string(),
                 },
-                _ => (None, None),
+                (None, None) => (None, None),
+                _ => return "fail bad_coords\n".to_string(),
             };
             if let Some(target_pid) = target_player_id {
                 return cast_on_ally(world, &name, skill_id, target_pid);
@@ -5523,47 +5720,107 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return lay_trap(world, &name, skill_id);
             }
             let mut accounts = world.accounts.lock().expect("accounts");
-            let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
-                return "fail enter first\n".to_string();
+            let Some(sdef_ref) = world.player_tables.skill_def(skill_id) else {
+                return "fail unknown_skill\n".to_string();
             };
-            if role.stats.is_dead() {
-                return "fail player_dead\n".to_string();
-            }
-            if role.status.is_locked(world.frames.load(Ordering::Relaxed)) {
-                return "fail stunned\n".to_string();
-            }
-            if role.stats.have_magic(skill_id) < 1 {
-                return "fail skill_not_learned\n".to_string();
-            }
-            let lv = role.stats.effective_skill_level(skill_id, &world.player_tables);
-            let sdef = world.player_tables.skill_def(skill_id);
-            if let Some(d) = sdef {
-                if let Err(err_msg) = d.check_horse(role.stats.horse) {
+            let sdef = Some(sdef_ref);
+            let (lv, targeted_player) = {
+                let Some(caster_ref) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if caster_ref.stats.is_dead() {
+                    return "fail player_dead\n".to_string();
+                }
+                if caster_ref.status.is_locked(world.frames.load(Ordering::Relaxed)) {
+                    return "fail stunned\n".to_string();
+                }
+                if caster_ref.stats.have_magic(skill_id) < 1 {
+                    return "fail skill_not_learned\n".to_string();
+                }
+                let lv = caster_ref.stats.effective_skill_level(skill_id, &world.player_tables);
+                if let Err(err_msg) = sdef_ref.check_horse(caster_ref.stats.horse) {
                     return format!("msg {err_msg}\nfail horse_limit\n");
                 }
-                if let Err(req_wp) = d.check_weapon(role.stats.equipped_weapon_code()) {
+                if let Err(req_wp) = sdef_ref.check_weapon(caster_ref.stats.equipped_weapon_code()) {
                     return format!(
                         "msg Kỹ năng này yêu cầu vũ khí: {req_wp}! Hãy mở Hành trang [I] để đổi vũ khí.\nfail wrong_weapon\n"
                     );
                 }
                 if ground_xy.is_some() {
-                    if let Err(code) = d.check_target(crate::player::SkillTarget::Coord) {
+                    if let Err(code) = sdef_ref.check_target(crate::player::SkillTarget::Coord) {
                         return format!("fail {code}\n");
                     }
                 }
-            }
-            let Some(sdef_ref) = sdef else {
-                return "fail unknown_skill\n".to_string();
+                // `KSkill::CanCastSkill` (`0x08101010`) + `KNpcSet::GetRelation` (`0x080b63d0`):
+                // validate targeted player (`cast <skill_id> @<player_id>`) before paying cost or timers.
+                let targeted = if let Some(pid) = target_player_id {
+                    if sdef_ref.is_aura {
+                        return "fail invalid_target\n".to_string();
+                    }
+                    if sdef_ref.is_passive() {
+                        return "fail unsupported_skill\n".to_string();
+                    }
+                    let found = accounts.iter().find_map(|(acct_k, acc)| {
+                        if crate::team::fnv1a(acct_k) != pid {
+                            return None;
+                        }
+                        let r = acc.role.as_ref()?;
+                        if r.world != caster_ref.world || r.stats.is_dead() {
+                            return None;
+                        }
+                        let rel = if acct_k == &name {
+                            crate::player::SkillRelation::Self_
+                        } else {
+                            match crate::pk::relation(caster_ref, r, acct_k) {
+                                crate::pk::Relation::Ally => crate::player::SkillRelation::Ally,
+                                crate::pk::Relation::Enemy => crate::player::SkillRelation::Enemy,
+                                crate::pk::Relation::None => crate::player::SkillRelation::None,
+                            }
+                        };
+                        Some((acct_k.clone(), r.x, r.y, rel))
+                    });
+                    let Some((t_acct, tx, ty, rel)) = found else {
+                        return "fail no_target\n".to_string();
+                    };
+                    if let Err(code) = sdef_ref.check_target(crate::player::SkillTarget::Entity {
+                        is_player: true,
+                        is_dialoger: false,
+                        relation: rel,
+                    }) {
+                        return format!("fail {code}\n");
+                    }
+                    if t_acct != name && sdef_ref.checks_cast_range(true) {
+                        let max_range = {
+                            let root = world.root.lock().expect("root");
+                            world.player_tables.skill_range_at_level(&root, skill_id, lv) as f64
+                        };
+                        if scene_dist(caster_ref.x, caster_ref.y, tx, ty) > max_range {
+                            return "fail too_far\n".to_string();
+                        }
+                    }
+                    Some((t_acct, tx, ty))
+                } else {
+                    None
+                };
+                (lv, targeted)
             };
             let attribs = skill_attribs(world, sdef_ref, lv);
             let (cost_type, skill_cost) = {
                 let root = world.root.lock().expect("root");
                 sdef_ref.skill_cost_at_level(&root, lv)
             };
-            if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
-                return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+            {
+                let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if !role.stats.can_pay_skill_cost(cost_type, skill_cost) {
+                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                }
             }
             if let (Some((tx, ty)), Some(d)) = (ground_xy, sdef.filter(|d| d.skill_style == 1 && d.missles_form == 11)) {
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
                 // Free ground-cast `DoRunAttack` (`0x0809b9c0`, e.g. skill 40 Đoạn Hồn Thích):
                 // dashes toward cursor coordinates up to `skill_attackradius`, obeying ground collision.
                 if role.stats.fight_state == 0 {
@@ -5658,6 +5915,9 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 return out;
             }
             if let (Some((tx, ty)), Some(d)) = (ground_xy, sdef.filter(|d| !d.target_self && !d.is_aura && d.uses_server_missiles())) {
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
                 if role.stats.fight_state == 0 {
                     return "fail safe_zone\n".to_string();
                 }
@@ -5771,13 +6031,18 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 );
                 return out;
             }
-            let is_aura = sdef.is_some_and(|d| d.is_aura);
-            let resolved_ring = sdef.filter(|d| !is_aura && d.target_enemy).and_then(|d| {
-                let root = world.root.lock().expect("root");
-                let resolved = d.resolved_at_level(&root, lv);
-                (resolved.missles_form == 3).then_some(resolved)
-            });
+            let is_aura = sdef_ref.is_aura;
+            let resolved_ring = sdef
+                .filter(|d| target_player_id.is_none() && !is_aura && d.target_enemy)
+                .and_then(|d| {
+                    let root = world.root.lock().expect("root");
+                    let resolved = d.resolved_at_level(&root, lv);
+                    (resolved.missles_form == 3).then_some(resolved)
+                });
             if let Some(d) = resolved_ring.as_ref() {
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
                 if role.stats.fight_state == 0 {
                     return "fail safe_zone\n".to_string();
                 }
@@ -5866,190 +6131,300 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 );
                 return out;
             }
-            // Snapshot cast animation duration and frame cadence BEFORE applying the buff state,
-            // matching `KNpc::DoOrdinSkill` (`0x0809c160`), which computes
-            // `nTotalFrame = m_CastFrame * 100 / (m_CurrentCastSpeed + 100)` before
-            // `KNpc::OnSkill` (`0x0809bdb0`) -> `KSkill::Cast` activates the buff.
-            let now = world.frames.load(Ordering::Relaxed);
-            let pre_action_frames = role.action_frames(&world.player_tables, skill_id, now).max(0) as u64;
-            let pre_delay_frames = role.stats.skill_delay_frames(&world.player_tables, skill_id);
-            let cdur = role
-                .attack_interval_ms(&world.player_tables, skill_id, now)
-                .clamp(220, 1200) as u32;
-            let mut emei_93_ally_heal: Option<(i32, i32, u64, (i32, i32, i32), crate::player::SkillDef)> = None;
-            let mut ally_buff_cast: Option<(i32, i32, crate::player::AuraStateBonus, i32)> = None;
-            let (msg, caster_camp, caster_pk, caster_team) = {
-                let camp = role.stats.cur_camp;
-                let pk = role.stats.pk_mode;
-                let team = role.team_id;
-                let m = if is_aura {
-                if role.active_aura.is_some_and(|(aid, _)| aid == skill_id) {
-                    role.active_aura = Some((skill_id, lv));
-                    "Vòng sáng hỗ trợ đang bật!".to_string()
-                } else {
-                    if let Err(code) = role.check_skill_cadence(skill_id, now) {
-                        return format!("fail {code}\n");
-                    }
-                    if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
-                        return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
-                    }
-                    role.action_ready_frame = now.saturating_add(pre_action_frames);
-                    if pre_delay_frames > 0 {
-                        role.skill_next_cast_frame
-                            .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
-                    } else {
-                        role.skill_next_cast_frame.remove(&skill_id);
-                    }
-                    if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
-                        role.pending_msgs
-                            .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                        role.stat_dirty = true;
-                    }
-                    role.active_aura = Some((skill_id, lv));
-                    "Đã bật vòng sáng hỗ trợ!".to_string()
+            // Validate supported buff/heal/aura BEFORE deducting cost or committing timers (#306).
+            enum SupportCastKind {
+                Aura,
+                Replenish269 { heal: (i32, i32, i32) },
+                Replenish93 { heal: (i32, i32, i32), dmg_range: i32 },
+                TimedBuff {
+                    bonus: crate::player::AuraStateBonus,
+                    frames: i32,
+                    single_target: bool,
+                    dmg_range: i32,
+                },
+            }
+            let support_kind = if is_aura {
+                SupportCastKind::Aura
+            } else if skill_id == 269 {
+                let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
+                if heal.0 <= 0 || heal.1 <= 0 {
+                    return "fail unsupported_skill\n".to_string();
+                }
+                SupportCastKind::Replenish269 { heal }
+            } else if skill_id == 93 {
+                let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
+                if heal.0 <= 0 || heal.1 <= 0 {
+                    return "fail unsupported_skill\n".to_string();
+                }
+                SupportCastKind::Replenish93 {
+                    heal,
+                    dmg_range: sdef_ref.missle_dmg_range.max(1),
+                }
+            } else if (sdef_ref.skill_style == 2 || sdef_ref.skill_style == 0)
+                && sdef_ref.is_buff_or_heal()
+                && !sdef_ref.is_passive()
+                && !sdef_ref.lvl_set_script.is_empty()
+            {
+                let (bonus, frames) = crate::aura::extract_timed_bonus_from_attrs(&attribs);
+                if frames <= 0 {
+                    return "fail unsupported_skill\n".to_string();
+                }
+                // `KSkill::CastInitiativeSkill` (`0x08107a10`, `SkillStyle == 2`, e.g. 124/178)
+                // applies only to ONE selected target (self or targeted ally), never AoE.
+                // `KSkill::CastMissles` (`0x081039e0`, `SkillStyle == 0`, e.g. 15/171/173)
+                // spawns a missile with `DmgRange` cells (`KMissle::ProcessCollision` `0x0808c950`).
+                let single_target = sdef_ref.skill_style == 2 || !sdef_ref.target_ally;
+                SupportCastKind::TimedBuff {
+                    bonus,
+                    frames,
+                    single_target,
+                    dmg_range: sdef_ref.missle_dmg_range.max(1),
                 }
             } else {
-                if let Err(code) = role.check_skill_cadence(skill_id, now) {
-                    return format!("fail {code}\n");
+                return "fail unsupported_skill\n".to_string();
+            };
+
+            // Resolve eligible target accounts in an immutable pass using `pk::relation` (`KNpcSet::GetRelation` `0x080b63d0`).
+            let (now, pre_action_frames, pre_delay_frames, cdur, target_accts, aim_xy) = {
+                let now = world.frames.load(Ordering::Relaxed);
+                let Some(caster_ref) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                    return "fail enter first\n".to_string();
+                };
+                // Snapshot cast animation duration and frame cadence BEFORE applying the buff state,
+                // matching `KNpc::DoOrdinSkill` (`0x0809c160`).
+                let pre_action_frames = caster_ref.action_frames(&world.player_tables, skill_id, now).max(0) as u64;
+                let pre_delay_frames = caster_ref.stats.skill_delay_frames(&world.player_tables, skill_id);
+                let cdur = caster_ref
+                    .attack_interval_ms(&world.player_tables, skill_id, now)
+                    .clamp(220, 1200) as u32;
+                let (cx, cy, cworld) = (caster_ref.x, caster_ref.y, caster_ref.world);
+                let aim_xy = targeted_player.as_ref().map(|(_, tx, ty)| (*tx, *ty)).unwrap_or((cx, cy));
+                let mut targets: Vec<String> = Vec::new();
+                match &support_kind {
+                    SupportCastKind::Aura | SupportCastKind::Replenish269 { .. } => {
+                        targets.push(name.clone());
+                    }
+                    SupportCastKind::Replenish93 { dmg_range, .. } => {
+                        let center = aim_xy;
+                        if sdef_ref.target_self
+                            && crate::combat::in_missile_damage_cells(center, (cx, cy), *dmg_range, false)
+                        {
+                            targets.push(name.clone());
+                        }
+                        for (acct_name, acct_state) in accounts.iter() {
+                            if acct_name == &name {
+                                continue;
+                            }
+                            let Some(ally) = acct_state.role.as_ref() else {
+                                continue;
+                            };
+                            if ally.world != cworld || ally.stats.is_dead() {
+                                continue;
+                            }
+                            if crate::pk::relation(caster_ref, ally, acct_name) != crate::pk::Relation::Ally {
+                                continue;
+                            }
+                            if crate::combat::in_missile_damage_cells(center, (ally.x, ally.y), *dmg_range, false) {
+                                targets.push(acct_name.clone());
+                            }
+                        }
+                    }
+                    SupportCastKind::TimedBuff { single_target, dmg_range, .. } => {
+                        if *single_target {
+                            let target_acct = targeted_player
+                                .as_ref()
+                                .map(|(a, _, _)| a.clone())
+                                .unwrap_or_else(|| name.clone());
+                            targets.push(target_acct);
+                        } else {
+                            // `SKILL_MF_AtTarget` (`6`: 171, 173) centers on targeted player if given;
+                            // `SKILL_MF_Circle`/`AtFirer` (`3`: 15) always centers on caster.
+                            let center = if sdef_ref.missles_form == 6 { aim_xy } else { (cx, cy) };
+                            if sdef_ref.target_self
+                                && crate::combat::in_missile_damage_cells(center, (cx, cy), *dmg_range, false)
+                            {
+                                targets.push(name.clone());
+                            }
+                            for (acct_name, acct_state) in accounts.iter() {
+                                if acct_name == &name {
+                                    continue;
+                                }
+                                let Some(ally) = acct_state.role.as_ref() else {
+                                    continue;
+                                };
+                                if ally.world != cworld || ally.stats.is_dead() {
+                                    continue;
+                                }
+                                if crate::pk::relation(caster_ref, ally, acct_name) != crate::pk::Relation::Ally {
+                                    continue;
+                                }
+                                if crate::combat::in_missile_damage_cells(center, (ally.x, ally.y), *dmg_range, false) {
+                                    targets.push(acct_name.clone());
+                                }
+                            }
+                        }
+                    }
                 }
-                if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
-                    return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                (now, pre_action_frames, pre_delay_frames, cdur, targets, aim_xy)
+            };
+
+            // Pay cost, commit cadence timers, and update caster state.
+            let (msg, cx, cy, cworld, cdir) = {
+                let Some(role) = accounts.get_mut(&name).and_then(|a| a.role.as_mut()) else {
+                    return "fail enter first\n".to_string();
+                };
+                if aim_xy.0 != role.x || aim_xy.1 != role.y {
+                    role.dir = dir8_from_delta((aim_xy.0 - role.x) as f32, (aim_xy.1 - role.y) as f32 * 0.5);
                 }
-                role.action_ready_frame = now.saturating_add(pre_action_frames);
-                if pre_delay_frames > 0 {
-                    role.skill_next_cast_frame
-                        .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
-                } else {
-                    role.skill_next_cast_frame.remove(&skill_id);
-                }
-                if role.stats.move_state == MoveState::Sit {
-                    role.stats.move_state = MoveState::Stand;
-                }
-                if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
-                    role.pending_msgs
-                        .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
-                    role.stat_dirty = true;
-                }
-                match skill_id {
-                    // Heal / Restore HP (Băng Tâm Trái Ảnh 269, Từ Hàng Phổ Độ 93)
-                    269 => {
-                        let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
-                        if let Some(d) = sdef {
-                            let now = world.frames.load(Ordering::Relaxed);
-                            let cell = crate::replenish::cell_of(role.world, role.x, role.y);
-                            role.stats.life_replenish.cast(skill_id, lv, d, heal, now, cell);
+                let m = match &support_kind {
+                    SupportCastKind::Aura => {
+                        if role.active_aura.is_some_and(|(aid, _)| aid == skill_id) {
+                            role.active_aura = Some((skill_id, lv));
+                            "Vòng sáng hỗ trợ đang bật!".to_string()
+                        } else {
+                            if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                                return format!("fail {code}\n");
+                            }
+                            if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                                return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                            }
+                            role.action_ready_frame = now.saturating_add(pre_action_frames);
+                            if pre_delay_frames > 0 {
+                                role.skill_next_cast_frame
+                                    .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
+                            } else {
+                                role.skill_next_cast_frame.remove(&skill_id);
+                            }
+                            if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
+                                role.pending_msgs
+                                    .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                                role.stat_dirty = true;
+                            }
+                            role.active_aura = Some((skill_id, lv));
+                            "Đã bật vòng sáng hỗ trợ!".to_string()
+                        }
+                    }
+                    SupportCastKind::Replenish269 { heal } => {
+                        if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                            return format!("fail {code}\n");
+                        }
+                        if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                            return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                        }
+                        role.action_ready_frame = now.saturating_add(pre_action_frames);
+                        if pre_delay_frames > 0 {
+                            role.skill_next_cast_frame
+                                .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
+                        } else {
+                            role.skill_next_cast_frame.remove(&skill_id);
+                        }
+                        if role.stats.move_state == MoveState::Sit {
+                            role.stats.move_state = MoveState::Stand;
+                        }
+                        if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
+                            role.pending_msgs
+                                .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                            role.stat_dirty = true;
                         }
                         format!("Thi triển Băng Tâm Trái Ảnh, hồi phục {} Sinh lực mỗi nhịp!", heal.0)
                     }
-                    93 => {
-                        let heal = attribs.get("lifereplenish_v").copied().unwrap_or_default();
-                        if let Some(d) = sdef {
-                            let now = world.frames.load(Ordering::Relaxed);
-                            let cell = crate::replenish::cell_of(role.world, role.x, role.y);
-                            role.stats.life_replenish.cast(skill_id, lv, d, heal, now, cell);
-                            emei_93_ally_heal = Some((lv, d.missle_dmg_range.max(1), now, heal, d.clone()));
+                    SupportCastKind::Replenish93 { heal, .. } => {
+                        if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                            return format!("fail {code}\n");
+                        }
+                        if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                            return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                        }
+                        role.action_ready_frame = now.saturating_add(pre_action_frames);
+                        if pre_delay_frames > 0 {
+                            role.skill_next_cast_frame
+                                .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
+                        } else {
+                            role.skill_next_cast_frame.remove(&skill_id);
+                        }
+                        if role.stats.move_state == MoveState::Sit {
+                            role.stats.move_state = MoveState::Stand;
+                        }
+                        if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
+                            role.pending_msgs
+                                .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                            role.stat_dirty = true;
                         }
                         format!("Thi triển Từ Hàng Phổ Độ, hồi phục {} Sinh lực mỗi nhịp!", heal.0)
                     }
-                    89 | 332 => {
-                        "Vui lòng bật kỹ năng này như vòng sáng hỗ trợ!".to_string()
-                    }
-                    _ => {
-                        let applied_lua_buff = if let Some(d) = sdef {
-                            if (d.skill_style == 2 || d.skill_style == 0) && !d.lvl_set_script.is_empty() {
-                                let (bonus, frames) =
-                                    crate::aura::extract_timed_bonus_from_attrs(&attribs);
-                                if frames > 0 {
-                                    if role.stats.apply_skill_state(skill_id, lv, frames) {
-                                        if bonus != crate::player::AuraStateBonus::default() {
-                                            role.stats.set_aura_bonus(skill_id, bonus);
-                                            role.stats.recalc_equip_bonuses(&world.player_tables);
-                                        }
-                                        if d.target_ally && !d.target_enemy && d.attack_radius > 0 {
-                                            ally_buff_cast = Some((lv, d.attack_radius, bonus, frames));
-                                        }
-                                        role.stat_dirty = true;
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                        if applied_lua_buff {
-                            "Kích hoạt võ công hỗ trợ thành công!".to_string()
-                        } else {
-                            "Võ công hỗ trợ này không có tác dụng bổ sung!".to_string()
+                    SupportCastKind::TimedBuff { .. } => {
+                        if let Err(code) = role.check_skill_cadence(skill_id, now) {
+                            return format!("fail {code}\n");
                         }
+                        if !role.stats.try_pay_skill_cost(cost_type, skill_cost) {
+                            return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
+                        }
+                        role.action_ready_frame = now.saturating_add(pre_action_frames);
+                        if pre_delay_frames > 0 {
+                            role.skill_next_cast_frame
+                                .insert(skill_id, now.saturating_add(pre_delay_frames as u64));
+                        } else {
+                            role.skill_next_cast_frame.remove(&skill_id);
+                        }
+                        if role.stats.move_state == MoveState::Sit {
+                            role.stats.move_state = MoveState::Stand;
+                        }
+                        if let Some((new_lv, true)) = role.stats.add_skill_exp(skill_id, 1, &world.player_tables) {
+                            role.pending_msgs
+                                .push(format!("Chúc mừng! Kỹ năng đã tăng lên cấp {new_lv}!"));
+                            role.stat_dirty = true;
+                        }
+                        "Kích hoạt võ công hỗ trợ thành công!".to_string()
                     }
-                }
                 };
-                (m, camp, pk, team)
+                (m, role.x, role.y, role.world, role.dir)
             };
-            let (cx, cy, cworld, cdir) = (role.x, role.y, role.world, role.dir);
-            let out = format!(
-                "msg {msg}\n{}ok cast {skill_id}\n",
-                role.stats.stat_line_with_curse(
-                    &world.player_tables,
-                    role.status.curse_walk_speed_p(world.frames.load(Ordering::Relaxed)),
-                )
-            );
-            let caster_hash = crate::team::fnv1a(&name);
-            let cast_line = format!("pcast {caster_hash} magic {cdir} {skill_id} {cdur} {cx} {cy} {cx} {cy}\n");
-            push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
-            if let Some((hlv, hrange, hnow, heal, hdef)) = emei_93_ally_heal {
-                for (acct_name, acct_state) in accounts.iter_mut() {
-                    if acct_name == &name {
-                        continue;
-                    }
-                    let Some(ally) = acct_state.role.as_mut() else {
-                        continue;
-                    };
-                    if ally.world != cworld || ally.stats.life <= 0 {
-                        continue;
-                    }
-                    if !crate::aura::is_aura_ally(caster_camp, caster_pk, caster_team, ally) {
-                        continue;
-                    }
-                    if crate::combat::in_missile_damage_cells((cx, cy), (ally.x, ally.y), hrange, false) {
-                        let acell = crate::replenish::cell_of(ally.world, ally.x, ally.y);
-                        ally.stats.life_replenish.cast(93, hlv, &hdef, heal, hnow, acell);
-                    }
-                }
-            }
-            if let Some((blv, brange, bonus, bframes)) = ally_buff_cast {
-                let r2 = (brange as i64) * (brange as i64);
-                let has_bonus = bonus != crate::player::AuraStateBonus::default();
-                for (acct_name, acct_state) in accounts.iter_mut() {
-                    if acct_name == &name {
-                        continue;
-                    }
-                    let Some(ally) = acct_state.role.as_mut() else {
-                        continue;
-                    };
-                    if ally.world != cworld || ally.stats.life <= 0 {
-                        continue;
-                    }
-                    if !crate::aura::is_aura_ally(caster_camp, caster_pk, caster_team, ally) {
-                        continue;
-                    }
-                    let dx = (ally.x - cx) as i64;
-                    let dy = (ally.y - cy) as i64;
-                    if dx * dx + dy * dy <= r2 && ally.stats.apply_skill_state(skill_id, blv, bframes) {
-                        if has_bonus {
-                            ally.stats.set_aura_bonus(skill_id, bonus);
-                            ally.stats.recalc_equip_bonuses(&world.player_tables);
+
+            // Apply effect to every validated target (including self when eligible).
+            match support_kind {
+                SupportCastKind::Aura => {}
+                SupportCastKind::Replenish269 { heal } | SupportCastKind::Replenish93 { heal, .. } => {
+                    for acct_name in &target_accts {
+                        if let Some(target) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) {
+                            let cell = crate::replenish::cell_of(target.world, target.x, target.y);
+                            target.stats.life_replenish.cast(skill_id, lv, sdef_ref, heal, now, cell);
                         }
-                        ally.stat_dirty = true;
+                    }
+                }
+                SupportCastKind::TimedBuff { bonus, frames, .. } => {
+                    let has_bonus = bonus != crate::player::AuraStateBonus::default();
+                    for acct_name in &target_accts {
+                        if let Some(target) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) {
+                            if target.stats.apply_skill_state(skill_id, lv, frames) {
+                                if has_bonus {
+                                    target.stats.set_aura_bonus(skill_id, bonus);
+                                    target.stats.recalc_equip_bonuses(&world.player_tables);
+                                }
+                                target.stat_dirty = true;
+                            }
+                        }
                     }
                 }
             }
+
+            let out = {
+                let Some(role) = accounts.get(&name).and_then(|a| a.role.as_ref()) else {
+                    return "fail enter first\n".to_string();
+                };
+                format!(
+                    "msg {msg}\n{}ok cast {skill_id}\n",
+                    role.stats.stat_line_with_curse(
+                        &world.player_tables,
+                        role.status.curse_walk_speed_p(world.frames.load(Ordering::Relaxed)),
+                    )
+                )
+            };
+            let caster_hash = crate::team::fnv1a(&name);
+            let cast_line = format!(
+                "pcast {caster_hash} magic {cdir} {skill_id} {cdur} {cx} {cy} {} {}\n",
+                aim_xy.0, aim_xy.1
+            );
+            push_to_world_others_locked(&accounts, world, "", cworld, &cast_line);
             out
         }
         "aura" => {
@@ -6766,7 +7141,7 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                         {
                             continue;
                         }
-                        if !crate::combat::in_skill_cells((cx_aoe, cy_aoe), (other.x, other.y), aoe_cells) {
+                        if !crate::combat::in_missile_damage_cells((cx_aoe, cy_aoe), (other.x, other.y), aoe_cells, false) {
                             continue;
                         }
                         let eff_s_phys = apply_curse_phys_dmg(splash_phys, &role.status, now);
@@ -8372,6 +8747,50 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 save_account_snapshot(world, &name);
             }
             out
+        }
+        "tong_invite_bot" => {
+            let Some(name) = account.clone() else {
+                return "fail login first\n".to_string();
+            };
+            let raw_target = parts.collect::<Vec<_>>().join(" ");
+            let target_name = crate::tong::decode_wire_name(&raw_target);
+            if target_name.is_empty() {
+                return "msg Cú pháp: tong_invite_bot <tên bot>\nfail tong_invite_bot_usage\n".to_string();
+            }
+            let goddess = world.goddess.clone();
+            let mut accounts = world.accounts.lock().expect("accounts");
+            let Some((actor_name, actor_tong)) = accounts
+                .get(&name)
+                .and_then(|a| a.role.as_ref())
+                .map(|r| (r.name.clone(), r.stats.tong_name.clone()))
+            else {
+                return "fail enter first\n".to_string();
+            };
+            let Some(bot_acct) = crate::tong::find_online_acct_by_name(&accounts, &target_name) else {
+                return "msg Không tìm thấy bot này đang trực tuyến!\nfail target_offline\n".to_string();
+            };
+            let Some(bot_role) = accounts.get_mut(&bot_acct).and_then(|a| a.role.as_mut()) else {
+                return "fail target_offline\n".to_string();
+            };
+            let mut mgr = world.tongs.lock().expect("tongs");
+            match mgr.invite_bot_to_tong(goddess.as_deref(), &actor_name, &actor_tong, bot_role) {
+                Ok(t) => {
+                    let snap = mgr.format_state_lines(&t.name).join("\n");
+                    let member_names: Vec<String> = t.members.iter().map(|m| m.name.clone()).collect();
+                    drop(mgr);
+                    for mn in member_names {
+                        if let Some(ma) = crate::tong::find_online_acct_by_name(&accounts, &mn) {
+                            if ma != name {
+                                if let Some(mr) = accounts.get_mut(&ma).and_then(|a| a.role.as_mut()) {
+                                    mr.pending_events.push(snap.clone());
+                                }
+                            }
+                        }
+                    }
+                    format!("{snap}\nmsg Đã mời bot [{target_name}] vào bang hội.\nok tong_invite_bot\n")
+                }
+                Err(err) => format!("msg {err}\nfail tong_invite_bot {}\n", err.code),
+            }
         }
         "tong_apply" => {
             let Some(name) = account.clone() else {

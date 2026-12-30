@@ -10,6 +10,7 @@ mod scenario;
 #[cfg(feature = "simbot")]
 mod session;
 mod six_sects;
+mod tay_tuy_dao;
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
@@ -89,6 +90,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
         role.stats.faction = "唐门".into();
+        assert!(crate::module::admin_card::issue(role, &world, "cardtest"));
         role.stats.bag.iter().find(|it| crate::module::admin_card::is_card(it)).unwrap().clone()
     };
     let use_card = format!("useitem {}", card.uid);
@@ -351,16 +353,17 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
 
     let mut account = None;
     assert!(command("token boss-ticket", &mut account, 1, &world).starts_with("ok BossTester"));
-    let card_uid = world.accounts.lock().unwrap()["cardtest"]
-        .role
-        .as_ref()
-        .unwrap()
-        .stats
-        .bag
-        .iter()
-        .find(|it| crate::module::admin_card::is_card(it))
-        .unwrap()
-        .uid;
+    let card_uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
+        assert!(crate::module::admin_card::issue(role, &world, "cardtest"));
+        role.stats
+            .bag
+            .iter()
+            .find(|it| crate::module::admin_card::is_card(it))
+            .unwrap()
+            .uid
+    };
     let find_opt = |menu: &str, needle: &str| -> usize {
         menu.lines()
             .filter_map(|line| line.strip_prefix("dlg_opt "))
@@ -7388,6 +7391,69 @@ fn find_safe_quest_tp_landing_rejects_hollow_enclosed_terrain_pocket() {
 }
 
 #[test]
+fn find_safe_quest_tp_landing_never_jumps_across_wall_to_wider_room() {
+    let wid = 9999;
+    let mut mask = PlayableMask::default();
+    // Narrow playable corridor on the left: x=10..=11, y=10..=14 (no clear_margin=2 cell).
+    for y in 10..=14 {
+        for x in 10..=11 {
+            mask.insert(x, y);
+        }
+    }
+    // Solid wall at x=12, y=0..=30 (not in mask).
+    // Wide playable room on the right: x=13..=25, y=8..=20 (has clear_margin=2 cells right next to wall).
+    for y in 8..=20 {
+        for x in 13..=25 {
+            mask.insert(x, y);
+        }
+    }
+    let obstacles: HashMap<CellKey, jx_data::Obstacles> = HashMap::new();
+    let real_regions: HashMap<i32, HashSet<(i32, i32)>> = HashMap::new();
+    let traps: HashMap<CellKey, u32> = HashMap::new();
+
+    let (lx, ly) = find_safe_quest_tp_landing(
+        &obstacles,
+        &real_regions,
+        &traps,
+        Some(&mask),
+        wid,
+        11 * 32 + 16,
+        12 * 32 + 16,
+        false,
+    )
+    .expect("safe landing");
+    let lgx = lx.div_euclid(32);
+    let lgy = ly.div_euclid(32);
+    assert!(
+        lgx <= 11,
+        "landing jumped across wall to ({lgx}, {lgy}); expected corridor x<=11"
+    );
+    assert!(mask.contains(lgx, lgy), "landing must belong to playable mask");
+}
+
+#[test]
+fn wudang_quest_obj_names_override_reused_data_ids() {
+    let chests = [
+        (r"\script\trung_nguyen_nam_khu\vo_dang_phai\vo_dang_phai\obj\wdobj01.lua", "Bảo rương 1"),
+        (r"\script\trung_nguyen_nam_khu\vo_dang_phai\vo_dang_phai\obj\wdobj02.lua", "Bảo rương 2"),
+        (r"\script\trung_nguyen_nam_khu\vo_dang_phai\vo_dang_phai\obj\wdobj03.lua", "Bảo rương 3"),
+    ];
+    for (script, expected) in chests {
+        assert_eq!(crate::listen::world_data::wudang_quest_obj_name(script), Some(expected));
+    }
+    let herbs = [
+        (r"\script\trung_nguyen_nam_khu\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj04.lua", "Đương Quy"),
+        (r"\script\trung_nguyen_nam_khu\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj05.lua", "Hợp Hoan"),
+        (r"\script\trung_nguyen_nam_khu\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj06.lua", "Huyền Sâm"),
+        (r"\script\trung_nguyen_nam_khu\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj07.lua", "Phòng Kỷ"),
+        (r"\script\trung_nguyen_nam_khu\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj08.lua", "Chu Sa"),
+    ];
+    for (script, expected) in herbs {
+        assert_eq!(crate::listen::world_data::wudang_quest_obj_name(script), Some(expected));
+    }
+}
+
+#[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn quest_tp_safe_landing_clears_walls_at_wudang_fumu_and_jiguan_cave() {
     let Some(mut world) = world_with_role("qtp_safe") else { return };
@@ -7496,6 +7562,116 @@ fn quest_tp_safe_landing_clears_walls_at_wudang_fumu_and_jiguan_cave() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn quest_tp_wudang_lv60_blacksmith_yamen_and_three_chests_exact_landing() {
+    let Some(mut world) = world_with_role("qtp_wd60") else { return };
+    let idx = {
+        let root = world.root.lock().unwrap();
+        let slots = crate::world::load_worlds(&root);
+        let maps: Vec<LoadedMap> = slots
+            .iter()
+            .filter(|s| matches!(s.id, 78 | 79 | 81))
+            .filter_map(|s| crate::region::load_map(&root, s))
+            .collect();
+        let npcs = crate::combat::build_npcs(&root, &maps, &crate::combat::NpcTemplateTable::default());
+        let mut trap_scripts = HashMap::new();
+        for rel in root.list_under("/script") {
+            if !rel.to_ascii_lowercase().ends_with(".lua") {
+                continue;
+            }
+            let vpath = format!("\\{}", rel.trim_start_matches('/').replace('/', "\\"));
+            let id = jx_pak::file_name_to_id(&jx_data::encode_gbk(&jx_data::ten_file::to_original(&vpath)));
+            trap_scripts.entry(id).or_insert(vpath);
+        }
+        (world.revive_positions, world.default_revive) = load_revive_positions(&root);
+        *world.npcs.lock().unwrap() = npcs.clone();
+        for m in &maps {
+            world.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
+            world.indoor_worlds.extend(m.indoor.then_some(m.id));
+            world.real_regions.insert(m.id, m.real_regions.clone());
+            for (&(rx, ry), obs) in &m.obstacles {
+                world.obstacles.ready.insert((m.id, rx, ry), obs.clone());
+            }
+            world
+                .traps
+                .ready
+                .extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
+        }
+        let map_names = crate::map_names::MapNames::of_jx(&root, &maps);
+        crate::module::quest_guide::QuestGuideIndex::build(&root, &maps, &npcs, &trap_scripts, map_names)
+    };
+
+    let mask78 = world.playable_mask(78).expect("playable mask 78");
+    assert!(mask78.contains(1640, 3191), "Yamen doorway (1640,3191) must be connected in playable mask 78");
+    assert!(mask78.contains(1638, 3194), "Yamen courtyard (1638,3194) must be connected in playable mask 78");
+    assert!(!mask78.contains(1548, 3208), "Blacksmith hollow roof (1548,3208) must NOT leak into playable mask 78");
+
+    let mask81 = world.playable_mask(81).expect("playable mask 81");
+    let mut stats = world.accounts.lock().unwrap().get("qtp_wd60").unwrap().role.as_ref().unwrap().stats.clone();
+    stats.level = 60;
+    stats.faction = "wudang".into();
+    stats.tasks.insert(5, 60 * 256 + 20);
+    let title = "Nhiệm vụ Võ Đang cấp 60";
+
+    // 1. Thợ Rèn Tương Dương (chest 2, state=2)
+    stats.bag.clear();
+    stats.add_test_quest_item(69, 1);
+    stats.tasks.insert(17, 10 | (2 << 8));
+    let smith_tp = idx.resolve_teleport_target(78, &stats, title).expect("smith tp");
+    assert_eq!(smith_tp, (78, 49658, 102857), "smith must resolve to exact MPS coords");
+    let (slx, sly) = find_safe_quest_tp_landing(
+        &world.obstacles, &world.real_regions, &world.traps, Some(mask78.as_ref()),
+        78, smith_tp.1, smith_tp.2, false,
+    ).expect("smith landing");
+    let (sgx, sgy) = (slx.div_euclid(32), sly.div_euclid(32));
+    assert!(sgx >= 1551 && sgy >= 3214, "smith landing ({sgx},{sgy}) must be in front yard");
+    assert_eq!(crate::module::quest_guide::vl1_coord(slx, sly), (194, 201));
+
+    // 2. Mật đạo Nha môn Tương Dương (chest 3, state=2)
+    stats.add_test_quest_item(70, 1);
+    stats.tasks.insert(17, 10 | (10 << 8) | (2 << 16));
+    let yamen_tp = idx.resolve_teleport_target(78, &stats, title).expect("yamen tp");
+    assert_eq!(yamen_tp, (78, 52496, 102128), "yamen doorway must resolve to exact MPS coords");
+    let (ylx, yly) = find_safe_quest_tp_landing(
+        &world.obstacles, &world.real_regions, &world.traps, Some(mask78.as_ref()),
+        78, yamen_tp.1, yamen_tp.2, false,
+    ).expect("yamen landing");
+    let (ygx, ygy) = (ylx.div_euclid(32), yly.div_euclid(32));
+    assert!(ygx <= 1644, "yamen landing ({ygx},{ygy}) must stay inside courtyard west of wall");
+    assert_eq!(crate::module::quest_guide::vl1_coord(ylx, yly), (204, 199));
+
+    // 3. Bảo rương 1, 2, 3 on map 81
+    let chest_cases = [
+        (vec![], 0, (81, 60808, 93202), "chest 1"),
+        (vec![69], 10, (81, 60654, 91946), "chest 2"),
+        (vec![69, 70], 10 | (10 << 8), (81, 59967, 90698), "chest 3"),
+    ];
+    for (have, task17, expected_tp, label) in chest_cases {
+        stats.bag.clear();
+        for id in have {
+            stats.add_test_quest_item(id, 1);
+        }
+        stats.tasks.insert(17, task17);
+        let tp = idx.resolve_teleport_target(81, &stats, title).expect(label);
+        assert_eq!(tp, expected_tp, "{label} must resolve to exact MPS coords");
+        let (lx, ly) = find_safe_quest_tp_landing(
+            &world.obstacles, &world.real_regions, &world.traps, Some(mask81.as_ref()),
+            81, tp.1, tp.2, false,
+        ).expect(label);
+        let (lgx, lgy) = (lx.div_euclid(32), ly.div_euclid(32));
+        let (tgx, tgy) = (tp.1.div_euclid(32), tp.2.div_euclid(32));
+        let cheb = (lgx - tgx).abs().max((lgy - tgy).abs());
+        assert!(cheb <= 6, "{label}: landing ({lgx},{lgy}) too far from ({tgx},{tgy}): cheb={cheb}");
+        match label {
+            "chest 1" => assert!(lgy <= 2917, "chest 1 landing ({lgx},{lgy}) must be north of cliff"),
+            "chest 2" => assert!(lgy >= 2874, "chest 2 landing ({lgx},{lgy}) must be on front side"),
+            "chest 3" => assert!(lgy >= 2835, "chest 3 landing ({lgx},{lgy}) must be on front side"),
+            _ => unreachable!(),
         }
     }
 }

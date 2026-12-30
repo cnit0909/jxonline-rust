@@ -6,16 +6,23 @@
 //! windows (same art, Vietnamese labels, tooltips, plain `+` buttons, `Ctrl+Click` fill),
 //! and routes `add_stat` / `add_skill` / `unequip` to `simbot_*` until you switch back.
 
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
 use crate::bitmap_font::{Align, BitmapText, UiFont};
-use crate::hud_ui::{InGameUiState, PlayerStats, SkillEntry, UiBlocker};
+use crate::hud_ui::{PlayerStats, SkillEntry, UiBlocker};
 use crate::inv_ui::{ClientItem, EQUIP_SLOT_COUNT};
 use crate::module::{add_lines, ClientSet, EnterGame, LeaveGame, ModuleLines, ServerLine};
+use crate::ui_kit::{
+    hit_test_opt, set_node_visible, sync_window_node, wheel_line_delta, InputOutcome,
+    KeyboardFocusOwner, NumberField, ScrollListState, UiKeyboardFocus, UiWindow, UiWindowClosed,
+};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Net;
 
 pub const ID: &str = "simbot";
+pub const COMPANION_WINDOW_ID: &str = "companion_panel";
+const LEVEL_FOCUS_OWNER: KeyboardFocusOwner = KeyboardFocusOwner::Custom("companion_level");
 
 pub const PANEL_W: f32 = 272.0;
 pub const PANEL_H: f32 = 292.0;
@@ -71,16 +78,9 @@ pub struct CompanionSummary {
 #[derive(Clone, Debug, Default)]
 pub struct CompanionViewSnapshot {
     pub bot_id: u32,
-    pub name: String,
     pub stat_line: Option<String>,
     pub skills: Vec<SkillEntry>,
     pub equipped: Vec<Option<ClientItem>>,
-}
-
-#[derive(Clone)]
-pub struct SavedPlayerView {
-    stats: PlayerStats,
-    equipped: [Option<ClientItem>; EQUIP_SLOT_COUNT],
 }
 
 #[derive(Resource, Debug)]
@@ -97,10 +97,9 @@ pub struct CompanionState {
     /// and route `add_stat` / `add_skill` / `unequip` commands to `simbot_*`.
     pub viewing_id: Option<u32>,
     pub viewing_name: String,
-    pub pending_fetch_id: Option<u32>,
     pub initial_list_requested: bool,
     pub exit_requested: bool,
-    pub comp_scroll: usize,
+    pub comp_list: ScrollListState,
     pub status_msg: String,
     pub order_follow: bool,
     pub order_attack: bool,
@@ -109,13 +108,6 @@ pub struct CompanionState {
     pending_bind_switch: Option<Option<String>>,
     incoming_view: Option<CompanionViewSnapshot>,
     pending_view: Option<CompanionViewSnapshot>,
-    saved_player: Option<SavedPlayerView>,
-}
-
-impl std::fmt::Debug for SavedPlayerView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SavedPlayerView").finish_non_exhaustive()
-    }
 }
 
 impl Default for CompanionState {
@@ -131,10 +123,9 @@ impl Default for CompanionState {
             selected_id: None,
             viewing_id: None,
             viewing_name: String::new(),
-            pending_fetch_id: None,
             initial_list_requested: false,
             exit_requested: false,
-            comp_scroll: 0,
+            comp_list: ScrollListState::new(COMP_ROWS),
             status_msg: "Chọn đồng đội để điều khiển.".into(),
             order_follow: true,
             order_attack: true,
@@ -143,7 +134,6 @@ impl Default for CompanionState {
             pending_bind_switch: None,
             incoming_view: None,
             pending_view: None,
-            saved_player: None,
         }
     }
 }
@@ -155,10 +145,6 @@ impl CompanionState {
 
     pub fn active_count(&self) -> usize {
         self.list.iter().filter(|c| c.active).count()
-    }
-
-    pub fn max_comp_scroll(&self) -> usize {
-        self.list.len().saturating_sub(COMP_ROWS)
     }
 
     pub fn request_delete(&mut self, id: u32) -> bool {
@@ -180,20 +166,8 @@ impl CompanionState {
         self.level_buf.clear();
     }
 
-    pub fn is_viewing(&self) -> bool {
-        self.viewing_id.is_some()
-    }
-
-    pub fn saved_stats_mut(&mut self) -> Option<&mut PlayerStats> {
-        self.saved_player.as_mut().map(|s| &mut s.stats)
-    }
-
-    pub fn saved_equipped_mut(&mut self) -> Option<&mut [Option<ClientItem>; EQUIP_SLOT_COUNT]> {
-        self.saved_player.as_mut().map(|s| &mut s.equipped)
-    }
-
     pub fn request_exit_view(&mut self) {
-        if self.viewing_id.is_some() || self.saved_player.is_some() {
+        if self.viewing_id.is_some() {
             self.exit_requested = true;
         }
     }
@@ -206,20 +180,13 @@ impl CompanionState {
         }
         if line == "companion_list_end" {
             self.list = std::mem::take(&mut self.incoming_list);
-            self.comp_scroll = self.comp_scroll.min(self.max_comp_scroll());
+            self.comp_list.set_total(self.list.len());
             if self.selected_id.is_none()
                 || self.selected_id.is_some_and(|id| !self.list.iter().any(|c| c.bot_id == id))
             {
                 self.selected_id = self.list.first().map(|c| c.bot_id);
                 if self.viewing_id.is_some() {
                     self.request_exit_view();
-                }
-            }
-            if self.open {
-                if let Some(id) = self.selected_id {
-                    if self.viewing_id != Some(id) {
-                        self.pending_fetch_id = Some(id);
-                    }
                 }
             }
             return true;
@@ -248,11 +215,10 @@ impl CompanionState {
             return true;
         }
         if let Some(rest) = line.strip_prefix("companion_view_begin ") {
-            if let Some((id_s, name)) = rest.split_once(' ') {
+            if let Some((id_s, _name)) = rest.split_once(' ') {
                 if let Ok(bot_id) = id_s.parse::<u32>() {
                     self.incoming_view = Some(CompanionViewSnapshot {
                         bot_id,
-                        name: name.to_string(),
                         stat_line: None,
                         skills: Vec::new(),
                         equipped: vec![None; EQUIP_SLOT_COUNT],
@@ -370,7 +336,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 sync_companion_mirror.in_set(ClientSet::Net).after(crate::module::read_server),
-                handle_hotkey.in_set(ClientSet::Input),
+                handle_hotkey.in_set(ClientSet::Input).before(crate::ui_manager::handle_escape_key),
                 handle_buttons.in_set(ClientSet::Input).after(handle_hotkey),
                 sync_ui.in_set(ClientSet::Draw),
             )
@@ -418,9 +384,6 @@ fn sync_companion_mirror(
 }
 
 #[derive(Component)]
-struct CompanionToggleBtn;
-
-#[derive(Component)]
 struct CompanionRoot;
 
 #[derive(Component, Clone, Copy)]
@@ -435,8 +398,6 @@ enum CompBtn {
     SelectComp(usize),
     ToggleComp(usize),
     ScrollComp(i32),
-    OpenStatus,
-    OpenSkills,
     ResetStats,
     ResetSkills,
     SetLevel,
@@ -516,38 +477,13 @@ fn spawn_btn(
 }
 
 fn spawn(mut commands: Commands) {
-    // Floating toggle button hidden by user request (hotkey `U` stays active).
-    commands
-        .spawn((
-            CompanionToggleBtn,
-            UiBlocker,
-            UiSurface::new(UiSurfaceKind::CompanionPanel, UiLayer::POPUP - 1),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(260.0),
-                top: Val::Px(10.0),
-                width: Val::Px(102.0),
-                height: Val::Px(24.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.0)),
-                display: Display::None,
-                ..default()
-            },
-            BackgroundColor(BG_BTN_PRIMARY),
-            BorderColor::all(BORDER_GOLD),
-            GlobalZIndex(UiLayer::POPUP - 1),
-        ))
-        .with_children(|b| {
-            b.spawn(text_node("Chiêu mộ [U]", UiFont::SM_F32, TEXT_GOLD, Align::Center));
-        });
-
     // Right-docked compact roster bar so the real `C` / `K` / `F4` windows stay clear.
     commands
         .spawn((
             CompanionRoot,
             UiBlocker,
             UiSurface::new(UiSurfaceKind::CompanionPanel, UiLayer::POPUP),
+            UiWindow::new(COMPANION_WINDOW_ID, UiSurfaceKind::CompanionPanel, UiLayer::POPUP),
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(14.0),
@@ -844,93 +780,91 @@ fn spawn(mut commands: Commands) {
 }
 
 fn handle_hotkey(
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    pointer: ResMut<UiPointerState>,
-    mut toggle_q: Query<(&ComputedNode, &UiGlobalTransform, &mut BackgroundColor), With<CompanionToggleBtn>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut kb_focus: ResMut<UiKeyboardFocus>,
+    mut win_closed: MessageReader<UiWindowClosed>,
     mut state: ResMut<CompanionState>,
     net: Res<Net>,
 ) {
+    for ev in win_closed.read() {
+        if ev.id == COMPANION_WINDOW_ID {
+            state.open = false;
+            state.confirm_delete_id = None;
+            state.level_editing = false;
+            state.level_buf.clear();
+            kb_focus.release(LEVEL_FOCUS_OWNER);
+        }
+    }
     if !state.initial_list_requested {
         state.initial_list_requested = true;
         let _ = net.tx.send("simbot_list".to_string());
     }
-    let toggle = !state.level_editing && keys.just_pressed(KeyCode::KeyU);
     if state.open && state.level_editing {
-        let digits = [
-            (KeyCode::Digit0, '0'), (KeyCode::Digit1, '1'), (KeyCode::Digit2, '2'),
-            (KeyCode::Digit3, '3'), (KeyCode::Digit4, '4'), (KeyCode::Digit5, '5'),
-            (KeyCode::Digit6, '6'), (KeyCode::Digit7, '7'), (KeyCode::Digit8, '8'),
-            (KeyCode::Digit9, '9'),
-            (KeyCode::Numpad0, '0'), (KeyCode::Numpad1, '1'), (KeyCode::Numpad2, '2'),
-            (KeyCode::Numpad3, '3'), (KeyCode::Numpad4, '4'), (KeyCode::Numpad5, '5'),
-            (KeyCode::Numpad6, '6'), (KeyCode::Numpad7, '7'), (KeyCode::Numpad8, '8'),
-            (KeyCode::Numpad9, '9'),
-        ];
-        for (kc, ch) in digits {
-            if keys.just_pressed(kc) && state.level_buf.len() < 3 {
-                state.level_buf.push(ch);
+        let mut nf = NumberField::new(MIN_LEVEL as i64, MAX_LEVEL as i64)
+            .with_raw(state.level_buf.clone())
+            .with_max_digits(3);
+        match nf.apply_keycodes(&keys) {
+            InputOutcome::Changed => state.level_buf = nf.raw,
+            InputOutcome::Submit => {
+                state.level_buf = nf.raw;
+                state.commit_level_buf();
+                kb_focus.release(LEVEL_FOCUS_OWNER);
             }
+            InputOutcome::Cancel => {
+                state.level_editing = false;
+                state.level_buf.clear();
+                kb_focus.release(LEVEL_FOCUS_OWNER);
+                keys.clear_just_pressed(KeyCode::Escape);
+            }
+            InputOutcome::Unchanged => {}
         }
-        if keys.just_pressed(KeyCode::Backspace) {
-            state.level_buf.pop();
-        }
-        if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
-            state.commit_level_buf();
-        }
-        if keys.just_pressed(KeyCode::Escape) {
-            state.level_editing = false;
-            state.level_buf.clear();
-        }
-    } else if state.open && keys.just_pressed(KeyCode::Escape) {
-        state.confirm_delete_id = None;
-        state.open = false;
+        return;
     }
 
-    let _ = (mouse, pointer, &mut toggle_q);
-    if toggle {
+    if !kb_focus.is_blocked() && keys.just_pressed(KeyCode::KeyU) {
         state.open = !state.open;
         if state.open {
             let _ = net.tx.send("simbot_list".to_string());
+        } else {
+            state.confirm_delete_id = None;
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_buttons(
     mut state: ResMut<CompanionState>,
-    mut ui_state: ResMut<InGameUiState>,
+    mut kb_focus: ResMut<UiKeyboardFocus>,
     f: Res<crate::Form>,
     stats: Res<PlayerStats>,
     net: Res<Net>,
     mouse: Res<ButtonInput<MouseButton>>,
+    mut wheel: MessageReader<MouseWheel>,
     mut pointer: ResMut<UiPointerState>,
     mut q: Query<(&ComputedNode, &UiGlobalTransform, &CompBtn, &mut BackgroundColor)>,
 ) {
     if !state.open {
         return;
     }
+    let wy = wheel_line_delta(&mut wheel);
+    if wy.abs() > f32::EPSILON && pointer.allows(UiSurfaceKind::CompanionPanel) {
+        state.comp_list.scroll_wheel(wy);
+    }
     let pt = pointer.cursor_phys;
     let clicked = mouse.just_pressed(MouseButton::Left) && pointer.allows_left(UiSurfaceKind::CompanionPanel);
     let mut fired = None;
     for (cn, tf, btn, mut bg) in &mut q {
-        let hovered = pt.is_some_and(|p| cn.contains_point(*tf, p));
+        let hovered = hit_test_opt(pt, cn, tf);
         let is_primary = matches!(btn, CompBtn::Recruit | CompBtn::BackToPlayer);
         let is_danger = matches!(btn, CompBtn::Close | CompBtn::ResetStats | CompBtn::ResetSkills | CompBtn::DeleteSelected);
         if !matches!(btn, CompBtn::ToggleComp(_)) {
-            bg.0 = if hovered {
-                if is_primary {
-                    BG_BTN_PRIMARY_HOVER
-                } else if is_danger {
-                    BG_BTN_DANGER_HOVER
-                } else {
-                    BG_BTN_HOVER
-                }
-            } else if is_primary {
-                BG_BTN_PRIMARY
-            } else if is_danger {
-                BG_BTN_DANGER
-            } else {
-                BG_BTN
+            bg.0 = match (hovered, is_primary, is_danger) {
+                (true, true, _) => BG_BTN_PRIMARY_HOVER,
+                (true, _, true) => BG_BTN_DANGER_HOVER,
+                (true, _, _) => BG_BTN_HOVER,
+                (false, true, _) => BG_BTN_PRIMARY,
+                (false, _, true) => BG_BTN_DANGER,
+                (false, _, _) => BG_BTN,
             };
         }
         if clicked && hovered && fired.is_none() {
@@ -939,6 +873,7 @@ fn handle_buttons(
     }
     if clicked && !matches!(fired, Some(CompBtn::LevelInput)) && state.level_editing {
         state.commit_level_buf();
+        kb_focus.release(LEVEL_FOCUS_OWNER);
     }
     if let Some(btn) = fired {
         pointer.consume_left();
@@ -946,6 +881,7 @@ fn handle_buttons(
             CompBtn::Close => {
                 state.confirm_delete_id = None;
                 state.open = false;
+                kb_focus.release(LEVEL_FOCUS_OWNER);
             }
             CompBtn::Faction(idx) => {
                 if idx < FACTIONS.len() {
@@ -955,10 +891,12 @@ fn handle_buttons(
             CompBtn::LevelInput => {
                 state.level_editing = true;
                 state.level_buf = state.pick_level.to_string();
+                kb_focus.claim(LEVEL_FOCUS_OWNER);
             }
             CompBtn::Recruit => {
                 if state.level_editing {
                     state.commit_level_buf();
+                    kb_focus.release(LEVEL_FOCUS_OWNER);
                 }
                 let faction = FACTIONS[state.pick_faction].0;
                 let _ = net.tx.send(format!("simbot_recruit {faction} {}", state.pick_level));
@@ -977,7 +915,7 @@ fn handle_buttons(
                 let _ = net.tx.send(format!("simbot_order {next}"));
             }
             CompBtn::SelectComp(i) => {
-                let idx = state.comp_scroll + i;
+                let idx = state.comp_list.offset + i;
                 if let Some(entry) = state.list.get(idx) {
                     let id = entry.bot_id;
                     state.confirm_delete_id = None;
@@ -988,21 +926,14 @@ fn handle_buttons(
                 }
             }
             CompBtn::ToggleComp(i) => {
-                let idx = state.comp_scroll + i;
+                let idx = state.comp_list.offset + i;
                 if let Some(entry) = state.list.get(idx) {
                     let next = if entry.active { 0 } else { 1 };
                     let _ = net.tx.send(format!("simbot_toggle {} {next}", entry.bot_id));
                 }
             }
             CompBtn::ScrollComp(delta) => {
-                let max = state.max_comp_scroll() as i32;
-                state.comp_scroll = (state.comp_scroll as i32 + delta).clamp(0, max) as usize;
-            }
-            CompBtn::OpenStatus => {
-                ui_state.status_open = true;
-            }
-            CompBtn::OpenSkills => {
-                ui_state.skills_open = true;
+                state.comp_list.scroll_by(delta as isize);
             }
             CompBtn::ResetStats => {
                 if let Some(id) = state.viewing_id.or(state.selected_id) {
@@ -1017,6 +948,7 @@ fn handle_buttons(
             CompBtn::SetLevel => {
                 if state.level_editing {
                     state.commit_level_buf();
+                    kb_focus.release(LEVEL_FOCUS_OWNER);
                 }
                 if let Some(id) = state.viewing_id.or(state.selected_id) {
                     let _ = net.tx.send(format!("simbot_set_level {id} {}", state.pick_level));
@@ -1072,7 +1004,7 @@ pub fn companion_status_label(active: bool, follow: bool, attack: bool) -> &'sta
 fn sync_ui(
     state: Res<CompanionState>,
     team: Option<Res<crate::team_ui::TeamState>>,
-    mut root_q: Query<&mut Node, With<CompanionRoot>>,
+    mut root_q: Query<(&mut UiWindow, &mut Node), With<CompanionRoot>>,
     mut view_sec_q: Query<&mut Node, (With<ViewingSection>, Without<CompanionRoot>, Without<RecruitSection>)>,
     mut recruit_sec_q: Query<&mut Node, (With<RecruitSection>, Without<CompanionRoot>, Without<ViewingSection>)>,
     mut comp_row_q: Query<(&CompListRow, &mut Node), (Without<CompanionRoot>, Without<ViewingSection>, Without<RecruitSection>)>,
@@ -1086,8 +1018,12 @@ fn sync_ui(
     mut lvl_box_q: Query<&mut BorderColor, (With<LevelInputBox>, Without<FactionButton>)>,
     mut toggle_btn_q: Query<(&CompToggleBtn, &mut BackgroundColor, &mut BorderColor), (Without<FactionButton>, Without<LevelInputBox>)>,
 ) {
-    for mut node in &mut root_q {
-        node.display = if state.open { Display::Flex } else { Display::None };
+    let viewing = state.viewing_id.is_some();
+    for (mut win, mut node) in &mut root_q {
+        sync_window_node(&mut win, &mut node, state.open);
+        if state.open {
+            node.height = Val::Px(if viewing { PANEL_H } else { PANEL_H_RECRUIT });
+        }
     }
     if !state.open {
         return;
@@ -1120,41 +1056,34 @@ fn sync_ui(
         *border = BorderColor::all(if sel { BORDER_GOLD } else { BORDER_DIM });
         bg.0 = if sel { BG_SELECTED } else { BG_BTN };
     }
+    let scroll = state.comp_list.offset;
     for (row, mut node) in &mut comp_row_q {
-        let idx = state.comp_scroll + row.0;
-        node.display = if idx < state.list.len() { Display::Flex } else { Display::None };
+        set_node_visible(&mut node, scroll + row.0 < state.list.len());
     }
     for (row, mut txt) in &mut comp_txt_q {
-        let idx = state.comp_scroll + row.0;
-        if let Some(entry) = state.list.get(idx) {
+        if let Some(entry) = state.list.get(scroll + row.0) {
             let status = companion_status_label(entry.active, state.order_follow, state.order_attack);
             let color = if state.viewing_id == Some(entry.bot_id) { TEXT_GREEN } else if state.selected_id == Some(entry.bot_id) { TEXT_GOLD } else { TEXT_MAIN };
             txt.set_if_neq(BitmapText::label(format!("{} ({}) - {status}", entry.name, entry.level), UiFont::SM_F32, color));
         }
     }
     for (tb, mut bg, mut border) in &mut toggle_btn_q {
-        let idx = state.comp_scroll + tb.0;
-        if let Some(entry) = state.list.get(idx) {
+        if let Some(entry) = state.list.get(scroll + tb.0) {
             bg.0 = if entry.active { BG_BTN_PRIMARY } else { BG_OUTER };
             *border = BorderColor::all(if entry.active { TEXT_GREEN } else { BORDER_DIM });
         }
     }
     for (tt, mut txt) in &mut toggle_txt_q {
-        let idx = state.comp_scroll + tt.0;
-        if let Some(entry) = state.list.get(idx) {
+        if let Some(entry) = state.list.get(scroll + tt.0) {
             let (label, color) = if entry.active { ("ON", TEXT_GREEN) } else { ("OFF", TEXT_MUTED) };
             txt.set_if_neq(BitmapText::label(label.to_string(), UiFont::SM_F32, color));
         }
     }
-    let viewing = state.viewing_id.is_some();
-    for mut node in &mut root_q {
-        node.height = Val::Px(if viewing { PANEL_H } else { PANEL_H_RECRUIT });
-    }
     for mut node in &mut view_sec_q {
-        node.display = if viewing { Display::Flex } else { Display::None };
+        set_node_visible(&mut node, viewing);
     }
     for mut node in &mut recruit_sec_q {
-        node.display = if viewing { Display::None } else { Display::Flex };
+        set_node_visible(&mut node, !viewing);
     }
     if viewing {
         for mut txt in &mut view_txt_q {

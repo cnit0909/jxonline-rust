@@ -2,8 +2,6 @@
 //! (`KUiSkillTree`). Both are spawned once, hidden, and follow [`InGameUiState`] every frame.
 //! The keys F2..F8 are in `hud_ui::update_ui_input`, which reads `InGameUiState::hovered_skill`.
 
-use std::collections::HashMap;
-
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
@@ -11,7 +9,7 @@ use crate::bag_layout::{btn_frame, SCALE};
 use crate::bitmap_font::BitmapText;
 use crate::files::Files;
 use crate::hud_ui::{
-    load_icon, HudActions, InGameUiState, PlayerStats, SkillCatalog, SkillEntry, SkillSlotSide, UiBlocker, HUD_FRAME_W,
+    HudActions, InGameUiState, PlayerStats, SkillCatalog, SkillEntry, SkillSlotSide, UiBlocker, HUD_FRAME_W,
 };
 use crate::inv_ui::{rgb, spawn_ini_text, spawn_spr_at};
 use crate::skill_layout::{
@@ -21,6 +19,7 @@ use crate::skill_layout::{
     TEXT_FONT,
 };
 use crate::store_box_layout::Rect4;
+use crate::ui_kit::hit_test_opt;
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind, BOTTOM_HUD_H};
 use crate::Form;
 
@@ -195,7 +194,7 @@ pub fn update_skill_ui(
             SkillHit::Btn(btn) => on_window && btn != SkillBtn::Fight,
             SkillHit::Tile(i) => on_list && i < listed.len(),
         })
-        .find(|(_, cn, tf)| cn.size.x > 0.0 && pointer.cursor_phys.is_some_and(|pt| cn.contains_point(**tf, pt)))
+        .find(|(_, cn, tf)| hit_test_opt(pointer.cursor_phys, cn, tf))
         .map(|(hit, ..)| *hit);
     if hot.is_some() && hot != ui_state.skill_hot {
         audio.play_ui(UiSound::OverOutgameBtn);
@@ -271,7 +270,7 @@ pub fn sync_skill_ui(
     options: Option<Res<crate::options::Options>>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
-    mut icon_cache: Local<HashMap<String, Handle<Image>>>,
+    mut icon_cache: ResMut<crate::ui_kit::ItemIconCache>,
     mut nodes: ParamSet<(
         Query<&mut Node, With<SkillsPanel>>,
         Query<&mut Node, With<SkillPickerRoot>>,
@@ -318,8 +317,9 @@ pub fn sync_skill_ui(
         };
         let picture = skill.and_then(|s| {
             let path = catalog.0.get(&s.id).map_or("", |m| &m.icon);
-            load_icon(&files, &mut images, &mut icon_cache, path)
-                .or_else(|| load_icon(&files, &mut images, &mut icon_cache, DEFAULT_ICON))
+            icon_cache
+                .get_or_load(&files, &mut images, path)
+                .or_else(|| icon_cache.get_or_load(&files, &mut images, DEFAULT_ICON))
         });
         vis.set_if_neq(if picture.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some((h, s)) = picture.zip(skill) {
@@ -631,6 +631,7 @@ mod tests {
         world.insert_resource(files);
         world.insert_resource(Form { in_game: true, ..Default::default() });
         world.init_resource::<Assets<Image>>();
+        world.init_resource::<crate::ui_kit::ItemIconCache>();
         world.init_resource::<InGameUiState>();
         world.init_resource::<UiLayoutMetrics>();
         world.init_resource::<ButtonInput<MouseButton>>();

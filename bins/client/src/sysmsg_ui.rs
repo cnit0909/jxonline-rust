@@ -20,6 +20,7 @@ use crate::friend_ui::wire_token;
 use crate::hud_ui::{InGameUiState, UiBlocker};
 use crate::quest_ui::QuestJournalState;
 use crate::ui::{load_spr_frame, load_spr_frames, Ini};
+use crate::ui_kit::{hit_test_opt, set_node_visible, sync_window_node, UiWindow};
 use crate::ui_manager::{BOTTOM_HUD_H, UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net};
 
@@ -593,6 +594,7 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             GlobalZIndex(UiLayer::POPUP),
             UiBlocker,
             UiSurface::new(UiSurfaceKind::SysMsgConfirm, UiLayer::POPUP),
+            UiWindow::new("sysmsg_confirm", UiSurfaceKind::SysMsgConfirm, UiLayer::POPUP).closable_by_esc(false),
             SysMsgConfirmRoot,
         ))
         .with_children(|bar| {
@@ -660,14 +662,10 @@ pub fn update_sysmsg_ui(
 
     // 1. Confirmation dialog interactions (`Đồng ý` / `Cự tuyệt` / `Xem nhẹ`).
     if state.active_confirm.is_some() {
-        let allow_confirm = pointer.allows(UiSurfaceKind::SysMsgConfirm);
-        let hovered = if allow_confirm {
-            cursor.and_then(|pt| {
-                btn_q
-                    .iter()
-                    .find(|(_, cn, tf)| cn.size.x > 0.0 && cn.contains_point(**tf, pt))
-                    .map(|(b, ..)| *b)
-            })
+        let hovered = if pointer.allows(UiSurfaceKind::SysMsgConfirm) {
+            btn_q
+                .iter()
+                .find_map(|(b, cn, tf)| hit_test_opt(cursor, cn, tf).then_some(*b))
         } else {
             None
         };
@@ -693,14 +691,9 @@ pub fn update_sysmsg_ui(
     }
 
     // 2. Bottom-right icon interactions (hover, left-click open, right-click quick dismiss).
-    let allow_icon = pointer.allows(UiSurfaceKind::SysMsgIcon);
     let over_icon = !state.queue.is_empty()
-        && allow_icon
-        && cursor.is_some_and(|pt| {
-            icon_q
-                .iter()
-                .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
-        });
+        && pointer.allows(UiSurfaceKind::SysMsgIcon)
+        && icon_q.iter().any(|(cn, tf)| hit_test_opt(cursor, cn, tf));
     if over_icon && !state.hovered_icon {
         audio.play_ui(UiSound::OverOutgameBtn);
     }
@@ -791,7 +784,7 @@ pub fn sync_sysmsg_ui(
         ),
     >,
     mut confirm_root_q: Query<
-        &mut Node,
+        (&mut UiWindow, &mut Node),
         (
             With<SysMsgConfirmRoot>,
             Without<SysMsgIconBtn>,
@@ -821,33 +814,21 @@ pub fn sync_sysmsg_ui(
     let blink_frame = ((time.elapsed_secs() * BLINK_HZ) as usize) & 1;
 
     for (mut node, mut img) in &mut icon_q {
-        if let Some(item) = top {
-            node.display = Display::Flex;
-            if let Some(assets) = assets.as_deref() {
-                let frames = &assets.frames[item.icon as usize];
-                let frame_idx = if item.action.blinks() && frames.len() > 1 {
-                    blink_frame
-                } else {
-                    0
-                };
-                if let Some(h) = frames.get(frame_idx).or_else(|| frames.first()) {
-                    if img.image != *h {
-                        img.image = h.clone();
-                    }
+        set_node_visible(&mut node, top.is_some());
+        if let (Some(item), Some(assets)) = (top, assets.as_deref()) {
+            let frames = &assets.frames[item.icon as usize];
+            let idx = if item.action.blinks() && frames.len() > 1 { blink_frame } else { 0 };
+            if let Some(h) = frames.get(idx).or_else(|| frames.first()) {
+                if img.image != *h {
+                    img.image = h.clone();
                 }
             }
-        } else {
-            node.display = Display::None;
         }
     }
 
     let show_badge = f.in_game && state.queue.len() > 1;
     for mut node in &mut badge_root_q {
-        node.display = if show_badge {
-            Display::Flex
-        } else {
-            Display::None
-        };
+        set_node_visible(&mut node, show_badge);
     }
     if show_badge {
         let count_str = state.queue.len().to_string();
@@ -860,11 +841,7 @@ pub fn sync_sysmsg_ui(
 
     let show_hover = state.hovered_icon && top.is_some() && state.active_confirm.is_none();
     for mut node in &mut hover_box_q {
-        node.display = if show_hover {
-            Display::Flex
-        } else {
-            Display::None
-        };
+        set_node_visible(&mut node, show_hover);
     }
     if let Some(item) = top.filter(|_| show_hover) {
         for mut txt in &mut hover_txt_q {
@@ -874,17 +851,9 @@ pub fn sync_sysmsg_ui(
         }
     }
 
-    let active = if f.in_game {
-        state.active_confirm.as_ref()
-    } else {
-        None
-    };
-    for mut node in &mut confirm_root_q {
-        node.display = if active.is_some() {
-            Display::Flex
-        } else {
-            Display::None
-        };
+    let active = if f.in_game { state.active_confirm.as_ref() } else { None };
+    for (mut win, mut node) in &mut confirm_root_q {
+        sync_window_node(&mut win, &mut node, active.is_some());
     }
     if let Some(item) = active {
         for mut txt in &mut confirm_txt_q {

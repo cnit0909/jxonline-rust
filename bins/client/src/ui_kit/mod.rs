@@ -27,7 +27,8 @@ pub use context_menu::{
 pub use focus::{sync_keyboard_focus, KeyboardFocusOwner, UiKeyboardFocus};
 pub use input::{truncate_utf8_bytes, InputOutcome, NumberField, TextField};
 pub use item_slot::{
-    spawn_item_slot, sync_item_slots, update_item_slots, ItemIconCache, ItemSlot,
+    place_grid_item_tile, spawn_item_grid_nodes, spawn_item_slot, sync_grid_item_icon,
+    sync_item_slots, update_item_slots, ItemGridSpec, ItemIconCache, ItemSlot,
 };
 pub use prompt::{
     spawn_modal_prompt, sync_modal_prompt, update_modal_prompt, ActivePrompt, ModalPromptResult,
@@ -36,7 +37,8 @@ pub use prompt::{
 pub use scroll_list::{wheel_line_delta, ScrollListState};
 pub use tab_bar::{update_tab_bars, TabBarBtn, TabBarState, UiTabSelected};
 pub use window::{
-    spawn_shxt_window, sync_ui_windows, UiWindow, UiWindowCloseBtn, UiWindowClosed, UiWindowSpec,
+    centered_scaled_node, scaled_node, set_node_visible, shxt_panel_image, spawn_shxt_window,
+    sync_ui_windows, sync_window_node, UiWindow, UiWindowCloseBtn, UiWindowClosed, UiWindowSpec,
 };
 
 use bevy::prelude::*;
@@ -45,6 +47,12 @@ use bevy::prelude::*;
 #[inline]
 pub fn hit_test(node: &ComputedNode, tf: &UiGlobalTransform, cursor_phys: Vec2) -> bool {
     node.size.x > 0.0 && node.size.y > 0.0 && node.contains_point(*tf, cursor_phys)
+}
+
+/// Optional-cursor variant of [`hit_test`].
+#[inline]
+pub fn hit_test_opt(cursor_phys: Option<Vec2>, node: &ComputedNode, tf: &UiGlobalTransform) -> bool {
+    cursor_phys.is_some_and(|pt| hit_test(node, tf, pt))
 }
 
 #[cfg(test)]

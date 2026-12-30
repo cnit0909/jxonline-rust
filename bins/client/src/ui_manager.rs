@@ -35,7 +35,7 @@ impl UiLayer {
     pub const DOCK_RIGHT: i32 = 21;
     pub const DOCK_RIGHT_AUX: i32 = 22;
     /// The front one of the movable windows (`window_drag`), which take the layers from `DOCK_LEFT`.
-    pub const DOCK_FRONT: i32 = 33;
+    pub const DOCK_FRONT: i32 = 34;
     pub const SHOP_CONFIRM: i32 = 35;
     pub const RANK: i32 = 36;
     pub const POPUP: i32 = 38;
@@ -83,19 +83,18 @@ pub enum UiSurfaceKind {
     DialogModal,
     DeathModal,
     EscMenu,
-    TeamMenu,
     TeamInvite,
     TeamPanel,
     TongPanel,
-    TongModal,
     FriendPanel,
     FriendPopup,
     SysMsgIcon,
     SysMsgConfirm,
     NearbyPanel,
     RankPanel,
+    ActivityBtn,
+    ActivityPanel,
     ViewEquipPanel,
-    TradeBannerPrompt,
     KitWindow,
     ModalPrompt,
     ContextMenu,
@@ -374,7 +373,6 @@ pub struct PointerResolveParams<'w, 's> {
     wm: Res<'w, WorldMapState>,
     minimap: Res<'w, MinimapState>,
     p0: Res<'w, P0State>,
-    tong: Res<'w, crate::tong_ui::TongState>,
     ui_state: ResMut<'w, InGameUiState>,
     pointer: ResMut<'w, UiPointerState>,
     layout: ResMut<'w, UiLayoutMetrics>,
@@ -457,8 +455,6 @@ pub fn resolve_ui_pointer(mut p: PointerResolveParams) {
         Some(UiSurfaceKind::MoneyModal)
     } else if p.shop.open && p.shop.confirm.is_some() {
         Some(UiSurfaceKind::ShopConfirm)
-    } else if p.tong.open && p.tong.prompt.is_some() {
-        Some(UiSurfaceKind::TongModal)
     } else if p.wm.open {
         Some(UiSurfaceKind::WorldMapModal)
     } else {
@@ -644,7 +640,6 @@ pub struct EscapeParams<'w, 's> {
     team: ResMut<'w, crate::team_ui::TeamState>,
     tong: ResMut<'w, crate::tong_ui::TongState>,
     rank: Option<ResMut<'w, crate::rank_ui::RankState>>,
-    menu_states: Option<ResMut<'w, crate::menu_state_ui::MenuStates>>,
     modal_prompt: Option<ResMut<'w, crate::ui_kit::ModalPromptState>>,
     modal_prompt_results: Option<ResMut<'w, Messages<crate::ui_kit::ModalPromptResult>>>,
     context_menu: Option<ResMut<'w, crate::ui_kit::ContextMenuState>>,
@@ -664,9 +659,7 @@ fn close_windows_in_game(p: &mut EscapeParams<'_, '_>) -> bool {
         || p.ui_state.inventory_open
         || p.ui_state.skills_open
         || p.ui_state.skill_picker.is_some()
-        || p.p0.box_open
-        || p.p0.enchase.open
-        || p.p0.trade.open
+        || p.p0.has_commerce_window_open()
         || p.p0.auto.settings_open
         || p.p0.datau.open
         || p.shop.open
@@ -685,15 +678,7 @@ fn close_windows_in_game(p: &mut EscapeParams<'_, '_>) -> bool {
     if p.shop.open {
         let _ = p.net.tx.send("shop_close".into());
     }
-    if p.p0.box_open {
-        let _ = p.net.tx.send("box_close".into());
-        p.p0.close_box();
-    }
-    p.p0.enchase.close();
-    if p.p0.trade.open {
-        let _ = p.net.tx.send("trade_cancel".into());
-        p.p0.trade.close();
-    }
+    p.p0.close_commerce_windows(&p.net);
     // A held item is only marked on the client: it is still in the bag or the chest.
     p.inv.held = None;
     p.ui_state.status_open = false;
@@ -713,7 +698,10 @@ fn close_windows_in_game(p: &mut EscapeParams<'_, '_>) -> bool {
         quest.open = false;
     }
     p.friend.open = false;
-    p.friend.context_menu = None;
+    p.friend.pending_context = None;
+    if let Some(cm) = &mut p.context_menu {
+        cm.close();
+    }
     p.team.panel_open = false;
     p.tong.open = false;
     p.tong.prompt = None;
@@ -745,14 +733,6 @@ pub fn handle_escape_key(
 ) {
     if !p.f.in_game || !p.keys.just_pressed(KeyCode::Escape) {
         return;
-    }
-    if p.tong.prompt.take().is_some() { return; }
-    if let Some(ms) = &mut p.menu_states {
-        if ms.banner_prompt_open {
-            ms.cancel_trade_banner();
-            p.audio.play_ui(UiSound::WndOpenClose);
-            return;
-        }
     }
     if let Some(mp) = &mut p.modal_prompt {
         if let Some(res) = mp.cancel() {
@@ -834,10 +814,6 @@ pub fn handle_escape_key(
             return;
         }
     }
-    if p.friend.close_overlays() {
-        p.audio.play_ui(UiSound::WndOpenClose);
-        return;
-    }
     // Only the focus goes; the draft stays for the next Enter (original `KUiPlayerBar`).
     if p.chat.typing {
         p.chat.typing = false;
@@ -845,10 +821,6 @@ pub fn handle_escape_key(
     }
     // The minimap coordinate input unfocuses itself and blocks the keyboard for that frame.
     if p.minimap.blocks_keyboard() || p.dialog.dead {
-        return;
-    }
-    if p.team.menu.is_some() {
-        p.team.menu = None;
         return;
     }
     // Both need an answer, and the original gives them the keyboard and ignores Esc
@@ -1392,13 +1364,13 @@ mod tests {
     fn esc_cancels_trade_banner_prompt_without_opening_menu() {
         let (mut world, mut schedule, _sent) = esc_world();
         {
-            let mut ms = world.resource_mut::<crate::menu_state_ui::MenuStates>();
-            ms.banner_prompt_open = true;
-            ms.banner_draft = "Ban kiem".into();
+            let ms = crate::menu_state_ui::MenuStates::default();
+            let mut mp = world.resource_mut::<crate::ui_kit::ModalPromptState>();
+            assert_eq!(ms.toggle_trade_open_prompt(&mut mp), None);
         }
+        assert!(world.resource::<crate::ui_kit::ModalPromptState>().is_open());
         press_esc(&mut world, &mut schedule);
-        let ms = world.resource::<crate::menu_state_ui::MenuStates>();
-        assert!(!ms.banner_prompt_open && ms.banner_draft.is_empty());
+        assert!(!world.resource::<crate::ui_kit::ModalPromptState>().is_open());
         assert!(!menu_open(&world));
     }
 

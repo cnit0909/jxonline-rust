@@ -839,7 +839,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                     {
                         continue;
                     }
-                    if !crate::combat::in_skill_cells((tx, ty), (other.x, other.y), proj.aoe_cells) {
+                    if !crate::combat::in_missile_damage_cells((tx, ty), (other.x, other.y), proj.aoe_cells, false) {
                         continue;
                     }
                     let eff_s_phys = apply_curse_phys_dmg(splash_phys, &role.status, now);
@@ -2332,6 +2332,9 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             // missile takes one step for each cell with a target: `(cell, contact point, target)`.
             let steps_by_cell =
                 m.exact.is_some() && m.move_kind != 0 && !m.col_vanish && m.collid_cells < 2;
+            // `KMissle::CheckCollision` (`0x0808ca60`) triggers `ProcessCollision` (`GetNextNpcRound`)
+            // immediately for area missiles (`DmgRange >= 2`) even when `col_vanish == false`.
+            let area_process_collision = !steps_by_cell && m.dmg_cells >= 2;
             let mut steps: Vec<((i32, i32), (i32, i32), u32)> = Vec::new();
             // Mirrors `KMissle::ProcessCollision()` (`0x0808ca10`): only resolve server collision
             // when `m_byClientSend == 0`, and respect `m_ulDamageInterval` (`0x0808c950`).
@@ -2356,6 +2359,14 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         ) else {
                             continue;
                         };
+                        if area_process_collision {
+                            collided_npc = Some(npc.id);
+                            collided_pos = Some((npc.x, npc.y));
+                            if m.col_vanish {
+                                vanished = true;
+                            }
+                            break;
+                        }
                         m.hit_ids.push(npc.id);
                         collided_npc = Some(npc.id);
                         collided_pos = Some((npc.x, npc.y));
@@ -2387,7 +2398,7 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                     }
                 }
                 // Player collision (`#253` PvP + NPC/Boss server missiles `#594`).
-                if !vanished {
+                if !vanished && (!area_process_collision || collided_npc.is_none()) {
                     for (t_acct, tx, ty) in &player_targets {
                         if m.hit_players.contains(t_acct) {
                             continue;
@@ -2400,6 +2411,27 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         ) else {
                             continue;
                         };
+                        let contact = (cx_pt.round() as i32, cy_pt.round() as i32);
+                        if area_process_collision {
+                            collided_player = Some((t_acct.clone(), *tx, *ty));
+                            if collided_pos.is_none() {
+                                collided_pos = Some((*tx, *ty));
+                            }
+                            queue_event(
+                                &mut events,
+                                &m,
+                                crate::player::MissleEventKind::Collide,
+                                contact.0,
+                                contact.1,
+                                None,
+                                role_x,
+                                role_y,
+                            );
+                            if m.col_vanish {
+                                vanished = true;
+                            }
+                            break;
+                        }
                         m.hit_players.push(t_acct.clone());
                         collided_player = Some((t_acct.clone(), *tx, *ty));
                         if collided_pos.is_none() {
@@ -2441,7 +2473,6 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                                 tseed,
                             ));
                         }
-                        let contact = (cx_pt.round() as i32, cy_pt.round() as i32);
                         queue_event(
                             &mut events,
                             &m,
@@ -2515,9 +2546,10 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             }
 
             // Explode on collision or expiry according to the projectile flags.
+            let collided = collided_npc.is_some() || collided_player.is_some();
             if !m.client_send
-                && ((vanished
-                    && (m.is_range_dmg || collided_npc.is_some() || collided_player.is_some()))
+                && ((collided && (area_process_collision || vanished))
+                    || (vanished && m.is_range_dmg)
                     || (!vanished && m.life_left == 0 && m.auto_explode && explode_ready))
             {
                 let (ex_x, ex_y) = if m.dmg_cells == 1 {

@@ -768,14 +768,15 @@ Decompile trực tiếp từ `re/dump/jx_linux_y` (6.0 Bạch Kim) bằng Ghidra
 
 | Hàm | Địa chỉ | Kết luận | Cài đặt Rust |
 |---|---|---|---|
-| `KMissle::GetNpcSearcher(nRange)` | `0x0808bb00` | Truyền thẳng `nRange` ô (không chia 2) vào `KRegionSearcher::KRegionSearcher`. | `player.rs` (`cell_range_to_scene_px`) |
-| `KRegionSearcher::GetNextNpcRound()` | `0x0810a4c0` | Kiểm tra hình tròn `dx*dx + dy*dy <= nRange * nRange` (mỗi ô = 32 scene px). | `player.rs` (`aoe_radius`), `listen/combat_tick.rs` (`spawn_skill_missiles`) |
-| `KMissle::CheckCollision()` | `0x0808ca60` | Bỏ qua khi `m_nCurrentMapZ` ngoài `[1, 20]` hoặc `pNpc->m_Height > 20`; `m_nCollideRange < 2` dùng `FindNpc` / `CheckNearestCollision`; khi `m_nDamageRange == 1` đặt tâm nổ tại ô NPC bị chạm. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KRegionSearcher::KRegionSearcher(...)` | `0x08108340` | Khởi tạo bộ quét vùng quanh ô `(nMapX, nMapY)` với bán kính `nRange` ô (không chia 2). | `crates/jx-combat/src/lib.rs` (`SKILL_CELL_SIZE = 32`) |
+| `KMissle::GetNpcSearcher(nRange)` | `0x0808bb00` | Truyền thẳng `nRange` ô (không chia 2) vào `KRegionSearcher::KRegionSearcher`. | `crates/jx-player/src/lib.rs` (`cell_range_to_scene_px`) |
+| `KRegionSearcher::GetNextNpcRound()` | `0x0810a4c0` | Kiểm tra hình tròn `dx*dx + dy*dy <= nRange * nRange` (mỗi ô = 32 scene px). Dùng cho sát thương nổ, bùa vùng, splash PK và vòng sáng (`KNpc::CastAura` `0x0809f4a0` -> `OnStartEvent` -> đạn đứng yên `MISSLE_MMK_Stand` -> `KMissle::ProcessCollision`). | `crates/jx-player/src/lib.rs` (`aoe_cells`), `crates/jx-aura/src/lib.rs` (`resolve_aura_spec`), `bins/gameserver/src/aura.rs`, `bins/gameserver/src/pk.rs` (`splash`), `bins/gameserver/src/listen/combat_tick.rs`, `bins/gameserver/src/listen/commands.rs` |
+| `KMissle::CheckCollision()` | `0x0808ca60` | Bỏ qua khi `m_nCurrentMapZ` ngoài `[1, 20]` hoặc `pNpc->m_Height > 20`; `m_nCollideRange < 2` dùng `FindNpc` / `CheckNearestCollision`; khi `m_nDamageRange == 1` đặt tâm nổ tại ô NPC bị chạm. | `bins/gameserver/src/listen/combat_tick.rs` (`tick_missiles`) |
 | `KMissle::CheckNearestCollision()` | `0x0808bc00` | Quét bán kính 2 ô, kiểm tra khoảng cách offset trong từng ô (`cellWidth * 1024`). | (ghi nhận đối chiếu) |
-| `KMissle::ProcessCollision(...)` | `0x0808ca10`, `0x0808c950` | Khi `m_ulDamageInterval != 0`: bỏ qua cả tick nếu `m_nLoopRate <= m_ulNextCalDamageTime`, sau đó cập nhật `m_ulNextCalDamageTime = m_nLoopRate + m_ulDamageInterval`. Dừng sớm khi `MS_DoVanish`. Phạm vi nhỏ hơn 1 không gây sát thương nổ. Vùng nổ dùng `GetNextNpcRound`. Nếu `DmgRange = 1` và đạn vừa chạm NPC, xét riêng ô của NPC. | `listen/combat_tick.rs` (`tick_missiles`) |
-| `KRegionSearcher::GetNextNpc` | `0x08109fe0` | Vùng vuông theo ô: `abs(dx) < R` và `abs(dy) < R`. Với R từ 2 đến 4, cạnh lần lượt là 3, 5 và 7 ô. | `combat.rs` (`in_skill_cells`) |
-| `KRegionSearcher::GetNextNpcRound` | `0x0810a4c0` | Vùng tròn theo ô: `dx² + dy² <= R²`. Ô đúng trên biên được tính. | `combat.rs` (`in_missile_damage_cells`) |
-| `KMissle::DoCollision()` | `0x0808c670` | Gọi `KSkill::Collidsion` khi `m_byCollideEvent != 0`; nếu `m_byCollideVanish != 0` gọi `DoVanish(1)`, ngược lại về `MS_DoFly`. | `listen/combat_tick.rs` (`tick_missiles`) |
+| `KMissle::ProcessCollision(...)` | `0x0808ca10`, `0x0808c950` | Khi `m_ulDamageInterval != 0`: bỏ qua cả tick nếu `m_nLoopRate <= m_ulNextCalDamageTime`, sau đó cập nhật `m_ulNextCalDamageTime = m_nLoopRate + m_ulDamageInterval`. Dừng sớm khi `MS_DoVanish`. Phạm vi nhỏ hơn 1 không gây sát thương nổ. Vùng nổ dùng `GetNextNpcRound`. Nếu `DmgRange = 1` và đạn vừa chạm NPC, xét riêng ô của NPC. | `bins/gameserver/src/listen/combat_tick.rs` (`tick_missiles`) |
+| `KRegionSearcher::GetNextNpc` | `0x08109fe0` | Vùng vuông theo ô: `abs(dx) < R` và `abs(dy) < R`. Với R từ 2 đến 4, cạnh lần lượt là 3, 5 và 7 ô. Chỉ dùng trong `CheckCollision` (`CollidRange >= 2`). | `crates/jx-combat/src/lib.rs` (`in_skill_cells`, `skill_cell_contact`) |
+| `KRegionSearcher::GetNextNpcRound` | `0x0810a4c0` | Vùng tròn theo ô: `dx² + dy² <= R²`. Ô đúng trên biên được tính. | `crates/jx-combat/src/lib.rs` (`in_missile_damage_cells`) |
+| `KMissle::DoCollision()` | `0x0808c670` | Gọi `KSkill::Collidsion` khi `m_byCollideEvent != 0`; nếu `m_byCollideVanish != 0` gọi `DoVanish(1)`, ngược lại về `MS_DoFly`. | `bins/gameserver/src/listen/combat_tick.rs` (`tick_missiles`) |
 
 ---
 
@@ -2062,6 +2063,19 @@ Client SHXT 2006 gốc (`re/dump/game_y_unpacked.exe`) không có Auto; thiết 
 - **Địa đồ chí (`MapShard`):** chuyển sang `FarmMapForShard { map_id }`.
 - **Tăng EXP & mảnh Sơn Hà Xã Tắc (`GainExp`, `ShxtPiece`):** luyện cấp tại bãi riêng `bai_spot` (`BaiMap`, `BaiX`, `BaiY`) nếu có chọn, ngược lại dùng bãi luyện hiện tại.
 - **Mục tiêu thủ công (`ManualObjective`: danh vọng, phúc duyên, PK, Tống Kim):** báo cho người chơi và quay về bãi luyện cấp (`FallbackToTrain`).
+
+---
+
+## Phần 46 - Đường buff chủ động và thi triển lên đồng đội `cast <skill_id> @<player_id>` (`#306`, `#320`, `#335`, `#338`)
+
+Đối chiếu trực tiếp `re/dump/src/KSkill.c` và `re/dump/src/KNpcSet.c` từ `re/dump/jx_linux_y`:
+
+| Thành phần | Hàm / Địa chỉ gốc (`jx_linux_y`) | Hành vi xác minh & triển khai Rust |
+|---|---|---|
+| Kiểm tra mục tiêu, quan hệ, tầm, vũ khí/ngựa | `KSkill::CanCastSkill` (`0x08101010`), `KNpcSet::GetRelation` (`0x080b63d0`) | Khi có mục tiêu thực thể (`nParam1 == -1`, `cast <skill_id> @<player_id>`): tra `pk::relation` (`Self`/`Ally`/`Enemy`/`None`) qua `SkillDef::check_target`, chặn `is_aura`/chết/khác map, kiểm tra tầm `GetDistance <= GetAttackRadius()` khi `checks_cast_range(true)`, và từ chối trước khi trừ tài nguyên hay ghi timer hồi chiêu. |
+| Buff đơn mục tiêu (`SkillStyle == 2`: `124`, `178`, `273`, `130`) | `KSkill::CastInitiativeSkill` (`0x08107a10`) | Không phóng đạn và **không** lan theo vùng: `nParam1 != -1` ép `nParam2 = nLauncher` (chỉ bản thân); `nParam1 == -1` chỉ áp `SetStateSkillEffect` lên duy nhất mục tiêu `nParam2` (`relation_self` hoặc `relation_ally`). Không ghi đè bonus khi buff cấp thấp hơn bị từ chối. |
+| Buff/hồi máu dạng đạn vùng (`SkillStyle == 0`: `15`, `93`, `171`, `173`) | `KSkill::CastMissles` (`0x081039e0`: `SKILL_MF_AtTarget` / `SKILL_MF_Circle`), `KMissle::ProcessCollision` (`0x0808c950`), `KMissle::ProcessDamage` (`0x0808c720`) | `15` (`MisslesForm=3`, đạn `76`, `DmgRange=10` ô) luôn lấy tâm ở người đánh; `93` (đạn `5`, `DmgRange=5` ô), `171` (đạn `19`, `DmgRange=3` ô), `173` (đạn `20`, `DmgRange=3` ô) có `MisslesForm=6` (`SKILL_MF_AtTarget`) nên lấy tâm ở mục tiêu `@<player_id>` (hoặc người đánh nếu không chỉ định) và áp dụng theo hình tròn ô `in_missile_damage_cells` cho đồng minh (`pk::relation == Ally`). |
+| Thuộc tính sát thương vũ khí & băng sát ngoại công | `KNpcAttribModify::AddPhysicsDamageP` (`0x080b18a0`), `KNpcAttribModify::AddColdDamageV` (`0x080ae930`) | `16`/`273` dùng `param3 = 6` (mọi vũ khí & tay không), `124` dùng `param3 = 2` (chỉ bổng), `178` dùng `param3 = 1` (chỉ đao); đổi vũ khí trong lúc đang có buff tự động tính lại qua `recalc_equip_bonuses`. |
 
 
 

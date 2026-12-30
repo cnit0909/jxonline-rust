@@ -17,6 +17,7 @@ use bevy::prelude::*;
 use crate::audio::{Audio, UiSound};
 use crate::files::Files;
 use crate::options_ui::OptionsUi;
+use crate::ui_kit::{hit_test_opt, scaled_node, sync_window_node, SprButtonFrames, UiWindow};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
 
@@ -28,10 +29,6 @@ const MAIN_H: f32 = 180.0;
 const BTN_LEFT: f32 = 1.0;
 const BTN_W: f32 = 212.0;
 const BTN_H: f32 = 28.0;
-/// Button frames from the ini: Up=0, Down=1, Over=2.
-const FRAME_UP: usize = 0;
-const FRAME_DOWN: usize = 1;
-const FRAME_OVER: usize = 2;
 
 #[derive(Resource, Default)]
 pub struct EscMenuState {
@@ -86,14 +83,10 @@ impl EscMenuBtn {
     }
 }
 
-/// Button frames (Up/Down/Over) for one button.
-#[derive(Component)]
-pub struct EscBtnFrames(Vec<Handle<Image>>);
-
 pub fn spawn_esc_menu(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
-    let buttons: Vec<(EscMenuBtn, Vec<Handle<Image>>)> = EscMenuBtn::ALL
+    let buttons: Vec<(EscMenuBtn, Option<SprButtonFrames>)> = EscMenuBtn::ALL
         .into_iter()
-        .map(|b| (b, crate::ui::load_spr_frames(files, images, b.sprite())))
+        .map(|b| (b, SprButtonFrames::from_spr(files, images, b.sprite(), 0, 1, 2, None)))
         .collect();
 
     commands
@@ -111,6 +104,9 @@ pub fn spawn_esc_menu(commands: &mut Commands, files: &Files, images: &mut Asset
             },
             GlobalZIndex(UiLayer::MODAL_ESC),
             UiSurface::new(UiSurfaceKind::EscMenu, UiLayer::MODAL_ESC),
+            UiWindow::new("esc_menu", UiSurfaceKind::EscMenu, UiLayer::MODAL_ESC)
+                .modal(true)
+                .closable_by_esc(false),
             EscMenuOverlay,
         ))
         .with_children(|root| {
@@ -121,20 +117,14 @@ pub fn spawn_esc_menu(commands: &mut Commands, files: &Files, images: &mut Asset
             })
             .with_children(|panel| {
                 for (btn, frames) in buttons {
-                    let Some(up) = frames.get(FRAME_UP).cloned() else { continue };
-                    panel.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(BTN_LEFT * SCALE),
-                            top: Val::Px(btn.top() * SCALE),
-                            width: Val::Px(BTN_W * SCALE),
-                            height: Val::Px(BTN_H * SCALE),
-                            ..default()
-                        },
-                        ImageNode::new(up),
-                        EscBtnFrames(frames),
-                        btn,
-                    ));
+                    if frames.is_some() {
+                        SprButtonFrames::spawn_on(
+                            panel,
+                            scaled_node((BTN_LEFT, btn.top(), BTN_W, BTN_H), SCALE),
+                            frames,
+                            btn,
+                        );
+                    }
                 }
             });
         });
@@ -179,13 +169,10 @@ pub fn update_esc_menu(
         esc.hovered = None;
         return;
     }
-    let allow = ui_pointer.allows(UiSurfaceKind::EscMenu);
-    let hovered = if allow {
-        ui_pointer.cursor_phys.and_then(|pt| {
-            btn_q
-                .iter()
-                .find_map(|(btn, cn, tf)| (cn.size.x > 0.0 && cn.contains_point(*tf, pt)).then_some(*btn))
-        })
+    let hovered = if ui_pointer.allows(UiSurfaceKind::EscMenu) {
+        btn_q
+            .iter()
+            .find_map(|(btn, cn, tf)| hit_test_opt(ui_pointer.cursor_phys, cn, tf).then_some(*btn))
     } else {
         None
     };
@@ -220,29 +207,19 @@ pub fn sync_esc_menu(
     esc: Res<EscMenuState>,
     options: Res<OptionsUi>,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut overlay_q: Query<&mut Node, With<EscMenuOverlay>>,
-    mut btn_q: Query<(&EscMenuBtn, &EscBtnFrames, &mut ImageNode)>,
+    mut overlay_q: Query<(&mut UiWindow, &mut Node), With<EscMenuOverlay>>,
+    mut btn_q: Query<(&EscMenuBtn, &SprButtonFrames, &mut ImageNode)>,
 ) {
-    for mut n in &mut overlay_q {
-        let want = if esc.open && !options.open { Display::Flex } else { Display::None };
-        if n.display != want {
-            n.display = want;
-        }
+    let visible = esc.open && !options.open;
+    for (mut win, mut n) in &mut overlay_q {
+        sync_window_node(&mut win, &mut n, visible);
     }
-    if !esc.open {
+    if !visible {
         return;
     }
     let pressed = mouse.pressed(MouseButton::Left);
     for (btn, frames, mut img) in &mut btn_q {
-        let idx = match (esc.hovered == Some(*btn), pressed) {
-            (true, true) => FRAME_DOWN,
-            (true, false) => FRAME_OVER,
-            _ => FRAME_UP,
-        };
-        if let Some(h) = frames.0.get(idx) {
-            if img.image != *h {
-                img.image = h.clone();
-            }
-        }
+        let hot = esc.hovered == Some(*btn);
+        frames.apply(&mut img, true, false, hot, hot && pressed);
     }
 }

@@ -107,6 +107,13 @@ impl Me<'_> {
         cfg.archetypes.iter().find(|a| a.id == self.bot.archetype)
     }
 
+    fn auto_preset(&self, cfg: &SimbotConfig) -> jx_simbot::FactionAutoPreset {
+        match self.archetype(cfg) {
+            Some(arch) => jx_simbot::resolve_archetype_preset(arch),
+            None => jx_simbot::default_preset_for_faction(&self.bot.faction),
+        }
+    }
+
     /// True once in `seconds`.
     fn every(&self, now: u64, seconds: u64) -> bool {
         (now + u64::from(self.bot.bot_id)) % (seconds * SECOND) < self.pace
@@ -149,6 +156,7 @@ struct Mind {
     /// Look for a better attack at this tick.
     attack_until: u64,
     next_drink: u64,
+    next_auto_buff: u64,
     pk_phase: usize,
     next_pk_switch: u64,
     /// Sitting until life and mana are back.
@@ -279,6 +287,9 @@ impl Life {
             (Some("attack" | "cast" | "aura"), _) => {
                 if let Some(mind) = self.minds.get_mut(&bot) {
                     mind.attack_until = 0;
+                    if verb == Some("cast") {
+                        mind.next_auto_buff = now + 10 * SECOND;
+                    }
                 }
             }
             _ => {}
@@ -666,14 +677,16 @@ impl Life {
         if scene.now < mind.next_drink {
             return Act::Pass;
         }
+        let preset = me.auto_preset(scene.cfg);
+        let (base_hp, base_mp) = (i64::from(preset.auto.hp_pct), i64::from(preset.auto.mp_pct));
         let (hp_limit, mp_limit) = if scene.cfg.pk_ai_enabled && s.fight_state != 0 && scene.pk_targets.contains_key(me.key) {
-            (65, 35)
+            (base_hp.max(65), base_mp.max(35))
         } else {
-            (55, 25)
+            (base_hp, base_mp)
         };
-        let life = (part(s.life, s.life_max) < hp_limit && s.life_potion.remaining_frames <= SECOND as i32)
+        let life = (preset.auto.life_enabled && part(s.life, s.life_max) < hp_limit && s.life_potion.remaining_frames <= SECOND as i32)
             .then(|| medicine(me.role, 0)).flatten();
-        let mana = || (part(s.mana, s.mana_max) < mp_limit && s.mana_potion.remaining_frames <= SECOND as i32)
+        let mana = || (preset.auto.mana_enabled && part(s.mana, s.mana_max) < mp_limit && s.mana_potion.remaining_frames <= SECOND as i32)
             .then(|| medicine(me.role, 1)).flatten();
         let Some(uid) = life.or_else(mana) else { return Act::Pass };
         // A medicine works for some seconds.
@@ -971,6 +984,11 @@ impl Life {
         if !me.role.stats.can_pay_skill_cost(attack.cost.0, attack.cost.1) {
             attack = plain_attack(scene.world);
         }
+        if me.role.stats.fight_state != 0 {
+            if let Some(prep) = self.auto_prepare_combat(scene, me, attack.skill) {
+                return prep;
+            }
+        }
         if !near_enough(me, foe, attack.range) {
             return self.walk_to(scene, me, Target::Npc(prey.id), (foe.x, foe.y));
         }
@@ -978,6 +996,70 @@ impl Life {
             return Act::Wait;
         }
         Act::Cmd(format!("attack {} {}", prey.id, attack.skill))
+    }
+
+    /// Activate the faction Auto preset's aura or self-buff via real `aura` / `cast` commands (#635).
+    fn auto_prepare_combat(&mut self, scene: &Scene, me: &Me, attack_skill: u16) -> Option<Act> {
+        let preset = me.auto_preset(scene.cfg);
+        let tables = &scene.world.player_tables;
+        let s = &me.role.stats;
+        let can_cast = |id: u16| -> bool {
+            let Some(d) = tables.skill_def(id) else {
+                return false;
+            };
+            d.req_level <= 90
+                && !d.is_passive()
+                && s.have_magic(id) > 0
+                && d.check_horse(s.horse).is_ok()
+                && d.check_weapon(s.equipped_weapon_code()).is_ok()
+                && me.role.check_skill_cadence(id, scene.now).is_ok()
+                && {
+                    let lv = s.effective_skill_level(id, tables);
+                    let root = scene.world.root.lock().expect("root");
+                    let (kind, cost) = d.skill_cost_at_level(&root, lv);
+                    s.can_pay_skill_cost(kind, cost)
+                }
+        };
+
+        let mut available: Vec<u16> = Vec::with_capacity(
+            preset.aura_skills.len() + preset.buff_skills.len() + 1,
+        );
+        for &id in &preset.aura_skills {
+            if tables.skill_def(id).is_some_and(|d| d.is_aura) && can_cast(id) {
+                available.push(id);
+            }
+        }
+        for &id in &preset.buff_skills {
+            let is_valid_buff = tables.skill_def(id).is_some_and(|d| {
+                !d.is_aura && (d.target_self || d.target_ally) && !d.target_enemy
+            });
+            let already_active = s.skill_states.iter().any(|st| st.skill_id == id);
+            // Nga Mi 93 (Từ Hàng Phổ Độ) is a heal skill: only self-cast when HP < preset threshold.
+            let heal_needed = id != 93 || part(s.life, s.life_max) < i64::from(preset.auto.hp_pct);
+            if is_valid_buff && !already_active && heal_needed && can_cast(id) {
+                available.push(id);
+            }
+        }
+        if !available.contains(&attack_skill) {
+            available.push(attack_skill);
+        }
+
+        let mind = self.minds.entry(me.bot.bot_id).or_default();
+        let buff_ready = scene.now >= mind.next_auto_buff;
+        let chosen = jx_simbot::select_next_skill(
+            &preset,
+            &available,
+            me.role.active_aura.map(|(id, _)| id),
+            buff_ready,
+        )?;
+        if me.role.active_aura.is_none() && preset.aura_skills.contains(&chosen) {
+            return Some(Act::Cmd(format!("aura {chosen}")));
+        }
+        if preset.auto.auto_buff && buff_ready && preset.buff_skills.contains(&chosen) {
+            mind.next_auto_buff = scene.now + 3 * SECOND;
+            return Some(Act::Cmd(format!("cast {chosen}")));
+        }
+        None
     }
 
     pub(super) fn choose_prey(&self, scene: &Scene, me: &Me) -> Option<Prey> {
@@ -1122,11 +1204,30 @@ fn is_attack_skill(tables: &PlayerTables, skill: u16) -> bool {
 /// The best attack skill that the bot knows, also when it needs another weapon.
 pub fn main_skill(stats: &CharacterStats, tables: &PlayerTables, arch: Option<&ArchetypeConfig>, ready: impl Fn(u16) -> bool) -> Option<u16> {
     let ready = |id: u16| stats.have_magic(id) > 0 && is_attack_skill(tables, id) && ready(id);
-    let wanted = arch.into_iter().flat_map(|a| a.skill_priority.iter().copied()).find(|&id| ready(id));
-    wanted.or_else(|| {
-        let own = stats.skills.iter().map(|k| k.id).filter(|&id| ready(id));
-        own.max_by_key(|&id| (tables.skill_limits(id).0, stats.have_magic(id)))
-    })
+    if let Some(a) = arch {
+        if !a.skill_priority.is_empty() {
+            if let Some(id) = a.skill_priority.iter().copied().find(|&id| ready(id)) {
+                return Some(id);
+            }
+        }
+        if let Some(auto) = &a.auto {
+            if let Some(id) = auto.combat_skills.iter().copied().filter(|&id| id != 0).find(|&id| ready(id)) {
+                return Some(id);
+            }
+        }
+    }
+    let preset = arch
+        .map(jx_simbot::resolve_archetype_preset)
+        .unwrap_or_else(|| jx_simbot::default_preset_for_faction(&stats.faction));
+    let rank = |id: u16| {
+        preset
+            .primary_skills
+            .iter()
+            .position(|&p| p == id)
+            .unwrap_or(usize::MAX)
+    };
+    let own = stats.skills.iter().map(|k| k.id).filter(|&id| ready(id));
+    own.max_by_key(|&id| (tables.skill_limits(id).0, stats.have_magic(id), std::cmp::Reverse(rank(id))))
 }
 
 /// The first usable skill of the archetype, else the usable skill with the highest need of level.

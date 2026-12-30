@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::combat::{in_skill_cells, NpcDeathEvent, NpcInstance, NpcState, SKILL_CELL_SIZE};
+use crate::combat::{in_missile_damage_cells, NpcDeathEvent, NpcInstance, NpcState};
 use crate::late_maps::{Lookup, SafeCells};
 use crate::listen::Account;
 use crate::player::{PlayerTables, SkillElement};
@@ -86,7 +86,7 @@ pub fn tick_auras(
                 if npc.world != job.world || npc.kind != 0 || npc.state.is_dead() {
                     continue;
                 }
-                if in_skill_cells((job.x, job.y), (npc.x, npc.y), job.spec.cells) {
+                if in_missile_damage_cells((job.x, job.y), (npc.x, npc.y), job.spec.cells, false) {
                     // Immediate poison hit matching KNpc::ReceiveDamage (`KNpc.cpp:2412`)
                     let imm_dmg = npc.apply_resist(job.spec.poison_dmg, Some(SkillElement::Poison));
                     let key = crate::combat::party_key_from(team_leaders, &job.caster_acct);
@@ -169,7 +169,7 @@ pub fn tick_auras(
                             && !r.stats.is_dead()
                             && r.stats.fight_state != 0
                             && !t_safe
-                            && in_skill_cells((job.x, job.y), (r.x, r.y), job.spec.cells)
+                            && in_missile_damage_cells((job.x, job.y), (r.x, r.y), job.spec.cells, false)
                             && crate::pk::can_attack(caster, r, acct).is_ok()
                     })
                     .map(|(acct, _)| acct.clone())
@@ -230,7 +230,7 @@ pub fn tick_auras(
                 if !is_self && !job.spec.target_ally {
                     continue;
                 }
-                if !in_skill_cells((job.x, job.y), (*tx, *ty), job.spec.cells) {
+                if !in_missile_damage_cells((job.x, job.y), (*tx, *ty), job.spec.cells, false) {
                     continue;
                 }
                 if let Some(trole) = accounts.get_mut(target_acct).and_then(|a| a.role.as_mut()) {
@@ -264,7 +264,7 @@ pub fn tick_auras(
                     let in_safe = safe_zones
                         .get(&role.world)
                         .is_some_and(|s| s.contains(&(role.x.div_euclid(32), role.y.div_euclid(32))));
-                    if in_safe || !in_skill_cells((sx, sy), (role.x, role.y), spec.cells) {
+                    if in_safe || !in_missile_damage_cells((sx, sy), (role.x, role.y), spec.cells, false) {
                         continue;
                     }
                     let rpois = role.stats.resistances(tables).4;
@@ -289,7 +289,7 @@ pub fn tick_auras(
                         }
                         let is_self = t_idx == src_idx;
                         if (is_self && spec.target_self)
-                            || (!is_self && spec.target_ally && in_skill_cells((sx, sy), (other.x, other.y), spec.cells))
+                            || (!is_self && spec.target_ally && in_missile_damage_cells((sx, sy), (other.x, other.y), spec.cells, false))
                         {
                             other.hp = (other.hp + heal).min(other.hp_max);
                         }
@@ -399,7 +399,7 @@ pub(crate) fn apply_aura_buff_now(
         if !is_self && !spec.target_ally {
             continue;
         }
-        if !is_self && !in_skill_cells((cx, cy), (trole.x, trole.y), spec.cells) {
+        if !is_self && !in_missile_damage_cells((cx, cy), (trole.x, trole.y), spec.cells, false) {
             continue;
         }
         if !is_self && !is_aura_ally(camp, pk_mode, team_id, trole) {
@@ -413,7 +413,7 @@ pub(crate) fn apply_aura_buff_now(
 pub(crate) mod tests {
     use super::*;
     use std::collections::HashSet;
-    use crate::combat::NpcGoldTemplateTable;
+    use crate::combat::{in_skill_cells, NpcGoldTemplateTable, SKILL_CELL_SIZE};
     use crate::listen::Role;
     use crate::player::CharacterStats;
     use std::path::Path;
@@ -463,18 +463,49 @@ pub(crate) mod tests {
         for (id, range) in [(86, 10), (89, 10), (92, 10), (282, 10), (332, 14)] {
             let spec = resolve_aura_spec(&tables, &root, &stats, id, 1).unwrap();
             assert_eq!(spec.cells, range, "aura {id}");
-            let edge = (range - 1) * SKILL_CELL_SIZE;
-            assert!(in_skill_cells((0, 0), (edge, edge), spec.cells));
-            assert!(!in_skill_cells((0, 0), (edge + SKILL_CELL_SIZE, 0), spec.cells));
+            let axis_edge = range * SKILL_CELL_SIZE;
+            assert!(in_missile_damage_cells((0, 0), (axis_edge, 0), spec.cells, false), "aura {id} axis edge");
+            assert!(!in_missile_damage_cells((0, 0), (axis_edge + SKILL_CELL_SIZE, 0), spec.cells, false), "aura {id} beyond axis");
+            let corner = (range - 1) * SKILL_CELL_SIZE;
+            assert!(!in_missile_damage_cells((0, 0), (corner, corner), spec.cells, false), "aura {id} square corner outside round radius");
         }
         let range = tables.skill_def(302).unwrap().aoe_cells();
         assert_eq!(range, 4);
+        // CheckCollision uses square cells (`GetNextNpc`: 7x7 for R=4).
         assert!(in_skill_cells((0, 0), (96, 96), range));
         assert!(!in_skill_cells((0, 0), (128, 0), range));
+        // ProcessCollision uses round cells (`GetNextNpcRound`: dx²+dy² <= R²).
+        assert!(in_missile_damage_cells((0, 0), (128, 0), range, false));
+        assert!(!in_missile_damage_cells((0, 0), (160, 0), range, false));
+        assert!(!in_missile_damage_cells((0, 0), (96, 96), range, false));
         std::fs::remove_file(path.join("settings/Skills.txt")).unwrap();
         std::fs::remove_file(path.join("settings/Missles.txt")).unwrap();
         std::fs::remove_dir(path.join("settings")).unwrap();
         std::fs::remove_dir(path).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn aura_real_data_85l6_ranges_match_shxt() {
+        let root = jx_data::DataRoot::open(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
+        )
+        .expect("data/server");
+        let tables = PlayerTables::load(&root);
+        let stats = CharacterStats::new_wood(&tables);
+        for (id, expected_cells) in [
+            (86, 10),
+            (89, 10),
+            (92, 10),
+            (282, 10),
+            (332, 14),
+            (69, 4),
+            (16, 10),
+        ] {
+            let spec = resolve_aura_spec(&tables, &root, &stats, id, 1)
+                .unwrap_or_else(|| panic!("missing aura spec for {id}"));
+            assert_eq!(spec.cells, expected_cells, "aura {id}");
+        }
     }
 
     pub(crate) fn make_test_npc(id: u32, world: i32, x: i32, y: i32, hp: i32) -> NpcInstance {
@@ -634,7 +665,7 @@ pub(crate) mod tests {
             },
         );
 
-        // `69` Vô Hình Độc -> `M94` has `DmgRange = 4` (`|dx| < 4`, max 3 cells from cell 1166 -> 1169).
+        // `69` Vô Hình Độc -> `M94` has `DmgRange = 4` (`GetNextNpcRound`: dx²+dy² <= 16; cell 1166 -> 1169 has dx=3, dy=0).
         let near_npc = make_test_npc(10, 193, 37410, 93758, 500);
         let far_npc = make_test_npc(11, 193, 39000, 93758, 500);
         let mut npcs = vec![near_npc.clone(), far_npc.clone()];

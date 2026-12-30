@@ -1,7 +1,13 @@
 //! Party panel on `P` (`UiTeamManage.ini`) with the VLOFFLINE art.
 
 use crate::bitmap_font::{BitmapText, UiFont};
+use crate::ui_kit::{
+    centered_scaled_node, hit_test_opt, scaled_node, set_node_visible, sync_window_node,
+    SprButtonFrames, UiKeyboardFocus, UiWindow, UiWindowClosed,
+};
 use super::*;
+
+pub const TEAM_PANEL_WINDOW_ID: &str = "team_panel";
 
 impl TeamState {
     /// `Leave` and `Dismiss` share one place: `Dismiss` for the leader, `Leave` otherwise.
@@ -33,6 +39,7 @@ impl TeamState {
 
     /// Sprite frame of a button. `CloseTeam` shows checked (`Down`) when recruitment is open,
     /// unchecked (`Up`) when closed, or dimmed (`DisableFrame`) when the player cannot toggle it.
+    #[cfg(test)]
     pub fn panel_btn_frame(&self, my_name: &str, b: PanelBtn, hot: bool, pressed: bool) -> usize {
         let s = b.spec();
         if b == PanelBtn::CloseTeam {
@@ -212,13 +219,6 @@ pub struct TeamPanelNearRow(usize);
 #[derive(Component)]
 pub struct TeamPanelCap;
 
-#[derive(Component)]
-pub struct TeamBtnFrames(Vec<Handle<Image>>);
-
-fn px(v: f32) -> Val {
-    Val::Px(v * SCALE)
-}
-
 /// Party panel (`UiTeamManage.ini`), centered like `[Main]` (Left=230, Top=170 of 800x600).
 pub fn spawn_team_panel(
     commands: &mut Commands,
@@ -226,117 +226,75 @@ pub fn spawn_team_panel(
     images: &mut Assets<Image>,
 ) {
     let bg = crate::ui::load_spr_frames(files, images, PANEL_IMG).into_iter().next();
-    let buttons: Vec<(PanelBtn, Vec<Handle<Image>>)> = PanelBtn::ALL
+    let buttons: Vec<(PanelBtn, Option<SprButtonFrames>)> = PanelBtn::ALL
         .into_iter()
-        .map(|b| (b, crate::ui::load_spr_frames(files, images, b.spec().path)))
+        .map(|b| {
+            let s = b.spec();
+            let frames = SprButtonFrames::from_spr(
+                files,
+                images,
+                s.path,
+                s.up,
+                s.down,
+                s.over.unwrap_or(s.up),
+                s.disable,
+            );
+            (b, frames)
+        })
         .collect();
 
     commands
         .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                top: Val::Px(0.0),
-                width: px(PANEL_W),
-                height: px(PANEL_H),
-                display: Display::None,
-                ..default()
-            },
+            Node { display: Display::None, ..scaled_node((0.0, 0.0, PANEL_W, PANEL_H), SCALE) },
             GlobalZIndex(PANEL_LAYER),
             UiSurface::new(UiSurfaceKind::TeamPanel, PANEL_LAYER),
+            UiWindow::new(TEAM_PANEL_WINDOW_ID, UiSurfaceKind::TeamPanel, PANEL_LAYER),
             TeamPanelRoot,
         ))
         .with_children(|panel| {
             if let Some(bg) = bg {
-                panel.spawn((
-                    Node { position_type: PositionType::Absolute, width: px(PANEL_W), height: px(PANEL_H), ..default() },
-                    ImageNode::new(bg),
-                ));
+                panel.spawn((scaled_node((0.0, 0.0, PANEL_W, PANEL_H), SCALE), ImageNode::new(bg)));
             }
-            panel
-                .spawn(Node {
-                    position_type: PositionType::Absolute,
-                    left: px(LIST_LEFT),
-                    top: px(LIST_TOP),
-                    width: px(LIST_W),
-                    flex_direction: FlexDirection::Column,
-                    ..default()
-                })
-                .with_children(|list| {
-                    for i in 0..LIST_ROWS {
-                        list.spawn((
-                            Node {
-                                width: px(LIST_W),
-                                height: px(ROW_H),
-                                padding: UiRect::left(px(3.0)),
-                                align_items: AlignItems::Center,
-                                overflow: Overflow::clip(),
-                                ..default()
-                            },
-                            BitmapText::label("", UiFont::SM_F32, LIST_COLOR),
-                            BackgroundColor(Color::NONE),
-                            TeamPanelRow(i),
-                        ));
-                    }
-                });
-            panel
-                .spawn(Node {
-                    position_type: PositionType::Absolute,
-                    left: px(NEAR_LEFT),
-                    top: px(LIST_TOP),
-                    width: px(NEAR_W),
-                    flex_direction: FlexDirection::Column,
-                    ..default()
-                })
-                .with_children(|list| {
-                    for i in 0..LIST_ROWS {
-                        list.spawn((
-                            Node {
-                                width: px(NEAR_W),
-                                height: px(ROW_H),
-                                padding: UiRect::left(px(3.0)),
-                                align_items: AlignItems::Center,
-                                overflow: Overflow::clip(),
-                                ..default()
-                            },
-                            BitmapText::label("", UiFont::SM_F32, LIST_COLOR),
-                            BackgroundColor(Color::NONE),
-                            TeamPanelNearRow(i),
-                        ));
-                    }
-                });
-            // `[LeaderAbility]`, centered in its box.
-            let (cap_l, cap_t, cap_w, cap_h) = CAP_RECT;
+            let spawn_list = |panel: &mut ChildSpawnerCommands, left: f32, width: f32, near: bool| {
+                panel
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        ..scaled_node((left, LIST_TOP, width, LIST_H), SCALE)
+                    })
+                    .with_children(|list| {
+                        for i in 0..LIST_ROWS {
+                            let row = (
+                                Node {
+                                    width: Val::Px(width * SCALE),
+                                    height: Val::Px(ROW_H * SCALE),
+                                    padding: UiRect::left(Val::Px(3.0 * SCALE)),
+                                    align_items: AlignItems::Center,
+                                    overflow: Overflow::clip(),
+                                    ..default()
+                                },
+                                BitmapText::label("", UiFont::SM_F32, LIST_COLOR),
+                                BackgroundColor(Color::NONE),
+                            );
+                            if near {
+                                list.spawn((row, TeamPanelNearRow(i)));
+                            } else {
+                                list.spawn((row, TeamPanelRow(i)));
+                            }
+                        }
+                    });
+            };
+            spawn_list(panel, LIST_LEFT, LIST_W, false);
+            spawn_list(panel, NEAR_LEFT, NEAR_W, true);
             panel.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: px(cap_l),
-                    top: px(cap_t),
-                    width: px(cap_w),
-                    height: px(cap_h),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
+                centered_scaled_node(CAP_RECT, SCALE),
                 BitmapText::label("", UiFont::SM_F32, LIST_COLOR),
                 TeamPanelCap,
             ));
             for (btn, frames) in buttons {
                 let s = btn.spec();
-                let Some(up) = frames.get(s.up).cloned() else { continue };
-                panel.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: px(s.left),
-                        top: px(s.top),
-                        width: px(s.w),
-                        height: px(s.h),
-                        ..default()
-                    },
-                    ImageNode::new(up),
-                    TeamBtnFrames(frames),
-                    btn,
-                ));
+                if frames.is_some() {
+                    SprButtonFrames::spawn_on(panel, scaled_node((s.left, s.top, s.w, s.h), SCALE), frames, btn);
+                }
             }
         });
 }
@@ -345,9 +303,7 @@ pub fn spawn_team_panel(
 pub struct PanelKeys<'w> {
     keys: Res<'w, ButtonInput<KeyCode>>,
     options: Option<Res<'w, crate::options::Options>>,
-    chat: Res<'w, crate::chat_ui::ChatState>,
-    minimap: Res<'w, crate::minimap::MinimapState>,
-    p0: Res<'w, crate::p0_ui::P0State>,
+    kb_focus: Res<'w, UiKeyboardFocus>,
     dialog: Res<'w, crate::dialog_ui::DialogState>,
 }
 
@@ -355,9 +311,8 @@ impl PanelKeys<'_> {
     /// Toggles the party panel (`P`) when no text input or modal takes the keyboard.
     fn toggle_pressed(&self, pointer: &UiPointerState) -> bool {
         let set = crate::hotkeys::active_set(self.options.as_deref());
-        pointer.active_modal.is_none() && !self.chat.typing
-            && !self.minimap.blocks_keyboard()
-            && !self.p0.blocks_keyboard()
+        pointer.active_modal.is_none()
+            && !self.kb_focus.is_blocked()
             && !self.dialog.open
             && !self.dialog.dead
             && crate::hotkeys::is_action_pressed(&self.keys, set, crate::hotkeys::HotkeyAction::ToggleTeam)
@@ -365,6 +320,7 @@ impl PanelKeys<'_> {
 }
 
 /// `P` key, the tool bar button and clicks on the party panel.
+#[allow(clippy::too_many_arguments)]
 pub fn update_team_panel(
     f: Res<Form>,
     keys: PanelKeys,
@@ -374,10 +330,16 @@ pub fn update_team_panel(
     mut team: ResMut<TeamState>,
     mut pointer: ResMut<UiPointerState>,
     mut actions: ResMut<crate::hud_ui::HudActions>,
+    mut win_closed: MessageReader<UiWindowClosed>,
     btn_q: Query<(&PanelBtn, &ComputedNode, &UiGlobalTransform)>,
     row_q: Query<(&TeamPanelRow, &ComputedNode, &UiGlobalTransform)>,
     near_q: Query<(&TeamPanelNearRow, &ComputedNode, &UiGlobalTransform)>,
 ) {
+    for ev in win_closed.read() {
+        if ev.id == TEAM_PANEL_WINDOW_ID {
+            team.panel_open = false;
+        }
+    }
     if !f.in_game {
         team.panel_open = false;
         return;
@@ -398,8 +360,9 @@ pub fn update_team_panel(
     }
 
     let me = f.role.clone();
+    let cursor = pointer.cursor_phys;
     let hovered = btn_q.iter().find_map(|(b, cn, tf)| {
-        (team.panel_btn_visible(&me, *b) && under_cursor(&pointer, cn, tf)).then_some(*b)
+        (team.panel_btn_visible(&me, *b) && hit_test_opt(cursor, cn, tf)).then_some(*b)
     });
     if hovered.is_some_and(|b| team.panel_btn_enabled(&me, b)) && hovered != team.panel_hovered {
         audio.play_ui(UiSound::OverOutgameBtn);
@@ -407,10 +370,10 @@ pub fn update_team_panel(
     team.panel_hovered = hovered;
     team.row_hovered = row_q
         .iter()
-        .find_map(|(r, cn, tf)| (r.0 < team.members.len() && under_cursor(&pointer, cn, tf)).then_some(r.0));
+        .find_map(|(r, cn, tf)| (r.0 < team.members.len() && hit_test_opt(cursor, cn, tf)).then_some(r.0));
     team.near_hovered = near_q
         .iter()
-        .find_map(|(r, cn, tf)| (r.0 < team.nearby.len() && under_cursor(&pointer, cn, tf)).then_some(r.0));
+        .find_map(|(r, cn, tf)| (r.0 < team.nearby.len() && hit_test_opt(cursor, cn, tf)).then_some(r.0));
 
     if !(mouse.just_released(MouseButton::Left) && pointer.allows_left(UiSurfaceKind::TeamPanel)) {
         return;
@@ -439,8 +402,8 @@ pub fn sync_team_panel(
     f: Res<Form>,
     team: Res<TeamState>,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut root_q: Query<&mut Node, (With<TeamPanelRoot>, Without<PanelBtn>)>,
-    mut btn_q: Query<(&PanelBtn, &TeamBtnFrames, &mut ImageNode, &mut Node), Without<TeamPanelRoot>>,
+    mut root_q: Query<(&mut UiWindow, &mut Node), (With<TeamPanelRoot>, Without<PanelBtn>)>,
+    mut btn_q: Query<(&PanelBtn, &SprButtonFrames, &mut ImageNode, &mut Node), Without<TeamPanelRoot>>,
     mut row_q: Query<
         (&TeamPanelRow, &mut BitmapText, &mut BackgroundColor),
         (Without<TeamPanelCap>, Without<TeamPanelNearRow>),
@@ -451,11 +414,8 @@ pub fn sync_team_panel(
     >,
     mut cap_q: Query<&mut BitmapText, (With<TeamPanelCap>, Without<TeamPanelRow>, Without<TeamPanelNearRow>)>,
 ) {
-    for mut n in &mut root_q {
-        let want = if team.panel_open { Display::Flex } else { Display::None };
-        if n.display != want {
-            n.display = want;
-        }
+    for (mut win, mut n) in &mut root_q {
+        sync_window_node(&mut win, &mut n, team.panel_open);
     }
     if !team.panel_open {
         return;
@@ -463,38 +423,28 @@ pub fn sync_team_panel(
     let me = f.role.as_str();
     let pressed = mouse.pressed(MouseButton::Left);
     for (btn, frames, mut img, mut node) in &mut btn_q {
-        let visible = team.panel_btn_visible(me, *btn);
-        set_if_neq!(node.display, if visible { Display::Flex } else { Display::None });
-        let s = btn.spec();
+        set_node_visible(&mut node, team.panel_btn_visible(me, *btn));
         let enabled = team.panel_btn_enabled(me, *btn);
-        let idx = team.panel_btn_frame(me, *btn, team.panel_hovered == Some(*btn), pressed);
-        if let Some(h) = frames.0.get(idx) {
-            if img.image != *h {
-                img.image = h.clone();
-            }
-        }
+        let is_check = *btn == PanelBtn::CloseTeam;
+        let hot = !is_check && team.panel_hovered == Some(*btn);
+        frames.apply(&mut img, enabled, is_check && team.open, hot, hot && pressed);
         // Sprites without a disabled frame are dimmed instead.
-        set_if_neq!(img.color, if !enabled && s.disable.is_none() { Color::srgba(1.0, 1.0, 1.0, 0.45) } else { Color::WHITE });
+        set_if_neq!(img.color, if !enabled && frames.disable.is_none() { Color::srgba(1.0, 1.0, 1.0, 0.45) } else { Color::WHITE });
     }
-    for (row, mut text, mut bg) in &mut row_q {
-        let member = team.members.get(row.0);
-        let label = member.map(TeamMember::row_label).unwrap_or_default();
+    let sync_row = |entry: Option<&TeamMember>, selected_id: Option<u32>, text: &mut BitmapText, bg: &mut BackgroundColor| {
+        let label = entry.map(TeamMember::row_label).unwrap_or_default();
         if text.text != label {
             text.text = label;
         }
-        let selected = member.is_some_and(|m| team.selected == Some(m.id));
+        let selected = entry.is_some_and(|m| selected_id == Some(m.id));
         set_if_neq!(text.color, if selected { LIST_SEL_COLOR } else { LIST_COLOR });
         set_if_neq!(bg.0, if selected { LIST_SEL_BG } else { Color::NONE });
+    };
+    for (row, mut text, mut bg) in &mut row_q {
+        sync_row(team.members.get(row.0), team.selected, &mut text, &mut bg);
     }
     for (row, mut text, mut bg) in &mut near_q {
-        let person = team.nearby.get(row.0);
-        let label = person.map(TeamMember::row_label).unwrap_or_default();
-        if text.text != label {
-            text.text = label;
-        }
-        let selected = person.is_some_and(|m| team.near_selected == Some(m.id));
-        set_if_neq!(text.color, if selected { LIST_SEL_COLOR } else { LIST_COLOR });
-        set_if_neq!(bg.0, if selected { LIST_SEL_BG } else { Color::NONE });
+        sync_row(team.nearby.get(row.0), team.near_selected, &mut text, &mut bg);
     }
     let cap = if team.id != 0 { team.cap.to_string() } else { String::new() };
     for mut t in &mut cap_q {

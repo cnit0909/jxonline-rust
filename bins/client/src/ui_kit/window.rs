@@ -62,6 +62,35 @@ pub struct UiWindowClosed {
     pub id: &'static str,
 }
 
+/// Positioned absolute [`Node`] scaled from 800×600 SHXT `.ini` coordinates.
+pub fn scaled_node((l, t, w, h): (f32, f32, f32, f32), scale: f32) -> Node {
+    Node { position_type: PositionType::Absolute, left: Val::Px(l * scale), top: Val::Px(t * scale), width: Val::Px(w * scale), height: Val::Px(h * scale), ..default() }
+}
+
+/// Centered absolute [`Node`] scaled from 800×600 SHXT `.ini` coordinates.
+pub fn centered_scaled_node(rect: (f32, f32, f32, f32), scale: f32) -> Node {
+    Node { justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..scaled_node(rect, scale) }
+}
+
+/// Toggle a [`Node`]'s `display` between `Display::Flex` and `Display::None` only on change.
+#[inline]
+pub fn set_node_visible(node: &mut Node, visible: bool) {
+    let want = if visible { Display::Flex } else { Display::None };
+    if node.display != want { node.display = want; }
+}
+
+/// Keep a [`UiWindow`] and its root [`Node`] synchronized with `open`.
+#[inline]
+pub fn sync_window_node(win: &mut UiWindow, node: &mut Node, open: bool) {
+    if win.open != open { win.open = open; }
+    set_node_visible(node, open);
+}
+
+/// Standard SHXT window background [`ImageNode`] with a dark fallback panel color.
+pub fn shxt_panel_image(image: Option<Handle<Image>>) -> ImageNode {
+    image.map(ImageNode::new).unwrap_or_else(|| ImageNode::solid_color(Color::srgba(0.11, 0.11, 0.10, 0.96)))
+}
+
 /// Configuration for [`spawn_shxt_window`].
 pub struct UiWindowSpec<'a> {
     pub id: &'static str,

@@ -164,6 +164,9 @@ pub fn check_create_condition(
     name: &str,
     trading: bool,
 ) -> Result<(), TongError> {
+    if role.is_simbot {
+        return Err(TongError::new(1, "Bot không được tự lập bang hội!"));
+    }
     if trading {
         return Err(TongError::new(2, "Không thể lập bang khi đang giao dịch!"));
     }
@@ -372,9 +375,19 @@ pub fn find_online_acct_by_name(accounts: &HashMap<String, Account>, role_name: 
         .map(|(k, _)| k.clone())
 }
 
-/// Synchronize a role's camp and figure against `TongManager` (e.g. on login).
+/// Synchronize a role's camp and figure against `TongManager` (e.g. on login or simbot spawn).
 pub fn sync_role_with_manager(mgr: &TongManager, role: &mut Role) {
     if role.stats.tong_name.is_empty() {
+        if role.is_simbot {
+            if let Some((tong, member)) = mgr.tongs.values().find_map(|t| {
+                t.members
+                    .iter()
+                    .find(|m| m.is_bot && m.name == role.name)
+                    .map(|m| (t, m))
+            }) {
+                apply_membership_to_role(role, tong, member.figure, member.joined_at_unix);
+            }
+        }
         return;
     }
     let Some(tong) = mgr.tongs.get(&role.stats.tong_name) else {
@@ -524,6 +537,62 @@ impl TongManager {
         }
         list.push(applicant.name.clone());
         Ok(())
+    }
+
+    /// Invite a simbot directly into the guild as a `Member` with `is_bot = true`.
+    /// Bots never create guilds on their own and keep their appointed figure across restarts.
+    pub fn invite_bot_to_tong(
+        &mut self,
+        goddess: Option<&GoddessClient>,
+        actor_name: &str,
+        tong_name: &str,
+        bot_role: &mut Role,
+    ) -> Result<TongData, TongError> {
+        let actor_fig = self
+            .get_member(tong_name, actor_name)
+            .map(|m| m.figure)
+            .ok_or_else(|| TongError::new(1, "Bạn không thuộc bang hội này!"))?;
+        if !can_manage_applications(actor_fig) {
+            return Err(TongError::new(2, "Bạn không có quyền mời bot vào bang!"));
+        }
+        if !bot_role.is_simbot {
+            return Err(TongError::new(3, "Nhân vật này không phải bot!"));
+        }
+        let tong = self
+            .tongs
+            .get(tong_name)
+            .cloned()
+            .ok_or_else(|| TongError::new(1, "Không tìm thấy bang hội!"))?;
+        if !tong.recruiting {
+            return Err(TongError::new(4, "Bang hội hiện đang đóng chiêu mộ!"));
+        }
+        if !bot_role.stats.tong_name.is_empty()
+            || self
+                .tongs
+                .values()
+                .any(|t| t.members.iter().any(|m| m.name == bot_role.name))
+        {
+            return Err(TongError::new(5, "Bot này đã ở trong một bang hội khác!"));
+        }
+        let member = TongMember {
+            name: bot_role.name.clone(),
+            figure: TongFigure::Member,
+            title: String::new(),
+            joined_at_unix: now_unix(),
+            is_bot: true,
+        };
+        let updated = if let Some(g) = goddess {
+            g.add_tong_member(tong_name, member.clone())
+                .map_err(|e| TongError::new(5, format!("Lỗi thêm bot vào bang: {e}")))?
+        } else {
+            let mut t = tong;
+            t.members.push(member.clone());
+            t.saved_at_unix = now_unix();
+            t
+        };
+        apply_membership_to_role(bot_role, &updated, TongFigure::Member, member.joined_at_unix);
+        self.tongs.insert(updated.name.clone(), updated.clone());
+        Ok(updated)
     }
 
     /// Approve a pending application. Caller must hold `accounts` (never hold across external I/O if avoidable).
@@ -1192,5 +1261,114 @@ mod tests {
         let t = reloaded.get("Vạn Độc").unwrap();
         assert_eq!(t.members.len(), 2);
         assert_eq!(t.camp, CAMP_EVIL);
+    }
+
+    #[test]
+    fn bot_joins_persists_figure_across_goddess_restart_and_gets_kicked_535() {
+        let store: Arc<Mutex<HashMap<String, TongData>>> = Arc::new(Mutex::new(HashMap::new()));
+        let store_clone = Arc::clone(&store);
+        let client = GoddessClient::local("gs-bot-test", move |req| {
+            let mut db = store_clone.lock().unwrap();
+            match req {
+                Request::CreateTong { name, master, camp } => {
+                    let t = TongData {
+                        version: SCHEMA_VERSION,
+                        name: name.clone(),
+                        master: master.clone(),
+                        camp,
+                        money: 0,
+                        recruiting: true,
+                        members: vec![TongMember {
+                            name: master,
+                            figure: TongFigure::Master,
+                            title: String::new(),
+                            joined_at_unix: 100,
+                            is_bot: false,
+                        }],
+                        created_at_unix: 100,
+                        saved_at_unix: 100,
+                    };
+                    db.insert(name, t.clone());
+                    Response::Tong { tong: Box::new(t) }
+                }
+                Request::AddTongMember { tong_name, member } => {
+                    let t = db.get_mut(&tong_name).unwrap();
+                    t.members.push(member);
+                    Response::Tong { tong: Box::new(t.clone()) }
+                }
+                Request::SetTongMemberFigure { tong_name, member_name, figure, title } => {
+                    let t = db.get_mut(&tong_name).unwrap();
+                    let m = t.members.iter_mut().find(|m| m.name == member_name).unwrap();
+                    m.figure = figure;
+                    if let Some(tl) = title {
+                        m.title = tl;
+                    }
+                    Response::Tong { tong: Box::new(t.clone()) }
+                }
+                Request::RemoveTongMember { tong_name, member_name } => {
+                    let t = db.get_mut(&tong_name).unwrap();
+                    t.members.retain(|m| m.name != member_name);
+                    Response::Tong { tong: Box::new(t.clone()) }
+                }
+                Request::ListTongs => Response::TongList {
+                    tongs: db.values().map(|t| t.summary()).collect(),
+                },
+                Request::GetTong { name } => Response::Tong {
+                    tong: Box::new(db.get(&name).unwrap().clone()),
+                },
+                _ => Response::Ok,
+            }
+        });
+
+        let mut mgr = TongManager::default();
+        let mut master = test_role("BangChu", 60, 25, CAMP_FREE);
+        let mut bot = test_role("BotHiepKhach", 60, 25, CAMP_FREE);
+        bot.is_simbot = true;
+
+        // Bot cannot create a guild on its own.
+        assert!(mgr.create_tong(Some(&client), &mut bot, CAMP_JUSTICE, "BotBang", false).is_err());
+
+        // Player creates guild, invites bot, appoints bot as Director.
+        mgr.create_tong(Some(&client), &mut master, CAMP_JUSTICE, "Minh Giáo", false).unwrap();
+        mgr.invite_bot_to_tong(Some(&client), "BangChu", "Minh Giáo", &mut bot).unwrap();
+        assert_eq!(bot.stats.tong_name, "Minh Giáo");
+        assert_eq!(bot.stats.tong_figure, Some(TongFigure::Member));
+
+        // Duplicate invite must be rejected.
+        assert!(mgr.invite_bot_to_tong(Some(&client), "BangChu", "Minh Giáo", &mut bot).is_err());
+
+        mgr.appoint_member(
+            Some(&client),
+            "BangChu",
+            "Minh Giáo",
+            "BotHiepKhach",
+            TongFigure::Director,
+            Some("Trưởng lão".into()),
+            Some(&mut bot),
+        )
+        .unwrap();
+        assert_eq!(bot.stats.tong_figure, Some(TongFigure::Director));
+
+        // Simulate server restart: reload into fresh TongManager from goddess, and verify a
+        // freshly respawned bot (empty `tong_name`) regains membership + `Director` figure.
+        let mut restarted = TongManager::default();
+        assert_eq!(restarted.load_from_goddess(&client).unwrap(), 1);
+        let saved_bot = restarted.get_member("Minh Giáo", "BotHiepKhach").unwrap();
+        assert!(saved_bot.is_bot);
+        assert_eq!(saved_bot.figure, TongFigure::Director);
+
+        let mut respawned_bot = test_role("BotHiepKhach", 60, 25, CAMP_FREE);
+        respawned_bot.is_simbot = true;
+        sync_role_with_manager(&restarted, &mut respawned_bot);
+        assert_eq!(respawned_bot.stats.tong_name, "Minh Giáo");
+        assert_eq!(respawned_bot.stats.tong_figure, Some(TongFigure::Director));
+
+        // Kick bot and verify member count updates in goddess.
+        restarted
+            .kick_member(Some(&client), "BangChu", "Minh Giáo", "BotHiepKhach", Some(&mut respawned_bot))
+            .unwrap();
+        assert!(respawned_bot.stats.tong_name.is_empty());
+        assert_eq!(restarted.get("Minh Giáo").unwrap().members.len(), 1);
+        assert_eq!(client.get_tong("Minh Giáo").unwrap().members.len(), 1);
     }
 }

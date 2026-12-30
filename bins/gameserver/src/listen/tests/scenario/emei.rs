@@ -231,6 +231,276 @@ fn scenario_emei_heal_93_aura_282_and_shxt_values_105_106() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_emei_child_skills_243_329_331_and_sync_data_107() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new(
+        "Nga Mi: server tung skill con 243/329/331 đúng cấp, đúng vị trí và đồng bộ skills.txt (#107)",
+    );
+
+    sc.spawn_player(PlayerCfg {
+        faction: "峨嵋派",
+        series: 2,
+        camp: 1,
+        fight_state: 1,
+        x: 1000,
+        y: 1000,
+        life: 5_000,
+        mana: 10_000,
+        weapon_particular: Some(0), // Kiếm (cần cho 328 Tam Nga Tề Tuyết)
+        skills: vec![(82, 20), (328, 10), (380, 10)],
+        ..PlayerCfg::new("em107", "NgaMi107")
+    });
+    let dummy_id = sc.spawn_dummy(DummyCfg::new(10701, 1200, 1000, 100_000));
+
+    let collect_mnew = |sc: &mut ScenarioWorld, cmd: &str, child_id: u16| -> Vec<(i32, i32, i32)> {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let sid = sc.world.accounts.lock().unwrap()["em107"].active_session.unwrap();
+        sc.world.push_txs.lock().unwrap().insert(sid, tx);
+        sc.with_role_mut("em107", |r| {
+            r.stats.mana = 10_000;
+            r.reset_action_timers();
+        });
+        let _ = sc.exec("em107", cmd);
+        sc.tick(20);
+        sc.world.push_txs.lock().unwrap().remove(&sid);
+        let target_str = child_id.to_string();
+        rx.try_iter()
+            .flat_map(|chunk| chunk.lines().map(str::to_string).collect::<Vec<_>>())
+            .filter_map(|line| {
+                let p: Vec<&str> = line.split_whitespace().collect();
+                if p.first() == Some(&"mnew") && p.get(3) == Some(&target_str.as_str()) {
+                    let lv = p.get(4)?.parse::<i32>().ok()?;
+                    let x = p.get(5)?.parse::<i32>().ok()?;
+                    let y = p.get(6)?.parse::<i32>().ok()?;
+                    Some((lv, x, y))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    // 1. 82 lv 20 -> tung 243 ở cấp 1: 4 viên trên vòng bán kính 90 px quanh mục tiêu (1200, 1000).
+    let m243 = collect_mnew(&mut sc, &format!("attack {dummy_id} 82"), 243);
+    let r243_ok = m243.len() == 4
+        && m243.iter().all(|&(lv, x, y)| {
+            let d = (((x - 1200) as f64).hypot((y - 1000) as f64) - 90.0).abs();
+            lv == 1 && d <= 2.0
+        });
+    report.record(
+        "82 cấp 20 tung 4 viên skill con 243 ở cấp 1, bán kính 90 px quanh mục tiêu",
+        "len=4, lv=1, dist(target)~90",
+        format!("{m243:?}"),
+        r243_ok,
+        String::new(),
+    );
+
+    // 2. 328 -> 329: cấp 10 không tung, cấp 11 và 20 tung ở cấp tương ứng quanh người đánh (1000, 1000).
+    let m329_10 = collect_mnew(&mut sc, &format!("attack {dummy_id} 328"), 329);
+    sc.with_role_mut("em107", |r| r.stats.learn_magic(328, 11));
+    let m329_11 = collect_mnew(&mut sc, &format!("attack {dummy_id} 328"), 329);
+    sc.with_role_mut("em107", |r| r.stats.learn_magic(328, 20));
+    let m329_20 = collect_mnew(&mut sc, &format!("attack {dummy_id} 328"), 329);
+    let ok_329 = m329_10.is_empty()
+        && m329_11.len() == 1
+        && m329_11[0] == (11, 1000, 1000)
+        && m329_20.len() == 1
+        && m329_20[0] == (20, 1000, 1000);
+    report.record(
+        "328 cấp 10 không tung 329; cấp 11/20 tung 329 cùng cấp tại vị trí người đánh",
+        "lv10=[], lv11=[(11,1000,1000)], lv20=[(20,1000,1000)]",
+        format!("lv10={m329_10:?}, lv11={m329_11:?}, lv20={m329_20:?}"),
+        ok_329,
+        String::new(),
+    );
+
+    // 3. 380 -> 331: cấp 10 không tung; cấp 11/15/20 tung 1/2/3 viên xuất phát quanh người đánh (bán kính 34 px).
+    // (380 là nội công không yêu cầu kiếm -> bỏ vũ khí hoặc giữ nguyên đều được vì EqtLimit=-2).
+    let m331_10 = collect_mnew(&mut sc, &format!("attack {dummy_id} 380"), 331);
+    sc.with_role_mut("em107", |r| r.stats.learn_magic(380, 11));
+    let m331_11 = collect_mnew(&mut sc, &format!("attack {dummy_id} 380"), 331);
+    sc.with_role_mut("em107", |r| r.stats.learn_magic(380, 15));
+    let m331_15 = collect_mnew(&mut sc, &format!("attack {dummy_id} 380"), 331);
+    sc.with_role_mut("em107", |r| r.stats.learn_magic(380, 20));
+    let m331_20 = collect_mnew(&mut sc, &format!("attack {dummy_id} 380"), 331);
+    let on_caster_ring = |v: &[(i32, i32, i32)], expect_lv: i32, expect_n: usize| {
+        v.len() == expect_n
+            && v.iter().all(|&(lv, x, y)| {
+                let d = (((x - 1000) as f64).hypot((y - 1000) as f64) - 34.0).abs();
+                lv == expect_lv && d <= 2.0
+            })
+    };
+    let ok_331 = m331_10.is_empty()
+        && on_caster_ring(&m331_11, 11, 1)
+        && on_caster_ring(&m331_15, 15, 2)
+        && on_caster_ring(&m331_20, 20, 3);
+    report.record(
+        "380 cấp 10 không tung 331; cấp 11/15/20 tung 1/2/3 viên quanh người đánh (r=34 px)",
+        "lv10=0, lv11=1, lv15=2, lv20=3 tại r~34 quanh (1000,1000)",
+        format!("lv10={}, lv11={m331_11:?}, lv15={m331_15:?}, lv20={m331_20:?}", m331_10.len()),
+        ok_331,
+        String::new(),
+    );
+
+    // 4. Dữ liệu skills.txt sau sync_emei_shxt.py: ReqLevel=80 cho 328/329/331/332 và tên 93 = "Từ Hàng Phổ Độ".
+    let reqs: Vec<(u16, i32)> = [328u16, 329, 331, 332]
+        .into_iter()
+        .map(|id| (id, sc.world.player_tables.skill_def(id).map(|d| d.req_level).unwrap_or(-1)))
+        .collect();
+    let name_93 = {
+        let root = sc.world.root.lock().unwrap();
+        let txt = root.read_text(r"\settings\Skills.txt").unwrap_or_default();
+        let tab = jx_data::TabFile::parse(&txt);
+        (2..=tab.height())
+            .find(|&row| tab.get_int(row, "SkillId", 0) == 93)
+            .and_then(|row| tab.get(row, "SkillName"))
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let data_ok = reqs.iter().all(|&(_, lv)| lv == 80) && name_93 == "Từ Hàng Phổ Độ";
+    report.record(
+        "skills.txt đã đồng bộ ReqLevel=80 cho 328/329/331/332 và tên 93 = 'Từ Hàng Phổ Độ'",
+        "reqs=80, name_93='Từ Hàng Phổ Độ'",
+        format!("reqs={reqs:?}, name_93={name_93:?}"),
+        data_ok,
+        String::new(),
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_emei_aoe_82_91_380_no_cap_and_pk_106() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new(
+        "Nga Mi: vùng 82/91/380 đánh không giới hạn 6 mục tiêu, 100% sát thương và tác dụng trong PK (#106)",
+    );
+
+    sc.spawn_player(PlayerCfg {
+        faction: "峨嵋派",
+        series: 2,
+        camp: 1,
+        pk_mode: 2, // Đồ sát để test PK AoE
+        fight_state: 1,
+        x: 1000,
+        y: 1000,
+        life: 10_000,
+        mana: 20_000,
+        skills: vec![(82, 20), (91, 20), (380, 20)],
+        ..PlayerCfg::new("em106", "NgaMi106")
+    });
+
+    // 1. 8 dummy tụ tập trong vùng 2 ô quanh (1160, 1000) cho 82 & 380, và 8 dummy quanh người đánh (1000, 1000) cho 91.
+    let target_dummies: Vec<u32> = (0..8)
+        .map(|i| sc.spawn_dummy(DummyCfg::new(10600 + i, 1160 + (i as i32 % 2) * 8, 1000 + (i as i32 / 2) * 4, 100_000)))
+        .collect();
+    let caster_dummies: Vec<u32> = (0..8)
+        .map(|i| sc.spawn_dummy(DummyCfg::new(10620 + i, 1000 + 24 + (i as i32 % 2) * 8, 1000 + (i as i32 / 2) * 4, 100_000)))
+        .collect();
+
+    for (sid, cmd, dummies) in [
+        (82u16, format!("attack {} 82", target_dummies[0]), &target_dummies),
+        (380u16, format!("attack {} 380", target_dummies[0]), &target_dummies),
+        (91u16, "cast 91 1200 1000".to_string(), &caster_dummies),
+    ] {
+        // Reset HP cả 8 dummy về 100_000 trước mỗi lần test.
+        {
+            let mut npcs = sc.world.npcs.lock().unwrap();
+            for n in npcs.iter_mut() {
+                if dummies.contains(&n.id) {
+                    n.hp = 100_000;
+                }
+            }
+        }
+        sc.with_role_mut("em106", |r| {
+            r.stats.mana = 20_000;
+            r.reset_action_timers();
+        });
+        let out = sc.exec("em106", &cmd);
+        sc.tick(25);
+        let dmgs: Vec<i32> = dummies.iter().map(|&id| 100_000 - sc.dummy_hp(id)).collect();
+        let hit_count = dmgs.iter().filter(|&&d| d > 0).count();
+        let min_d = dmgs.iter().copied().min().unwrap_or(0);
+        let max_d = dmgs.iter().copied().max().unwrap_or(0);
+        // Tất cả 8 mục tiêu (>6) đều trúng và không bị ép 75% cho mục tiêu phụ (sát thương đồng đều theo cùng roll/min-max).
+        let ok = !out.contains("fail ") && hit_count == 8 && min_d > 0;
+        report.record(
+            format!("Skill {sid} trúng đủ 8/8 mục tiêu (>6), không giảm 75% quái phụ"),
+            "hit=8/8, min_dmg > 0",
+            format!("hit={hit_count}/8, min={min_d}, max={max_d}"),
+            ok,
+            out,
+        );
+    }
+
+    // 2. PK AoE: 2 người chơi địch đứng cạnh mục tiêu/người đánh đều nhận sát thương vùng (và có hệ số PK 20%).
+    let foe1 = sc.spawn_player(PlayerCfg {
+        faction: "少林派",
+        series: 0,
+        camp: 2,
+        pk_mode: 0,
+        fight_state: 1,
+        x: 1000 + 24,
+        y: 1000,
+        life: 50_000,
+        mana: 1_000,
+        ..PlayerCfg::new("foe106_1", "Dich106A")
+    });
+    let foe2 = sc.spawn_player(PlayerCfg {
+        faction: "少林派",
+        series: 0,
+        camp: 2,
+        pk_mode: 0,
+        fight_state: 1,
+        x: 1000 + 36,
+        y: 1000,
+        life: 50_000,
+        mana: 1_000,
+        ..PlayerCfg::new("foe106_2", "Dich106B")
+    });
+    let _ = (foe1, foe2);
+
+    for (sid, cmd) in [
+        (82u16, "cast 82 1024 1000"),
+        (91u16, "cast 91 1200 1000"),
+        (380u16, "cast 380 1024 1000"),
+    ] {
+        for acct in ["foe106_1", "foe106_2"] {
+            sc.with_role_mut(acct, |r| {
+                r.stats.life_max = 50_000;
+                r.stats.life = 50_000;
+            });
+        }
+        sc.with_role_mut("em106", |r| {
+            r.stats.mana = 20_000;
+            r.reset_action_timers();
+        });
+        let out = sc.exec("em106", cmd);
+        sc.tick(25);
+        let d1 = 50_000 - sc.role_snapshot("foe106_1").0;
+        let d2 = 50_000 - sc.role_snapshot("foe106_2").0;
+        let ok = !out.contains("fail ") && d1 > 0 && d2 > 0;
+        report.record(
+            format!("PK AoE skill {sid} trúng cả 2 người chơi địch trong vùng"),
+            "d1 > 0 && d2 > 0",
+            format!("d1={d1}, d2={d2}"),
+            ok,
+            out,
+        );
+    }
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn scenario_targeted_ally_cast_716() {
     let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
         return;

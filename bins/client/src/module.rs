@@ -86,12 +86,13 @@ impl ModulesOn {
 type AddWindow = fn(&mut App);
 
 /// Every module that has a window.
-const WINDOWS: [(&str, AddWindow); 5] = [
+const WINDOWS: [(&str, AddWindow); 6] = [
     (crate::rank_ui::ID, crate::rank_ui::plugin),
     (crate::trade_ui::ID, crate::trade_ui::plugin),
     (crate::enchase_ui::ID, crate::enchase_ui::plugin),
     (crate::quest_ui::ID, crate::quest_ui::plugin),
     (crate::companion_ui::ID, crate::companion_ui::plugin),
+    (crate::activity_ui::ID, crate::activity_ui::plugin),
 ];
 
 /// Adds the frame for the modules, and the windows of the modules that are on.

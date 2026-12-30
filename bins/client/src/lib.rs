@@ -4,7 +4,9 @@
 //! JX_WINDOW=800x600 (window instead of full screen),
 //! JX_PHASE=start|server|login|select (screen to photograph).
 
+mod activity_ui;
 mod audio;
+mod auto_ui;
 mod bag_layout;
 mod bitmap_font;
 mod cave_map;
@@ -13,11 +15,13 @@ mod chat_emotes;
 mod chat_ui;
 mod nearby_ui;
 mod cursor;
+mod datau_ui;
 mod dialog_ui;
 mod esc_menu;
 mod follow;
 mod menu_state_ui;
 mod team_ui;
+mod test_tool_ui;
 mod tong_ui;
 mod view_equip_ui;
 mod files;
@@ -43,6 +47,8 @@ mod quest_ui;
 mod companion_ui;
 mod rank_ui;
 mod rich_text;
+mod shop_ui;
+mod world_map_ui;
 mod skill_layout;
 mod skill_tooltip;
 mod skill_ui;
@@ -927,6 +933,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .insert_resource(initial_chat)
         .insert_resource(p0_ui::P0State::default())
         .insert_resource(p0_ui::EliteAuraAssets::default())
+        .add_plugins(test_tool_ui::plugin)
         .insert_resource(ui_manager::UiPointerState::default())
         .insert_resource(ui_manager::UiLayoutMetrics::default())
         .init_resource::<ui_kit::UiKeyboardFocus>()
@@ -1014,16 +1021,19 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
-                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui, menu_state_ui::update_trade_banner_prompt).chain(),
-                        team_ui::update_team_ui,
-                        (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
                         (
-                            esc_menu::update_esc_menu,
                             ui_kit::update_modal_prompt,
                             ui_kit::update_context_menu,
                             ui_kit::update_spr_buttons,
                             ui_kit::update_tab_bars,
                             ui_kit::update_item_slots,
+                        )
+                            .chain(),
+                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui, menu_state_ui::update_trade_banner_prompt).chain(),
+                        team_ui::update_team_ui,
+                        (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
+                        (
+                            esc_menu::update_esc_menu,
                             ui_manager::handle_escape_key,
                             ui_kit::sync_keyboard_focus,
                         )
@@ -1073,10 +1083,11 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                             esc_menu::sync_esc_menu,
                             team_ui::sync_team_ui,
-            menu_state_ui::sync_menu_state_overhead,
-            menu_state_ui::sync_trade_banner_prompt,
+                            menu_state_ui::sync_menu_state_overhead,
                             team_ui::sync_team_panel,
                             tong_ui::sync_tong_ui,
+                            (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
+                            nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                             (
                                 view_equip_ui::sync_view_equip_ui,
                                 ui_kit::sync_ui_windows,
@@ -1085,8 +1096,6 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                                 ui_kit::sync_context_menu,
                             )
                                 .chain(),
-                            (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
-                            nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
                         )
                             .chain(),
                     )
@@ -1274,6 +1283,7 @@ fn spawn_net_reader(
                         || l.starts_with("note ")
                         || l.starts_with("companion_")
                         || l == "quests_end"
+                        || l.starts_with("act_")
                         || l.starts_with("ladder")
                         || l.starts_with("hit ")
                         || l.starts_with("miss ")
@@ -2071,6 +2081,8 @@ fn network(
             && !msg.starts_with("pleave ")
             && msg != "ok inv"
             && msg != "ok quests"
+            && msg != "ok activity_schedule"
+            && msg != "ok activity_lookup"
         {
             info!("server: {msg}");
         }
@@ -2428,10 +2440,9 @@ fn enter_game(
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
     let icons = menu_state_ui::MenuStateIcons::load(&files, &mut images);
     commands.insert_resource(icons);
-    menu_state_ui::spawn_trade_banner_prompt(&mut commands);
     ui_kit::spawn_modal_prompt(&mut commands);
     ui_kit::spawn_context_menu(&mut commands);
-    team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
+    team_ui::spawn_team_ui(&mut commands);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
     tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
     view_equip_ui::spawn_view_equip_ui(&mut commands, &files, &mut images);
@@ -2863,6 +2874,7 @@ fn is_handled_in_game_ok(parts: &[&str]) -> bool {
                 | ["ok", "attack"]
                 | ["ok", "inv"]
                 | ["ok", "quests"]
+                | ["ok", "activity_schedule" | "activity_lookup"]
                 | ["ok", "quest_tp"]
                 | ["ok", "ladder"]
                 | ["ok", "equip"]
@@ -3571,13 +3583,14 @@ fn walk(
         if people_click {
             if let (Some((rid, _)), Some(pos)) = (hovered_remote, ui_pointer.cursor_logical) {
                 let target_name = nav.remote.names.get(&rid).cloned().unwrap_or_default();
-                nav.team.menu = Some(team_ui::PeopleMenu {
+                let menu = team_ui::PeopleMenu {
                     target: rid,
                     target_name,
                     pos,
                     invite: nav.team.can_invite(&f.role),
                     can_apply: nav.team.id == 0 && nav.menu_states.is_team_open(rid),
-                });
+                };
+                nav.team.open_menu(menu);
             }
         }
         let right_click = right_click && !people_click;

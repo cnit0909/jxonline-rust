@@ -12,7 +12,7 @@ use crate::bitmap_font::{text_columns, wrap_words, Align, BitmapText, UiFont};
 use crate::dialog_ui::DialogState;
 use crate::files::Files;
 use crate::hud_ui::{
-    load_icon, quick_slot_icon, HudBtn, HudBtnAction, InGameUiState, MagicItemCatalog, PlayerStats,
+    quick_slot_icon, HudBtn, HudBtnAction, InGameUiState, MagicItemCatalog, PlayerStats,
     PotionCatalog, SkillCatalog, SkillSlotSide,
 };
 use crate::inv_ui::{
@@ -25,6 +25,7 @@ use crate::jx_features::{ShopCatalog, ShopState};
 use crate::p0_ui::P0State;
 use crate::rich_text::RichLine;
 use crate::skill_tooltip::{SkillLevelCache, SkillTexts, SkillTipSource};
+use crate::ui_kit::{hit_test, scaled_node, set_node_visible, ItemIconCache};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurfaceKind};
 use crate::Form;
 
@@ -40,9 +41,11 @@ const MAX_CHARS: usize = 40;
 /// `dan_xuat_thuyet_minh_van_tu.ini`: the strip along the top and the bottom, one tile wide.
 const BORDER_IMAGE: &str = r"\Spr\Ui\vat_pham_trang_bi_thuyet_minh_thai_don\vat_pham_trang_bi_thuyet_minh_thai_don_bien_dieu_3.spr";
 const BORDER: Vec2 = Vec2::new(12.0, 9.0);
+const COMPARE_GAP: f32 = 4.0;
 const ICON_FRAME: Color = Color::srgb(0.0, 168.0 / 255.0, 120.0 / 255.0);
 const ICON_BACK: Color = Color::srgba(0.0, 70.0 / 255.0, 52.0 / 255.0, 0.8);
 const CURSOR_H: f32 = 32.0;
+const EQUIPPED_TAG_COLOR: Color = Color::srgb_u8(0, 255, 120);
 
 /// `[ObjContColor]` of `UiPubLicSetting.ini`.
 pub const CELL_MOUSE_OVER: Color = Color::srgba(3.0 / 255.0, 0.0, 68.0 / 255.0, 120.0 / 255.0);
@@ -363,6 +366,36 @@ pub fn popup_position(cursor: Vec2, size: Vec2, screen: Vec2) -> Vec2 {
     Vec2::new(x.floor(), y.min(screen.y - size.y).max(0.0).floor())
 }
 
+/// Places the hovered tooltip and the equipped-item comparison tooltip side by side,
+/// keeping both inside the screen without overlapping when they fit together.
+pub fn compare_popup_positions(
+    cursor: Vec2,
+    main_size: Vec2,
+    compare_size: Vec2,
+    screen: Vec2,
+) -> (Vec2, Vec2) {
+    let mut main_at = popup_position(cursor, main_size, screen);
+    let compare_y = main_at.y.min((screen.y - compare_size.y).max(0.0)).max(0.0).floor();
+    let fits_right = main_at.x + main_size.x + COMPARE_GAP + compare_size.x <= screen.x;
+    let fits_left = main_at.x >= COMPARE_GAP + compare_size.x;
+    let compare_x = if fits_right {
+        main_at.x + main_size.x + COMPARE_GAP
+    } else if fits_left {
+        main_at.x - COMPARE_GAP - compare_size.x
+    } else if main_size.x + COMPARE_GAP + compare_size.x <= screen.x {
+        main_at.x = (screen.x - main_size.x - COMPARE_GAP - compare_size.x).max(0.0).floor();
+        main_at.x + main_size.x + COMPARE_GAP
+    } else {
+        let right_space = screen.x - (main_at.x + main_size.x);
+        if right_space >= main_at.x {
+            (main_at.x + main_size.x + COMPARE_GAP).min((screen.x - compare_size.x).max(0.0))
+        } else {
+            (main_at.x - COMPARE_GAP - compare_size.x).max(0.0)
+        }
+    };
+    (main_at, Vec2::new(compare_x.floor(), compare_y))
+}
+
 /// `KWndObjectMatrix::DropObject`: the item is centred on the cell under the cursor, then
 /// kept inside the grid. Returns its top left cell.
 pub fn put_down_cell(item: &ClientItem, cell: (u8, u8)) -> (u8, u8) {
@@ -567,13 +600,17 @@ pub fn release_held_item(
 pub struct ItemHoverPanel;
 
 #[derive(Component)]
+pub struct CompareHoverPanel;
+
+#[derive(Component)]
 pub struct CarriedItemIcon;
 
 pub fn spawn_item_hover(commands: &mut Commands) {
     let hidden = || Node { position_type: PositionType::Absolute, display: Display::None, ..default() };
-    // Neither has a `UiSurface`, so the mouse goes through both.
+    // None has a `UiSurface`, so the mouse goes through them.
     commands.spawn((hidden(), ImageNode::default(), GlobalZIndex(UiLayer::CARRIED_ITEM), CarriedItemIcon));
     commands.spawn((hidden(), BackgroundColor(BACKGROUND), GlobalZIndex(UiLayer::TOOLTIP), ItemHoverPanel));
+    commands.spawn((hidden(), BackgroundColor(BACKGROUND), GlobalZIndex(UiLayer::TOOLTIP), CompareHoverPanel));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -587,7 +624,7 @@ pub fn sync_carried_item(
     pointer: Res<UiPointerState>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
-    mut cache: Local<HashMap<String, Handle<Image>>>,
+    mut cache: ResMut<crate::ui_kit::ItemIconCache>,
     mut icon: Query<(&mut Node, &mut ImageNode), With<CarriedItemIcon>>,
 ) {
     for (mut node, mut img) in &mut icon {
@@ -605,7 +642,7 @@ pub fn sync_carried_item(
         node.top = Val::Px((at.y - size.y / 2.0).floor());
         node.width = Val::Px(size.x);
         node.height = Val::Px(size.y);
-        if let Some(h) = load_icon(&files, &mut images, &mut cache, icon_path) {
+        if let Some(h) = cache.get_or_load(&files, &mut images, icon_path) {
             if img.image != h {
                 img.image = h;
             }
@@ -644,6 +681,7 @@ pub struct ShownPopup {
     target: Option<HoverTarget>,
     cursor: Vec2,
     tip: Tip,
+    compare_tip: Option<Tip>,
 }
 
 /// What the box shows: a picture on the left when `icon` names one, and the lines.
@@ -662,10 +700,34 @@ impl Tip {
         Self { icon: icon.into(), cells, lines: lines.collect(), border }
     }
 
+    fn with_header(mut self, header: &str, color: Color) -> Self {
+        self.lines.insert(
+            0,
+            BitmapText { text: header.to_string(), color, align: Align::Center, ..default() },
+        );
+        self
+    }
+
     /// The core of the original gives no picture for a skill (`CoreClient.dll` `0x10076fe3`).
     fn of_skill(lines: &[RichLine]) -> Self {
         let lines = lines.iter().map(|l| BitmapText { align: Align::Center, ..l.label(FONT as u32, None) });
         Self { lines: lines.collect(), border: WHITE, ..default() }
+    }
+}
+
+fn compare_slots_for_detail(detail: u16) -> &'static [usize] {
+    match detail {
+        0 | 1 => &[2],
+        2 => &[3],
+        3 => &[6, 7],
+        4 => &[1],
+        5 => &[9],
+        6 => &[4],
+        7 => &[0],
+        8 => &[5],
+        9 => &[8],
+        10 => &[10],
+        _ => &[],
     }
 }
 
@@ -724,7 +786,7 @@ impl HoverSources<'_, '_> {
         Some((SkillPlace::Slot(side), id))
     }
 
-    fn current_skill(&mut self) -> Option<(HoverTarget, Tip)> {
+    fn current_skill(&mut self) -> Option<(HoverTarget, Tip, Option<Tip>)> {
         let (place, id) = self.hovered_skill()?;
         let entry = self.stats.skills.iter().find(|s| s.id == id)?;
         let meta = self.skill.catalog.0.get(&id)?;
@@ -737,7 +799,7 @@ impl HoverSources<'_, '_> {
         let support = source.support(&self.stats, id);
         let added = self.stats.added_skill_level(id, meta.series);
         let lines = source.lines(meta, entry.level, added, support, self.stats.level);
-        Some((HoverTarget::Skill(place, id), Tip::of_skill(&lines)))
+        Some((HoverTarget::Skill(place, id), Tip::of_skill(&lines), None))
     }
 
     fn describe(&self, item: &ClientItem, worn: Option<usize>) -> Tip {
@@ -748,17 +810,28 @@ impl HoverSources<'_, '_> {
         Tip::of_item(&item.icon, item.dims(), wrap_lines(lines))
     }
 
+    fn compare_tip_for(&self, item: &ClientItem) -> Option<Tip> {
+        if item.genre != 0 {
+            return None;
+        }
+        let (slot, equipped) = compare_slots_for_detail(item.detail)
+            .iter()
+            .copied()
+            .find_map(|slot| self.inv.equipped_in_slot(slot).map(|it| (slot, it)))?;
+        Some(self.describe(equipped, Some(slot)).with_header("[Đang trang bị]", EQUIPPED_TAG_COLOR))
+    }
+
     fn describe_chat_link(&self, link: &crate::chat_emotes::ChatLinkedItem) -> Tip {
         let item = &link.item;
         let lines = item_lines(item, self.stories.of(item), link.worn, &self.stats, false);
         Tip::of_item(&item.icon, item.dims(), wrap_lines(lines))
     }
 
-    fn current(&mut self) -> Option<(HoverTarget, Tip)> {
+    fn current(&mut self) -> Option<(HoverTarget, Tip, Option<Tip>)> {
         self.current_skill().or_else(|| self.current_item())
     }
 
-    fn current_item(&self) -> Option<(HoverTarget, Tip)> {
+    fn current_item(&self) -> Option<(HoverTarget, Tip, Option<Tip>)> {
         if !self.f.in_game {
             return None;
         }
@@ -767,24 +840,30 @@ impl HoverSources<'_, '_> {
                 if let Some(item) = slot.item.as_ref() {
                     let lines = item_lines(item, self.stories.of(item), slot.worn_slot, &self.stats, false);
                     let tip = Tip::of_item(&item.icon, item.dims(), wrap_lines(lines));
-                    return Some((HoverTarget::KitSlot(entity), tip));
+                    return Some((HoverTarget::KitSlot(entity), tip, self.compare_tip_for(item)));
                 }
             }
         }
         if self.pointer.allows(UiSurfaceKind::Chat) && !self.chat.link_popup_open() {
             let cursor = self.pointer.cursor_phys?;
             if let Some((entity, link, _, _)) = self.chat_items.iter().find(|(_, _, node, transform)|
-                node.size.x > 0.0 && node.contains_point(**transform, cursor))
+                hit_test(node, transform, cursor))
             {
-                return Some((HoverTarget::ChatItem(entity), self.describe_chat_link(&link.0)));
+                return Some((
+                    HoverTarget::ChatItem(entity),
+                    self.describe_chat_link(&link.0),
+                    self.compare_tip_for(&link.0.item),
+                ));
             }
         }
-        let of_item = |it: &ClientItem| Some((HoverTarget::Item(it.uid), self.describe(it, None)));
+        let of_item = |it: &ClientItem| {
+            Some((HoverTarget::Item(it.uid), self.describe(it, None), self.compare_tip_for(it)))
+        };
         if bag_or_status_has_pointer(&self.pointer) {
             match self.inv.hovered {
                 Some(InvSlotRef::Equip(s)) => {
                     let it = self.inv.equipped_in_slot(s)?;
-                    return Some((HoverTarget::Worn(s), self.describe(it, Some(s))));
+                    return Some((HoverTarget::Worn(s), self.describe(it, Some(s)), None));
                 }
                 Some(InvSlotRef::Bag(i)) => return of_item(self.inv.bag.get(i)?),
                 None => {}
@@ -800,7 +879,7 @@ impl HoverSources<'_, '_> {
                     let insert_at = usize::from(!lines.is_empty());
                     lines.insert(insert_at, line(format!("Giá: {} lượng", entry.price), YELLOW));
                     let tip = Tip::of_item(&item.icon, item.dims(), wrap_lines(lines));
-                    return Some((HoverTarget::Shop(shop_id, idx), tip));
+                    return Some((HoverTarget::Shop(shop_id, idx), tip, self.compare_tip_for(item)));
                 }
             }
         }
@@ -832,12 +911,12 @@ impl HoverSources<'_, '_> {
                     &self.stories,
                 )?,
             };
-            return Some((HoverTarget::QuickSlot(slot), tip));
+            return Some((HoverTarget::QuickSlot(slot), tip, None));
         }
         if std::env::var_os("JX_SHOW_TIP").is_some() && self.ui_state.inventory_open {
             let worn = self.inv.equipped.iter().enumerate().find_map(|(s, it)| Some((s, it.as_ref()?)));
             return match worn {
-                Some((s, it)) => Some((HoverTarget::Worn(s), self.describe(it, Some(s)))),
+                Some((s, it)) => Some((HoverTarget::Worn(s), self.describe(it, Some(s)), None)),
                 None => of_item(self.inv.bag.first()?),
             };
         }
@@ -896,54 +975,23 @@ fn fallback_quick_slot_tip(
     }
 }
 
-pub fn sync_item_hover(
-    mut commands: Commands,
-    mut sources: HoverSources,
-    layout: Res<UiLayoutMetrics>,
-    files: Res<Files>,
-    mut images: ResMut<Assets<Image>>,
-    mut cache: Local<HashMap<String, Handle<Image>>>,
-    mut shown: Local<ShownPopup>,
-    mut panel: Query<(Entity, &mut Node, &mut Visibility), With<ItemHoverPanel>>,
+#[allow(clippy::too_many_arguments)]
+fn render_tip_panel(
+    commands: &mut Commands,
+    entity: Entity,
+    node: &mut Node,
+    at: Vec2,
+    parts: PopupLayout,
+    tip: &Tip,
+    icon: Option<Handle<Image>>,
+    border: Option<Handle<Image>>,
 ) {
-    let Ok((entity, mut node, mut visibility)) = panel.single_mut() else { return };
-    let Some((target, tip)) = sources.current() else {
-        if node.display != Display::None {
-            node.display = Display::None;
-            *visibility = Visibility::Hidden;
-        }
-        shown.target = None;
-        return;
-    };
-    // New text reaches the screen one frame after it is made; the box waits for it.
-    if shown.target.is_some() && *visibility == Visibility::Hidden {
-        *visibility = Visibility::Inherited;
-    }
-    let screen = Vec2::new(layout.win_w, layout.win_h);
-    let moved = shown.target != Some(target);
-    if moved {
-        shown.cursor = sources.pointer.cursor_logical.unwrap_or(screen / 2.0);
-    }
-    if !moved && shown.tip == tip {
-        return;
-    }
-    let icon = load_icon(&files, &mut images, &mut cache, &tip.icon);
-    let border = load_icon(&files, &mut images, &mut cache, BORDER_IMAGE);
-    let parts = popup_layout(&tip.lines, icon.as_ref().map_or(Vec2::ZERO, |_| icon_size(tip.cells)));
-    let at = popup_position(shown.cursor, parts.size, screen);
-    node.display = Display::Flex;
+    set_node_visible(node, true);
     node.left = Val::Px(at.x);
     node.top = Val::Px(at.y);
     node.width = Val::Px(parts.size.x);
     node.height = Val::Px(parts.size.y);
-    let place = |r: Rect| Node {
-        position_type: PositionType::Absolute,
-        left: Val::Px(r.min.x),
-        top: Val::Px(r.min.y),
-        width: Val::Px(r.width()),
-        height: Val::Px(r.height()),
-        ..default()
-    };
+    let place = |r: Rect| scaled_node((r.min.x, r.min.y, r.width(), r.height()), 1.0);
     commands.entity(entity).despawn_related::<Children>().with_children(|p| {
         if let Some(border) = border {
             for y in [0.0, parts.size.y - BORDER.y] {
@@ -977,8 +1025,76 @@ pub fn sync_item_hover(
             ));
         }
     });
+}
+
+fn hide_tip_panel(node: &mut Node, vis: &mut Visibility) {
+    if node.display != Display::None {
+        node.display = Display::None;
+        *vis = Visibility::Hidden;
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn sync_item_hover(
+    mut commands: Commands,
+    mut sources: HoverSources,
+    layout: Res<UiLayoutMetrics>,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut cache: ResMut<ItemIconCache>,
+    mut shown: Local<ShownPopup>,
+    mut panel: Query<(Entity, &mut Node, &mut Visibility), (With<ItemHoverPanel>, Without<CompareHoverPanel>)>,
+    mut compare_panel: Query<(Entity, &mut Node, &mut Visibility), (With<CompareHoverPanel>, Without<ItemHoverPanel>)>,
+) {
+    let Ok((entity, mut node, mut visibility)) = panel.single_mut() else { return };
+    let mut compare = compare_panel.single_mut().ok();
+    let Some((target, tip, compare_tip)) = sources.current() else {
+        hide_tip_panel(&mut node, &mut visibility);
+        if let Some((_, cmp_node, cmp_vis)) = compare.as_mut() {
+            hide_tip_panel(cmp_node, cmp_vis);
+        }
+        shown.target = None;
+        shown.compare_tip = None;
+        return;
+    };
+    // New text reaches the screen one frame after it is made; the box waits for it.
+    if shown.target.is_some() && *visibility == Visibility::Hidden {
+        *visibility = Visibility::Inherited;
+    }
+    if let Some((_, _, cmp_vis)) = compare.as_mut() {
+        if shown.target.is_some() && shown.compare_tip.is_some() && **cmp_vis == Visibility::Hidden {
+            **cmp_vis = Visibility::Inherited;
+        }
+    }
+    let screen = Vec2::new(layout.win_w, layout.win_h);
+    let moved = shown.target != Some(target);
+    if moved {
+        shown.cursor = sources.pointer.cursor_logical.unwrap_or(screen / 2.0);
+    }
+    if !moved && shown.tip == tip && shown.compare_tip == compare_tip {
+        return;
+    }
+    let icon = cache.get_or_load(&files, &mut images, &tip.icon);
+    let border = cache.get_or_load(&files, &mut images, BORDER_IMAGE);
+    let parts = popup_layout(&tip.lines, icon.as_ref().map_or(Vec2::ZERO, |_| icon_size(tip.cells)));
+    if let Some(cmp_tip) = compare_tip.as_ref() {
+        let cmp_icon = cache.get_or_load(&files, &mut images, &cmp_tip.icon);
+        let cmp_parts = popup_layout(&cmp_tip.lines, cmp_icon.as_ref().map_or(Vec2::ZERO, |_| icon_size(cmp_tip.cells)));
+        let (at, cmp_at) = compare_popup_positions(shown.cursor, parts.size, cmp_parts.size, screen);
+        render_tip_panel(&mut commands, entity, &mut node, at, parts, &tip, icon, border.clone());
+        if let Some((cmp_entity, mut cmp_node, _)) = compare {
+            render_tip_panel(&mut commands, cmp_entity, &mut cmp_node, cmp_at, cmp_parts, cmp_tip, cmp_icon, border);
+        }
+    } else {
+        let at = popup_position(shown.cursor, parts.size, screen);
+        render_tip_panel(&mut commands, entity, &mut node, at, parts, &tip, icon, border);
+        if let Some((_, mut cmp_node, mut cmp_vis)) = compare {
+            hide_tip_panel(&mut cmp_node, &mut cmp_vis);
+        }
+    }
     shown.target = Some(target);
     shown.tip = tip;
+    shown.compare_tip = compare_tip;
 }
 
 #[cfg(test)]
@@ -1015,6 +1131,93 @@ mod tests {
         assert_eq!(at(799.0, 599.0), Vec2::new(600.0, 499.0));
         let tall = popup_position(Vec2::new(400.0, 500.0), Vec2::new(200.0, 700.0), screen);
         assert_eq!(tall, Vec2::new(300.0, 0.0), "a popup taller than the screen shows its top");
+    }
+
+    #[test]
+    fn the_compare_popup_sits_beside_the_main_popup_and_stays_on_screen() {
+        let screen = Vec2::new(800.0, 600.0);
+        let main = Vec2::new(200.0, 120.0);
+        let compare = Vec2::new(200.0, 140.0);
+
+        let (m, c) = compare_popup_positions(Vec2::new(200.0, 100.0), main, compare, screen);
+        assert_eq!(m, Vec2::new(100.0, 132.0));
+        assert_eq!(c, Vec2::new(304.0, 132.0));
+
+        let (m, c) = compare_popup_positions(Vec2::new(720.0, 100.0), main, compare, screen);
+        assert_eq!(m, Vec2::new(600.0, 132.0));
+        assert_eq!(c, Vec2::new(396.0, 132.0));
+
+        let wide = Vec2::new(350.0, 100.0);
+        let (m, c) = compare_popup_positions(Vec2::new(300.0, 100.0), wide, wide, screen);
+        assert_eq!(m.x + wide.x + COMPARE_GAP, c.x);
+        assert!(c.x + wide.x <= screen.x && m.x >= 0.0);
+    }
+
+    #[test]
+    fn hovering_bag_equipment_shows_equipped_compare_panel_side_by_side() {
+        let mut c = SkillClient::new();
+        let armor = |uid: u32, name: &str| ClientItem {
+            uid,
+            name: name.into(),
+            genre: 0,
+            detail: 2,
+            particular: 0,
+            series: 0,
+            level: 1,
+            req_level: 1,
+            req_sex: None,
+            req_str: 0,
+            req_dex: 0,
+            req_faction: None,
+            quality: 1,
+            active_count: 0,
+            min_dmg: 0,
+            max_dmg: 0,
+            defense: 50,
+            attack_rating_pct: 0,
+            durability: 25,
+            max_durability: 25,
+            width: 2,
+            height: 3,
+            grid_x: 0,
+            grid_y: 0,
+            grid_tab: 0,
+            count: 1,
+            price: 100,
+            base_price: 100,
+            icon: "a.spr".into(),
+            magic: Vec::new(),
+            magic_times: Vec::new(),
+            gold_id: 0,
+            enchase_slots: 0,
+            gold_set_id: 0,
+            gold_set_total: 0,
+            magic_level_sum: 0,
+        };
+        {
+            let mut inv = c.world.resource_mut::<InventoryState>();
+            inv.equipped[3] = Some(armor(1, "Áo Đang Mặc"));
+            inv.bag.push(armor(2, "Áo Trong Túi"));
+            inv.hovered = Some(InvSlotRef::Bag(0));
+        }
+        c.world.resource_mut::<UiPointerState>().top_surface = Some(UiSurfaceKind::InventoryPanel);
+        c.world.resource_mut::<UiPointerState>().cursor_logical = Some(Vec2::new(650.0, 200.0));
+        c.schedule.run(&mut c.world);
+
+        let main_display = c.world.query_filtered::<&Node, With<ItemHoverPanel>>().single(&c.world).unwrap().display;
+        let cmp_display = c.world.query_filtered::<&Node, With<CompareHoverPanel>>().single(&c.world).unwrap().display;
+        assert_eq!(main_display, Display::Flex);
+        assert_eq!(cmp_display, Display::Flex);
+        let texts: Vec<String> = c.world.query::<&BitmapText>().iter(&c.world).map(|t| t.text.clone()).collect();
+        assert!(texts.iter().any(|t| t == "[Đang trang bị]"));
+        assert!(texts.iter().any(|t| t == "Áo Đang Mặc"));
+        assert!(texts.iter().any(|t| t == "Áo Trong Túi"));
+
+        // Hovering the worn slot itself hides the compare panel.
+        c.world.resource_mut::<InventoryState>().hovered = Some(InvSlotRef::Equip(3));
+        c.schedule.run(&mut c.world);
+        let cmp_node = c.world.query_filtered::<&Node, With<CompareHoverPanel>>().single(&c.world).unwrap();
+        assert_eq!(cmp_node.display, Display::None);
     }
 
     #[test]
@@ -1400,6 +1603,7 @@ mod tests {
             world.init_resource::<SkillTexts>();
             world.init_resource::<SkillLevelCache>();
             world.init_resource::<Assets<Image>>();
+            world.init_resource::<crate::ui_kit::ItemIconCache>();
             for side in [SkillSlotSide::Left, SkillSlotSide::Right] {
                 world.spawn(HudBtn::new(crate::hud_ui::PanelKind::Always, HudBtnAction::OpenSkillPicker(side)));
             }

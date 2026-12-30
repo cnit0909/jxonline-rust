@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
@@ -15,6 +15,7 @@ use crate::hud_ui::{
 };
 use crate::module::{add_lines, ClientSet, EnterGame, LeaveGame, ModuleLines, ServerLine};
 use crate::ui::{load_spr_frame, load_spr_frames, Ini, Rect4};
+use crate::ui_kit::{hit_test, hit_test_opt, wheel_line_delta};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
 use jx_data::quest_coord::{self, Waypoint};
@@ -1096,6 +1097,7 @@ fn update_quest_input(
     dialog: Res<DialogState>,
     mut minimap: ResMut<MinimapState>,
     mut chat: ResMut<crate::chat_ui::ChatState>,
+    kb_focus: Option<Res<crate::ui_kit::UiKeyboardFocus>>,
     mut actions: ResMut<HudActions>,
     mut state: ResMut<QuestJournalState>,
     mut ui_pointer: ResMut<UiPointerState>,
@@ -1113,7 +1115,10 @@ fn update_quest_input(
         return;
     }
 
-    let allow_keys = !chat.typing && !minimap.blocks_keyboard() && ui_pointer.active_modal.is_none();
+    let allow_keys = !chat.typing
+        && !minimap.blocks_keyboard()
+        && !kb_focus.as_deref().is_some_and(|k| k.is_blocked())
+        && ui_pointer.active_modal.is_none();
     if (allow_keys && hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleQuests)) || std::mem::take(&mut actions.toggle_quests) {
         state.open = !state.open;
         if state.open {
@@ -1140,16 +1145,13 @@ fn update_quest_input(
     if let Some(pt) = phys_cursor {
         let over_vp = vp_q
             .iter()
-            .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+            .any(|(cn, tf)| hit_test(cn, tf, pt));
         if over_vp {
             let vp_h = vp_q.iter().next().map(|(cn, _)| cn.size.y).unwrap_or(233.0);
             let body_h = body_q.iter().next().map(|cn| cn.size.y).unwrap_or(0.0);
             let max_scroll = (body_h - vp_h).max(0.0);
-            for ev in wheel.read() {
-                let dy = match ev.unit {
-                    MouseScrollUnit::Line => ev.y * 24.0,
-                    MouseScrollUnit::Pixel => ev.y,
-                };
+            let dy = wheel_line_delta(&mut wheel) * 24.0;
+            if dy.abs() > f32::EPSILON {
                 state.scroll_y = (state.scroll_y - dy).clamp(0.0, max_scroll);
             }
         }
@@ -1162,11 +1164,9 @@ fn update_quest_input(
     let allow_press = start_press && ui_pointer.allows_left(UiSurfaceKind::QuestPanel);
     let release_anywhere = mouse.just_released(MouseButton::Left);
     let over_viewport =
-        phys_cursor.is_some_and(|pt| vp_q.iter().any(|(cn, tf)| cn.contains_point(*tf, pt)));
+        phys_cursor.is_some_and(|pt| vp_q.iter().any(|(cn, tf)| hit_test(cn, tf, pt)));
     for (mut target, cn, tf, mut bg) in &mut coords.buttons {
-        let hot = over_viewport
-            && cn.size.x > 0.0
-            && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
+        let hot = over_viewport && hit_test_opt(phys_cursor, cn, tf);
         let same = target.world == Some(coords.world.current_world);
         if hot && !target.was_hot {
             audio.play_ui(UiSound::OverOutgameBtn);
@@ -1217,7 +1217,7 @@ fn update_quest_input(
             continue;
         }
 
-        let hot = cn.size.x > 0.0 && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
+        let hot = hit_test_opt(phys_cursor, cn, tf);
         if hot && !btn.was_hot {
             audio.play_ui(UiSound::OverOutgameBtn);
         }
@@ -1802,13 +1802,10 @@ pub fn update_quest_tracker_input(
         if let Some(pt) = phys_cursor {
             let over_panel = panel_q
                 .iter()
-                .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt));
+                .any(|(cn, tf)| hit_test(cn, tf, pt));
             if over_panel {
-                for ev in wheel.read() {
-                    let dy = match ev.unit {
-                        MouseScrollUnit::Line => ev.y * TRK_SCROLL_STEP * 3.0,
-                        MouseScrollUnit::Pixel => ev.y,
-                    };
+                let dy = wheel_line_delta(&mut wheel) * TRK_SCROLL_STEP * 3.0;
+                if dy.abs() > f32::EPSILON {
                     state.tracker_scroll_y = (state.tracker_scroll_y - dy).clamp(0.0, max_scroll);
                 }
             }
@@ -1824,9 +1821,7 @@ pub fn update_quest_tracker_input(
         && ui_pointer.allows_left(UiSurfaceKind::QuestTracker);
 
     for (mut btn, cn, tf, bg_opt, border_opt, children_opt) in &mut btn_q {
-        let hot = allow_click
-            && cn.size.x > 0.0
-            && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
+        let hot = allow_click && hit_test_opt(phys_cursor, cn, tf);
         if hot && !btn.was_hot {
             audio.play_ui(UiSound::OverOutgameBtn);
         }

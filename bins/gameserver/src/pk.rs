@@ -443,7 +443,7 @@ pub fn splash(
                 && r.stats.fight_state != 0
                 && relation(attacker, r, k) == Relation::Enemy
         })
-        .filter(|(_, r)| crate::combat::in_skill_cells((center.x, center.y), (r.x, r.y), cells))
+        .filter(|(_, r)| crate::combat::in_missile_damage_cells((center.x, center.y), (r.x, r.y), cells, false))
         .map(|(k, r)| (scene_dist(r.x, r.y, center.x, center.y), k.clone()))
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));

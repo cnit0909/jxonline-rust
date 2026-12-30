@@ -453,12 +453,18 @@ impl Default for GoldenBossConfig {
 }
 
 /// Faction/build preset driving skill priority and bot role (SHXT <= 9x skills).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ArchetypeConfig {
     pub id: String,
     pub faction: String,
     #[serde(default)]
     pub skill_priority: Vec<u16>,
+    #[serde(default)]
+    pub buff_skills: Vec<u16>,
+    #[serde(default)]
+    pub aura_skills: Vec<u16>,
+    #[serde(default)]
+    pub auto: Option<jx_auto::AutoConfig>,
     #[serde(default = "default_role_dps")]
     pub role: String,
 }

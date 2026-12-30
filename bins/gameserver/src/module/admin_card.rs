@@ -116,11 +116,16 @@ impl ServerModule for AdminCardModule {
     }
 
     fn commands(&self) -> &'static [&'static str] {
-        &["dlg_number"]
+        &["dlg_number", "test_tool"]
     }
 
     /// `dlg_number <n>`: the number that the card asked for.
+    /// `test_tool <action> [args...]`: direct command backend for `Công cụ thử` UI,
+    /// gated by `JX_ADMIN_CARD_ACCOUNTS` (`is_admin`).
     fn command(&self, world: &World, call: &Call) -> String {
+        if call.name == "test_tool" {
+            return handle_test_tool(world, call);
+        }
         let number = call.args.first().and_then(|v| v.parse::<i32>().ok());
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(record) = accounts.get_mut(call.account) else {
@@ -148,11 +153,13 @@ impl ServerModule for AdminCardModule {
         reply
     }
 
-    fn on_enter(&self, world: &World, role: &mut Role, account: &str) -> bool {
+    fn on_enter(&self, _world: &World, role: &mut Role, _account: &str) -> bool {
         if matches!(&role.dialog, Some(ActiveDialog::Module(dialog)) if dialog.module == ID) {
             role.dialog = None;
         }
-        issue(role, world, account)
+        // Replaced by the in-game `Công cụ thử` panel (`test_tool` command).
+        // `issue()` remains available for explicit callers/tests.
+        false
     }
 
     fn use_item(&self, world: &World, role: &mut Role, account: &str, item: &ItemInstance, active: bool) -> Option<String> {
@@ -1129,6 +1136,108 @@ fn grant(role: &mut Role, world: &World, action: Action) -> (String, bool) {
         ),
         true,
     )
+}
+
+/// Direct command endpoint for the in-game `Công cụ thử` panel.
+/// Gated by `JX_ADMIN_CARD_ACCOUNTS` (`is_admin`) and SHXT-capped at skill 90.
+fn handle_test_tool(world: &World, call: &Call) -> String {
+    if !is_admin(&world.modules, call.account) {
+        return "fail admin_card_denied\n".to_string();
+    }
+    let Some(action) = call.args.first().copied() else {
+        return "fail test_tool_usage\n".to_string();
+    };
+    let arg_i32 = |idx: usize| call.args.get(idx).and_then(|v| v.parse::<i32>().ok());
+    let arg_usize = |idx: usize| call.args.get(idx).and_then(|v| v.parse::<usize>().ok());
+
+    let mut accounts = world.accounts.lock().expect("accounts");
+    let Some(record) = accounts.get_mut(call.account) else {
+        return "fail enter first\n".to_string();
+    };
+    if record.active_session != Some(call.session) {
+        return "fail admin_card_denied\n".to_string();
+    }
+    let Some(role) = record.role.as_mut() else {
+        return "fail enter first\n".to_string();
+    };
+
+    let mut changed = false;
+    let mut global_news: Option<String> = None;
+    let reply = match action {
+        "level" => {
+            let lv = arg_i32(1).unwrap_or(role.stats.level).clamp(1, 200);
+            let (msg, ch) = set_level(role, world, lv);
+            changed = ch;
+            msg
+        }
+        "exp" => {
+            let n = arg_i32(1).unwrap_or(0).clamp(0, 100_000_000);
+            if n > 0 {
+                role.stats.exp = role.stats.exp.saturating_add(n);
+                changed = true;
+            }
+            format!("ok test_tool exp +{n}\n")
+        }
+        "silver" => {
+            let van = arg_i32(1).unwrap_or(10).clamp(1, 100_000);
+            let (msg, ch) = give(role, world, Points::Van, van);
+            changed = ch;
+            msg
+        }
+        "heal" => {
+            role.stats.life = role.stats.life_max;
+            role.stats.mana = role.stats.mana_max;
+            changed = true;
+            "ok test_tool heal\n".to_string()
+        }
+        "faction" => match arg_usize(1).filter(|&i| i < FACTIONS.len()) {
+            Some(idx) => {
+                let (msg, ch) = switch_faction(role, world, idx);
+                changed = ch;
+                msg
+            }
+            None => "fail test_tool_faction\n".to_string(),
+        },
+        "skills_max" => {
+            let (msg, ch) = unlock_all_skills(role, world);
+            changed = ch;
+            msg
+        }
+        "skills_reset" => {
+            let (msg, ch) = reset_skills(role, world);
+            changed = ch;
+            msg
+        }
+        "skills_90" => {
+            // SHXT scope: strictly cap at skill 90 (never 120/150).
+            let (msg, ch) = learn(role, world, false, true);
+            changed = ch;
+            msg
+        }
+        "gold_set" => match arg_usize(1).and_then(|i| GOLD_SETS.get(i)).copied() {
+            Some((_, set_id)) => {
+                let (msg, ch) = grant(role, world, Action::Gold(set_id));
+                changed = ch;
+                msg
+            }
+            None => "fail test_tool_gold_set\n".to_string(),
+        },
+        "boss" => {
+            let (msg, ch, news) = spawn_gold_boss(role, world, BossTier::Small, None);
+            changed = ch;
+            global_news = news;
+            msg
+        }
+        _ => "fail test_tool_unknown\n".to_string(),
+    };
+    drop(accounts);
+    if let Some(news) = global_news {
+        broadcast_global_news(world, &news);
+    }
+    if changed {
+        save_account_snapshot(world, call.account);
+    }
+    reply
 }
 
 #[cfg(test)]

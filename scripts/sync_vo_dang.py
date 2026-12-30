@@ -137,6 +137,13 @@ def edit_scripts(server: Path) -> int:
         rb"\1",
         b"AddMagic(365,1)",
     )
+    n += edit(
+        server,
+        SKILLS_TABLE,
+        rb"(\bwudang\s*=\s*\{.*?\n\s*\[9\]\s*=\s*\{365,\s*368),\s*716(\})",
+        rb"\1\2",
+        b"{365,368}",
+    )
     # Bỏ lựa chọn "Nhiệm vụ kỹ năng cấp 150" của Chu Vân Tuyền.
     n += edit(server, ZHOU, rb"[^\n]*AddOptEntry\([^\n]*dailog150skill\)[^\n]*\n", b"", b"org_dailog)")
     return n

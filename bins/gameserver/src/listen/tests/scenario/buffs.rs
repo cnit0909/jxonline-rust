@@ -112,6 +112,493 @@ fn scenario_active_buffs_shaolin_gaibang_kunlun_306_320_335_338() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_ally_targeting_and_sect_buff_rules_306_320_335_338() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new(
+        "Buff chủ động & thi triển lên đồng đội (@id): #306, #320, #335, #338",
+    );
+
+    let caster_id = sc.spawn_player(PlayerCfg {
+        faction: "昆仑派",
+        series: 4,
+        camp: 1,
+        pk_mode: 1,
+        team_id: 88,
+        fight_state: 1,
+        x: 1000,
+        y: 1000,
+        life: 5_000,
+        mana: 10_000,
+        weapon_particular: Some(1), // Đao (cần cho 178)
+        skills: vec![
+            (15, 20),
+            (16, 20),
+            (93, 20),
+            (124, 20),
+            (130, 20),
+            (171, 20),
+            (173, 20),
+            (178, 20),
+            (269, 20),
+            (273, 20),
+            (277, 20),
+            (80, 20), // skill công nội công (không yêu cầu vũ khí) không phải buff
+        ],
+        ..PlayerCfg::new("caster", "Caster")
+    });
+    let _ = caster_id;
+
+    // Đồng minh mục tiêu chính ở 220 px (trong tầm cast 400/440, ngoài DmgRange 3 ô = 96 px từ caster).
+    let ally_id = sc.spawn_player(PlayerCfg {
+        faction: "丐帮",
+        series: 3,
+        camp: 1,
+        pk_mode: 0,
+        team_id: 88,
+        fight_state: 1,
+        x: 1220,
+        y: 1000,
+        life: 2_000,
+        mana: 5_000,
+        weapon_particular: Some(1), // Đao
+        ..PlayerCfg::new("ally", "DongDoi")
+    });
+    // Đồng minh đứng cạnh ally (cách ally 64 px <= 3 ô = 96 px) để phân biệt AoE 171/173 vs đơn mục tiêu 178/124.
+    let _ally_near_id = sc.spawn_player(PlayerCfg {
+        faction: "峨嵋派",
+        series: 2,
+        camp: 1,
+        pk_mode: 0,
+        team_id: 88,
+        fight_state: 1,
+        x: 1284,
+        y: 1000,
+        life: 2_000,
+        mana: 5_000,
+        ..PlayerCfg::new("ally_near", "DongDoiGan")
+    });
+    // Đồng minh ngoài tầm 3 ô của ally (cách ally 160 px > 96 px) và cũng ngoài tầm 440 px của caster (1500 px).
+    let ally_far_id = sc.spawn_player(PlayerCfg {
+        faction: "峨嵋派",
+        series: 2,
+        camp: 1,
+        pk_mode: 0,
+        team_id: 88,
+        fight_state: 1,
+        x: 1500,
+        y: 1000,
+        life: 2_000,
+        mana: 5_000,
+        ..PlayerCfg::new("ally_far", "DongDoiXa")
+    });
+    // Kẻ địch đứng trong tầm cast (cách caster 100 px).
+    let enemy_id = sc.spawn_player(PlayerCfg {
+        faction: "天忍教",
+        series: 3,
+        camp: 2,
+        pk_mode: 1,
+        team_id: 0,
+        fight_state: 1,
+        x: 1100,
+        y: 1000,
+        life: 2_000,
+        mana: 5_000,
+        ..PlayerCfg::new("enemy", "KeDich")
+    });
+    for acct in ["caster", "ally", "ally_near", "ally_far", "enemy"] {
+        sc.with_role_mut(acct, |r| {
+            r.stats.life_max = 10_000;
+            r.stats.life = 2_000;
+        });
+    }
+
+    let has_state = |sc: &ScenarioWorld, acct: &str, sid: u16| {
+        sc.world.accounts.lock().unwrap()[acct]
+            .role
+            .as_ref()
+            .unwrap()
+            .stats
+            .skill_states
+            .iter()
+            .any(|s| s.skill_id == sid && s.remaining_frames > 0)
+    };
+    let clear_all_states = |sc: &mut ScenarioWorld| {
+        for acct in ["caster", "ally", "ally_near", "ally_far", "enemy"] {
+            sc.with_role_mut(acct, |r| {
+                r.stats.skill_states.clear();
+                r.stats.aura_bonuses.clear();
+                r.stats.recalc_equip_bonuses(&sc.world.player_tables);
+                r.stats.mana = 10_000;
+                r.reset_action_timers();
+            });
+        }
+    };
+
+    // 1. `cast 93 @<ally_id>`: hồi máu theo lifereplenish_v cho ally (+ ally_near trong 5 ô quanh ally),
+    // từ chối enemy & quá tầm (>400 px) mà không tốn mana/timer.
+    {
+        clear_all_states(&mut sc);
+        let out_en = sc.exec("caster", &format!("cast 93 @{enemy_id}"));
+        let mp_after_en = sc.role_snapshot("caster").1;
+        let out_far = sc.exec("caster", &format!("cast 93 @{ally_far_id}"));
+        let mp_after_far = sc.role_snapshot("caster").1;
+        let out_ok = sc.exec("caster", &format!("cast 93 @{ally_id}"));
+        let start = sc.world.frames.load(Ordering::Relaxed);
+        {
+            let mut accounts = sc.world.accounts.lock().unwrap();
+            for acct in ["caster", "ally", "ally_near", "ally_far", "enemy"] {
+                if let Some(role) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) {
+                    for now in start + 1..=start + 60 {
+                        tick_life_replenish(role, now);
+                    }
+                }
+            }
+        }
+        sc.world.frames.store(start + 60, Ordering::Relaxed);
+        let (hp_c, hp_a, hp_an, hp_af, hp_e) = (
+            sc.role_snapshot("caster").0,
+            sc.role_snapshot("ally").0,
+            sc.role_snapshot("ally_near").0,
+            sc.role_snapshot("ally_far").0,
+            sc.role_snapshot("enemy").0,
+        );
+        // caster cách ally 220 px > 5 ô (160 px), ally_near cách ally 64 px <= 5 ô -> chỉ ally & ally_near được hồi!
+        let ok = out_en.contains("fail invalid_target")
+            && mp_after_en == 10_000
+            && out_far.contains("fail too_far")
+            && mp_after_far == 10_000
+            && out_ok.contains("ok cast 93")
+            && hp_a == 5_000
+            && hp_an == 5_000
+            && hp_c == 2_000
+            && hp_af == 2_000
+            && hp_e == 2_000;
+        report.record(
+            "93 `cast 93 @<ally>` hồi lifereplenish_v theo tâm mục tiêu (5 ô), từ chối địch/quá tầm không tốn mana",
+            "ally=5000, ally_near=5000, caster=2000, far=2000, enemy=2000",
+            format!("hp=(c={hp_c}, a={hp_a}, an={hp_an}, af={hp_af}, e={hp_e}), mp_fail=({mp_after_en},{mp_after_far})"),
+            ok,
+            out_ok,
+        );
+    }
+
+    // 2. #338 Côn Lôn 171 (Thanh Phong Phù) & 173 (Thiên Thanh Địa Trọc):
+    // - 171: fastwalkrun_p = 22% (lv1) / 60% (lv20), không hồi HP.
+    // - 173: 4 dòng kháng (rphy/rcold/rfire/rlight) trước, trong và sau buff.
+    // - `cast 171/173 @<ally>`: áp cho ally + ally_near trong 3 ô (96 px), không tới caster (220 px) / far / enemy.
+    {
+        clear_all_states(&mut sc);
+        let s171 = sc.world.player_tables.skill_def(171).unwrap();
+        let spd1 = crate::aura::extract_timed_bonus_from_attrs(&skill_attribs(&sc.world, s171, 1)).0.speed_pct;
+        let spd20 = crate::aura::extract_timed_bonus_from_attrs(&skill_attribs(&sc.world, s171, 20)).0.speed_pct;
+        let out_en = sc.exec("caster", &format!("cast 171 @{enemy_id}"));
+        let out_far = sc.exec("caster", &format!("cast 171 @{ally_far_id}"));
+        let out_ok = sc.exec("caster", &format!("cast 171 @{ally_id}"));
+        let ok = spd1 == 22
+            && spd20 == 60
+            && out_en.contains("fail invalid_target")
+            && out_far.contains("fail too_far")
+            && out_ok.contains("ok cast 171")
+            && has_state(&sc, "ally", 171)
+            && has_state(&sc, "ally_near", 171)
+            && !has_state(&sc, "caster", 171)
+            && !has_state(&sc, "ally_far", 171)
+            && !has_state(&sc, "enemy", 171);
+        report.record(
+            "171 Thanh Phong Phù: 22/60% ở lv 1/20, `cast 171 @<ally>` vùng 3 ô quanh mục tiêu, chặn địch/quá tầm",
+            "spd=22/60, ally=true, ally_near=true, caster/far/enemy=false",
+            format!(
+                "spd={spd1}/{spd20}, states=(a={}, an={}, c={}, af={}, e={})",
+                has_state(&sc, "ally", 171),
+                has_state(&sc, "ally_near", 171),
+                has_state(&sc, "caster", 171),
+                has_state(&sc, "ally_far", 171),
+                has_state(&sc, "enemy", 171),
+            ),
+            ok,
+            out_ok,
+        );
+
+        // 173: 4 dòng kháng trước / trong / sau khi hết hạn.
+        clear_all_states(&mut sc);
+        let res_of = |sc: &ScenarioWorld, acct: &str| {
+            let accounts = sc.world.accounts.lock().unwrap();
+            let st = &accounts[acct].role.as_ref().unwrap().stats;
+            let eb = st.compute_equip_bonuses();
+            (eb.rphy, eb.rcold, eb.rfire, eb.rlight)
+        };
+        let before = res_of(&sc, "ally");
+        let out_en173 = sc.exec("caster", &format!("cast 173 @{enemy_id}"));
+        let out_far173 = sc.exec("caster", &format!("cast 173 @{ally_far_id}"));
+        let out_173 = sc.exec("caster", &format!("cast 173 @{ally_id}"));
+        let during = res_of(&sc, "ally");
+        // Hết hạn buff 173 trên ally -> 4 dòng kháng trở lại giá trị ban đầu.
+        sc.with_role_mut("ally", |r| {
+            for s in &mut r.stats.skill_states {
+                s.remaining_frames = 1;
+            }
+            r.stats.tick_skill_states();
+            r.stats.recalc_equip_bonuses(&sc.world.player_tables);
+        });
+        let after = res_of(&sc, "ally");
+        let ok_173 = out_en173.contains("fail invalid_target")
+            && out_far173.contains("fail too_far")
+            && out_173.contains("ok cast 173")
+            && has_state(&sc, "ally_near", 173)
+            && !has_state(&sc, "caster", 173)
+            && during == (before.0 + 28, before.1 + 32, before.2 + 28, before.3 + 32)
+            && after == before;
+        report.record(
+            "173 Thiên Thanh Địa Trọc: 4 kháng (+28/+32/+28/+32) trước/trong/sau buff & vùng 3 ô quanh @ally",
+            format!("during=({},{},{},{}), after={before:?}", before.0 + 28, before.1 + 32, before.2 + 28, before.3 + 32),
+            format!("before={before:?}, during={during:?}, after={after:?}"),
+            ok_173,
+            out_173,
+        );
+    }
+
+    // 3. #338 Côn Lôn 178 (Nhất Khí Tam Thanh): đơn mục tiêu (`CastInitiativeSkill`),
+    // chỉ cộng vật lý khi mục tiêu cầm đao (w=1), đổi sang kiếm/tay không thì mất thưởng; từ chối địch/quá tầm.
+    {
+        clear_all_states(&mut sc);
+        let dmg_of = |sc: &ScenarioWorld, acct: &str| {
+            let accounts = sc.world.accounts.lock().unwrap();
+            let st = &accounts[acct].role.as_ref().unwrap().stats;
+            (st.damage_min(), st.damage_max())
+        };
+        let blade_before = dmg_of(&sc, "ally");
+        let out_en = sc.exec("caster", &format!("cast 178 @{enemy_id}"));
+        let out_far = sc.exec("caster", &format!("cast 178 @{ally_far_id}"));
+        let out_178 = sc.exec("caster", &format!("cast 178 @{ally_id}"));
+        let blade_during = dmg_of(&sc, "ally");
+        // Đổi vũ khí của ally sang kiếm (0) -> không khớp w=1 -> damage trở về ngang mức không buff.
+        sc.with_role_mut("ally", |r| {
+            if let Some(w) = r.stats.equipped[2].as_mut() {
+                w.particular = 0;
+            }
+            r.stats.recalc_equip_bonuses(&sc.world.player_tables);
+        });
+        let sword_during = dmg_of(&sc, "ally");
+        // Khôi phục đao cho ally.
+        sc.with_role_mut("ally", |r| {
+            if let Some(w) = r.stats.equipped[2].as_mut() {
+                w.particular = 1;
+            }
+            r.stats.recalc_equip_bonuses(&sc.world.player_tables);
+        });
+        let ok_178 = out_en.contains("fail invalid_target")
+            && out_far.contains("fail too_far")
+            && out_178.contains("ok cast 178")
+            && has_state(&sc, "ally", 178)
+            && !has_state(&sc, "ally_near", 178)
+            && !has_state(&sc, "caster", 178)
+            && blade_during.0 > blade_before.0
+            && sword_during == blade_before;
+        report.record(
+            "178 Nhất Khí Tam Thanh: đơn mục tiêu @ally, chỉ tăng sát thương khi cầm đao (w=1), không lan bystander",
+            format!("blade_during>{blade_before:?}, sword_during=={blade_before:?}, ally_near=false"),
+            format!(
+                "blade={blade_before:?}->{blade_during:?}, sword={sword_during:?}, an={}",
+                has_state(&sc, "ally_near", 178)
+            ),
+            ok_178,
+            out_178,
+        );
+    }
+
+    // 4. #335 Cái Bang 124 (đổi bổng/kiếm/tay không), 277 (9/66% tốc chạy), 130 (chí mạng trước/trong/sau).
+    {
+        clear_all_states(&mut sc);
+        let s277 = sc.world.player_tables.skill_def(277).unwrap();
+        let w1 = crate::aura::extract_timed_bonus_from_attrs(&skill_attribs(&sc.world, s277, 1)).0.speed_pct;
+        let w20 = crate::aura::extract_timed_bonus_from_attrs(&skill_attribs(&sc.world, s277, 20)).0.speed_pct;
+        // 124 trên caster với bổng (2), kiếm (0), tay không (None).
+        sc.with_role_mut("caster", |r| {
+            if let Some(w) = r.stats.equipped[2].as_mut() {
+                w.particular = 2; // Bổng
+            }
+            r.stats.recalc_equip_bonuses(&sc.world.player_tables);
+        });
+        let staff_before = sc.world.accounts.lock().unwrap()["caster"].role.as_ref().unwrap().stats.damage_min();
+        let out_124 = sc.exec("caster", "cast 124");
+        let staff_during = sc.world.accounts.lock().unwrap()["caster"].role.as_ref().unwrap().stats.damage_min();
+        sc.with_role_mut("caster", |r| {
+            if let Some(w) = r.stats.equipped[2].as_mut() {
+                w.particular = 0; // Kiếm
+            }
+            r.stats.recalc_equip_bonuses(&sc.world.player_tables);
+        });
+        let sword_124 = sc.world.accounts.lock().unwrap()["caster"].role.as_ref().unwrap().stats.damage_min();
+        let saved_weapon = sc.world.accounts.lock().unwrap().get_mut("caster").unwrap().role.as_mut().unwrap().stats.equipped[2].take();
+        sc.with_role_mut("caster", |r| r.stats.recalc_equip_bonuses(&sc.world.player_tables));
+        let unarmed_124_pct = sc.world.accounts.lock().unwrap()["caster"].role.as_ref().unwrap().stats.compute_equip_bonuses().dmg_pct;
+        sc.with_role_mut("caster", |r| {
+            r.stats.equipped[2] = saved_weapon;
+            if let Some(w) = r.stats.equipped[2].as_mut() {
+                w.particular = 1;
+            }
+            r.stats.recalc_equip_bonuses(&sc.world.player_tables);
+        });
+        // 130 chí mạng trước / trong / sau buff.
+        let ds_before = sc.world.accounts.lock().unwrap()["caster"].role.as_ref().unwrap().stats.compute_equip_bonuses().deadly_strike;
+        sc.with_role_mut("caster", |r| r.reset_action_timers());
+        let out_130 = sc.exec("caster", "cast 130");
+        let ds_during = sc.world.accounts.lock().unwrap()["caster"].role.as_ref().unwrap().stats.compute_equip_bonuses().deadly_strike;
+        sc.with_role_mut("caster", |r| {
+            for s in &mut r.stats.skill_states {
+                s.remaining_frames = 1;
+            }
+            r.stats.tick_skill_states();
+            r.stats.recalc_equip_bonuses(&sc.world.player_tables);
+        });
+        let ds_after = sc.world.accounts.lock().unwrap()["caster"].role.as_ref().unwrap().stats.compute_equip_bonuses().deadly_strike;
+        let ok_gb = w1 == 9
+            && w20 == 66
+            && out_124.contains("ok cast 124")
+            && staff_during > staff_before
+            && sword_124 == staff_before
+            && unarmed_124_pct == 0
+            && out_130.contains("ok cast 130")
+            && ds_during == ds_before + 30
+            && ds_after == ds_before;
+        report.record(
+            "Cái Bang 124 (bổng/kiếm/tay không), 277 (9/66% tốc chạy), 130 (chí mạng trước/trong/sau)",
+            format!("277=9/66, staff>{staff_before}, sword=={staff_before}, unarmed_pct=0, 130_ds={ds_before}->{}+30->{ds_before}", ds_before),
+            format!("277={w1}/{w20}, staff={staff_before}->{staff_during}, sword={sword_124}, unarmed_pct={unarmed_124_pct}, 130_ds={ds_before}->{ds_during}->{ds_after}"),
+            ok_gb,
+            out_130,
+        );
+    }
+
+    // 5. #320 Thiếu Lâm 15 (ar/def/120s-180s), 273 & 16 sát thương trước / trong / sau buff.
+    {
+        clear_all_states(&mut sc);
+        let s15 = sc.world.player_tables.skill_def(15).unwrap();
+        let (b15_1, f15_1) = crate::aura::extract_timed_bonus_from_attrs(&skill_attribs(&sc.world, s15, 1));
+        let (b15_20, f15_20) = crate::aura::extract_timed_bonus_from_attrs(&skill_attribs(&sc.world, s15, 20));
+        let dmg_before = sc.world.accounts.lock().unwrap()["caster"].role.as_ref().unwrap().stats.damage_min();
+        let out_273 = sc.exec("caster", "cast 273");
+        let dmg_during = sc.world.accounts.lock().unwrap()["caster"].role.as_ref().unwrap().stats.damage_min();
+        sc.with_role_mut("caster", |r| {
+            for s in &mut r.stats.skill_states {
+                s.remaining_frames = 1;
+            }
+            r.stats.tick_skill_states();
+            r.stats.recalc_equip_bonuses(&sc.world.player_tables);
+        });
+        let dmg_after = sc.world.accounts.lock().unwrap()["caster"].role.as_ref().unwrap().stats.damage_min();
+        let ok_sl = b15_1.ar_pct == 28
+            && b15_1.add_def == 25
+            && f15_1 == 18 * 120
+            && b15_20.ar_pct == 275
+            && b15_20.add_def == 800
+            && f15_20 == 18 * 180
+            && out_273.contains("ok cast 273")
+            && dmg_during > dmg_before
+            && dmg_after == dmg_before;
+        report.record(
+            "Thiếu Lâm 15 (ar 28/275, def 25/800, 120/180s) & 273 sát thương trước/trong/sau buff",
+            format!("15=(28/25/2160, 275/800/3240), 273_dmg>{dmg_before}->{dmg_before}"),
+            format!(
+                "15=({}/{}/{}, {}/{}/{}), 273_dmg={dmg_before}->{dmg_during}->{dmg_after}",
+                b15_1.ar_pct, b15_1.add_def, f15_1, b15_20.ar_pct, b15_20.add_def, f15_20
+            ),
+            ok_sl,
+            out_273,
+        );
+    }
+
+    // 6. #306 Bảo vệ ghi đè cấp thấp, hết mana, cooldown, skill không hỗ trợ/thiếu Lua, 269 hồi quy.
+    {
+        clear_all_states(&mut sc);
+        // 6a. Cast 171 lv 20 -> ghi nhận speed_pct=60; hạ cấp học xuống lv 5 rồi cast lại -> bonus vẫn 60!
+        let _ = sc.exec("caster", "cast 171");
+        let spd_hi = sc.world.accounts.lock().unwrap()["caster"]
+            .role
+            .as_ref()
+            .unwrap()
+            .stats
+            .aura_bonuses
+            .iter()
+            .find(|(id, _)| *id == 171)
+            .map(|(_, b)| b.speed_pct)
+            .unwrap_or(0);
+        sc.with_role_mut("caster", |r| {
+            r.stats.learn_magic(171, 5);
+            r.reset_action_timers();
+        });
+        let _ = sc.exec("caster", "cast 171");
+        let spd_after_lo = sc.world.accounts.lock().unwrap()["caster"]
+            .role
+            .as_ref()
+            .unwrap()
+            .stats
+            .aura_bonuses
+            .iter()
+            .find(|(id, _)| *id == 171)
+            .map(|(_, b)| b.speed_pct)
+            .unwrap_or(0);
+        // 6b. Cooldown / action lock & hết mana.
+        let out_cd = sc.exec("caster", "cast 171");
+        sc.with_role_mut("caster", |r| {
+            r.stats.mana = 0;
+            r.reset_action_timers();
+        });
+        let out_mana = sc.exec("caster", "cast 171");
+        // 6c. Skill không phải buff hỗ trợ (`cast 80` không tọa độ) -> fail unsupported_skill, không trừ mana.
+        sc.with_role_mut("caster", |r| {
+            r.stats.mana = 500;
+            r.reset_action_timers();
+        });
+        let out_unsup = sc.exec("caster", "cast 80");
+        let mp_unsup = sc.role_snapshot("caster").1;
+        // 6d. Hồi quy 269 (Băng Tâm Trái Ảnh) dùng LifeReplenish.
+        sc.with_role_mut("caster", |r| {
+            r.stats.life = 2_000;
+            r.stats.mana = 5_000;
+            r.reset_action_timers();
+        });
+        let out_269 = sc.exec("caster", "cast 269");
+        let start = sc.world.frames.load(Ordering::Relaxed);
+        {
+            let mut accounts = sc.world.accounts.lock().unwrap();
+            if let Some(role) = accounts.get_mut("caster").and_then(|a| a.role.as_mut()) {
+                for now in start + 1..=start + 40 {
+                    tick_life_replenish(role, now);
+                }
+            }
+        }
+        sc.world.frames.store(start + 40, Ordering::Relaxed);
+        let hp_269 = sc.role_snapshot("caster").0;
+        let ok_306 = spd_hi == 60
+            && spd_after_lo == 60
+            && out_cd.contains("fail ")
+            && out_mana.contains("fail ")
+            && out_unsup.contains("fail unsupported_skill")
+            && mp_unsup == 500
+            && out_269.contains("ok cast 269")
+            && hp_269 > 2_000;
+        report.record(
+            "#306 cấp thấp không ghi đè, chặn cooldown/hết mana/unsupported không mất tài nguyên, hồi quy 269",
+            "spd=60->60, cd=fail, mana=fail, unsup=fail(mp=500), 269_hp>2000",
+            format!(
+                "spd={spd_hi}->{spd_after_lo}, cd={:?}, mana={:?}, unsup={:?}(mp={mp_unsup}), hp269={hp_269}",
+                out_cd.trim(),
+                out_mana.trim(),
+                out_unsup.trim()
+            ),
+            ok_306,
+            out_269,
+        );
+    }
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn scenario_special_skills_phi_toc_phao_hoa_rose() {
     let Some(sc) = ScenarioWorld::from_server_data(53) else {
         return;

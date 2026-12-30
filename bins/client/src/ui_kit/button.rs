@@ -11,7 +11,7 @@ use crate::ui_manager::{UiPointerState, UiSurfaceKind};
 use crate::Form;
 
 /// Frame handles for a 3- or 4-state SHXT button (`Up`, `Down`, `Over`, optional `Disable`).
-#[derive(Clone, Debug)]
+#[derive(Component, Clone, Debug)]
 pub struct SprButtonFrames {
     pub up: Handle<Image>,
     pub down: Handle<Image>,
@@ -42,6 +42,49 @@ impl SprButtonFrames {
             over: over_h,
             disable: disable_h,
         })
+    }
+
+    /// Load button frames directly from a [`crate::bag_layout::BtnSpec`].
+    pub fn from_btn_spec(
+        files: &Files,
+        images: &mut Assets<Image>,
+        spec: &crate::bag_layout::BtnSpec,
+    ) -> Option<Self> {
+        Self::from_spr(
+            files,
+            images,
+            spec.path,
+            spec.up,
+            spec.down,
+            spec.over.unwrap_or(spec.up),
+            spec.disable,
+        )
+    }
+
+    /// Update `img.image` to match SHXT button state priority (disabled -> checked/pressed -> hovered -> up).
+    pub fn apply(&self, img: &mut ImageNode, enabled: bool, checked: bool, hovered: bool, pressed: bool) {
+        let want = if !enabled {
+            self.disable.as_ref().unwrap_or(&self.up)
+        } else if checked || pressed {
+            &self.down
+        } else if hovered {
+            &self.over
+        } else {
+            &self.up
+        };
+        if img.image != *want {
+            img.image = want.clone();
+        }
+    }
+
+    /// Spawn a node carrying an initial `ImageNode`, `marker`, and optional [`SprButtonFrames`].
+    pub fn spawn_on<M: Bundle>(parent: &mut ChildSpawnerCommands, node: Node, frames: Option<Self>, marker: M) -> Entity {
+        let img = frames.as_ref().map(|f| ImageNode::new(f.up.clone())).unwrap_or_default();
+        let mut cmd = parent.spawn((node, img, marker));
+        if let Some(f) = frames {
+            cmd.insert(f);
+        }
+        cmd.id()
     }
 
     /// Load button frames directly from a parsed SHXT `.ini` section.

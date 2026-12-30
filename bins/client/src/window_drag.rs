@@ -12,6 +12,7 @@ use crate::hud_ui::{InGameUiState, StatusPanel};
 use crate::inv_ui::{InventoryPanel, InventoryState};
 use crate::jx_features::{ShopOverlay, ShopState};
 use crate::ktc_ui::{self, KtcCartRoot, KtcRoot};
+use crate::activity_ui::{self, ActivityPanel, ActivityUiState};
 use crate::p0_ui::{self, AutoSettingsPanelRoot, DaTauPanelRoot, P0State};
 use crate::quest_ui::{self, QuestJournalState, QuestPanel};
 use crate::rank_ui::{self, RankLayout, RankPanel, RankState};
@@ -44,6 +45,7 @@ pub enum MovableWindow {
     Quest,
     Team,
     Rank,
+    Activity,
     AutoSettings,
     DaTau,
     Enchase,
@@ -54,7 +56,7 @@ pub enum MovableWindow {
 }
 
 impl MovableWindow {
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 15;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Status,
         Self::Bag,
@@ -63,6 +65,7 @@ impl MovableWindow {
         Self::Quest,
         Self::Team,
         Self::Rank,
+        Self::Activity,
         Self::AutoSettings,
         Self::DaTau,
         Self::Enchase,
@@ -81,6 +84,7 @@ impl MovableWindow {
             Self::Quest => "Quest",
             Self::Team => "Team",
             Self::Rank => "Rank",
+            Self::Activity => "Activity",
             Self::AutoSettings => "AutoSettings",
             Self::DaTau => "DaTau",
             Self::Enchase => "Enchase",
@@ -100,6 +104,7 @@ impl MovableWindow {
             Self::Quest => UiSurfaceKind::QuestPanel,
             Self::Team => UiSurfaceKind::TeamPanel,
             Self::Rank => UiSurfaceKind::RankPanel,
+            Self::Activity => UiSurfaceKind::ActivityPanel,
             Self::AutoSettings => UiSurfaceKind::AutoSettingsPanel,
             Self::DaTau => UiSurfaceKind::DaTauPanel,
             Self::Enchase => UiSurfaceKind::EnchasePanel,
@@ -119,6 +124,7 @@ impl MovableWindow {
             Self::Quest => quest_ui::WINDOW_SIZE,
             Self::Team => Vec2::new(team_panel::PANEL_W, team_panel::PANEL_H) * team_panel::SCALE,
             Self::Rank => rank_ui::WINDOW_SIZE,
+            Self::Activity => activity_ui::WINDOW_SIZE,
             Self::AutoSettings => p0_ui::AUTO_PANEL_SIZE,
             Self::DaTau => p0_ui::DATAU_PANEL_SIZE,
             Self::Enchase => Vec2::new(enchase_ui::WINDOW.w, enchase_ui::WINDOW.h) * SCALE,
@@ -135,7 +141,7 @@ impl MovableWindow {
             Self::Status | Self::Chest | Self::Quest | Self::AutoSettings => {
                 return Vec2::new(m.left_dock_left, m.left_dock_top);
             }
-            Self::Team | Self::Rank => {
+            Self::Team | Self::Rank | Self::Activity => {
                 let sz = self.size();
                 return Vec2::new(
                     ((m.win_w - sz.x) * 0.5).floor().max(0.0),
@@ -171,6 +177,7 @@ impl MovableWindow {
             Self::Rank => {
                 return rank_layout.is_some_and(|l| l.is_bare_at(p_logical));
             }
+            Self::Activity => return activity_ui::is_bare_at(p_logical),
             Self::AutoSettings => return p0_ui::auto_is_bare_at(p_logical),
             Self::DaTau => return p0_ui::datau_is_bare_at(p_logical),
             _ => {}
@@ -209,7 +216,7 @@ impl MovableWindow {
                     || SkillBtn::ALL.into_iter().any(|b| on_btn(b.spec()))
                     || (0..skill_layout::CELLS).any(|i| inside(skill_layout::cell_rect(i)) || inside(skill_layout::plus_rect(i)))
             }
-            Self::Quest | Self::Team | Self::Rank | Self::AutoSettings | Self::DaTau => unreachable!(),
+            Self::Quest | Self::Team | Self::Rank | Self::Activity | Self::AutoSettings | Self::DaTau => unreachable!(),
         };
         !on_child
     }
@@ -366,6 +373,7 @@ pub struct DragWindowsState<'w> {
     quest: Option<Res<'w, QuestJournalState>>,
     team: Res<'w, TeamState>,
     rank: Option<Res<'w, RankState>>,
+    activity: Option<Res<'w, ActivityUiState>>,
     chat: Res<'w, ChatState>,
     rank_layout: Option<Res<'w, RankLayout>>,
 }
@@ -391,6 +399,7 @@ pub fn drag_windows(
             MovableWindow::Quest => state.quest.as_ref().is_some_and(|quest| quest.open),
             MovableWindow::Team => state.team.panel_open,
             MovableWindow::Rank => state.rank.as_ref().is_some_and(|rank| rank.open),
+            MovableWindow::Activity => state.activity.as_ref().is_some_and(|act| act.open),
             MovableWindow::AutoSettings => state.p0.auto.settings_open,
             MovableWindow::DaTau => state.p0.datau.open,
             MovableWindow::Enchase => state.p0.enchase.open,
@@ -444,6 +453,7 @@ pub fn place_windows(
             With<QuestPanel>,
             With<TeamPanelRoot>,
             With<RankPanel>,
+            With<ActivityPanel>,
             With<AutoSettingsPanelRoot>,
             With<DaTauPanelRoot>,
             With<EnchaseRoot>,
@@ -498,6 +508,9 @@ mod tests {
             let mut rank = RankState::default();
             rank.open = true;
             world.insert_resource(rank);
+            let mut activity = ActivityUiState::default();
+            activity.open = true;
+            world.insert_resource(activity);
             world.init_resource::<ChatState>();
             world.init_resource::<InventoryState>();
             world.insert_resource(ShopState { open: true, shop_id: 1, ..Default::default() });
@@ -555,7 +568,7 @@ mod tests {
             let mut c = Client::with(w);
             let others = MovableWindow::ALL.map(|o| (o, c.place(o))).into_iter().filter(|(o, _)| *o != w).collect::<Vec<_>>();
             let (start, by) = (c.place(w), Vec2::new(-200.0, 50.0));
-            let grab = if matches!(w, MovableWindow::Quest | MovableWindow::Team | MovableWindow::AutoSettings | MovableWindow::DaTau) {
+            let grab = if matches!(w, MovableWindow::Quest | MovableWindow::Team | MovableWindow::Activity | MovableWindow::AutoSettings | MovableWindow::DaTau) {
                 Vec2::new(60.0, 12.0)
             } else {
                 TITLE

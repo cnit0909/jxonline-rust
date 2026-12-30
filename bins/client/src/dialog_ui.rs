@@ -1,12 +1,13 @@
 //! The original NPC dialog window (`KUiMsgSel`) and the death/revive overlay (`bevy::ui`).
 
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
 use crate::rich_text::{self, RichLine, Slider, SliderPart};
 use crate::ui::{Ini, Rect4};
 use crate::bitmap_font::{BitmapText, UiFont};
+use crate::ui_kit::{hit_test, wheel_line_delta};
 use crate::ui_manager::{HeldClickGuard, UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::Form;
 
@@ -354,10 +355,7 @@ pub fn update_dialog_ui(
     metrics: Res<UiLayoutMetrics>,
     revive_q: Query<(&ComputedNode, &UiGlobalTransform), With<DeathReviveBtn>>,
 ) {
-    let notches: f32 = wheel
-        .read()
-        .map(|w| if w.unit == MouseScrollUnit::Line { w.y } else { w.y / 20.0 })
-        .sum();
+    let notches: f32 = wheel_line_delta(&mut wheel);
     if !f.in_game {
         dialog.hovered = None;
         dialog.revive_hovered = false;
@@ -373,7 +371,7 @@ pub fn update_dialog_ui(
             && phys_cursor.is_some_and(|pt| {
                 revive_q
                     .iter()
-                    .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
+                    .any(|(cn, tf)| hit_test(cn, tf, pt))
             });
         if rev_hot && !dialog.revive_hovered {
             audio.play_ui(UiSound::OverOutgameBtn);

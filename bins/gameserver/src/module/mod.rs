@@ -1,5 +1,6 @@
 //! Features that a pack can switch on and off. The engine knows them only through [`ServerModule`].
 
+pub(crate) mod activity_guide;
 pub(crate) mod admin_card;
 mod enchase;
 pub(crate) mod ladder;
@@ -174,6 +175,7 @@ fn all() -> Vec<Box<dyn ServerModule>> {
         Box::new(trade::TradeModule::default()),
         Box::new(enchase::EnchaseModule),
         Box::new(quest_guide::QuestGuideModule::default()),
+        Box::new(activity_guide::ActivityGuideModule::default()),
         Box::new(admin_card::AdminCardModule::default()),
         #[cfg(feature = "simbot")]
         Box::new(simbot::SimbotModule::default()),

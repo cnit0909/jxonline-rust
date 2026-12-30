@@ -1027,6 +1027,61 @@ fn run_gm_command(world: &World, caller: Option<&str>, subcmd: &str) -> String {
     };
     match op {
         "status" => host.status_line(),
+        "event" => {
+            let kind = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            let mut online: Vec<(String, i32)> = {
+                let accounts = world.accounts.lock().expect("accounts");
+                accounts
+                    .values()
+                    .filter_map(|a| a.role.as_ref())
+                    .filter(|r| r.is_simbot)
+                    .map(|r| (r.name.clone(), r.stats.level))
+                    .collect()
+            };
+            online.sort_by(|a, b| a.0.cmp(&b.0));
+            match kind.as_str() {
+                "tongkim" => {
+                    let tier = match parts.next() {
+                        None => jx_simbot::TongKimTier::Cao,
+                        Some(raw) => match jx_simbot::TongKimTier::parse(raw) {
+                            Some(t) => t,
+                            None => return "fail usage: simbot event tongkim [so|trung|cao]".to_string(),
+                        },
+                    };
+                    let plan = jx_simbot::plan_tongkim_assignments(
+                        &host.config.activities.tong_kim,
+                        0,
+                        0,
+                        &online,
+                        tier,
+                    );
+                    let tong = plan.iter().filter(|(_, s)| *s == jx_simbot::TongKimSide::Tong).count();
+                    let kim = plan.iter().filter(|(_, s)| *s == jx_simbot::TongKimSide::Kim).count();
+                    format!("ok simbot event tongkim tier={} tong={tong} kim={kim}", tier.as_str())
+                }
+                "pld" => {
+                    let names: Vec<String> = online.into_iter().map(|(n, _)| n).collect();
+                    let wave = jx_simbot::plan_pld_wave(&host.config.activities.pld, &names);
+                    format!("ok simbot event pld bots={}", wave.len())
+                }
+                "boss" => {
+                    let is_major = match parts.next().map(|s| s.to_ascii_lowercase()).as_deref() {
+                        None | Some("minor") => false,
+                        Some("major") => true,
+                        _ => return "fail usage: simbot event boss [minor|major]".to_string(),
+                    };
+                    let names: Vec<String> = online.into_iter().map(|(n, _)| n).collect();
+                    let parties = jx_simbot::plan_boss_raid_parties(
+                        &host.config.activities.golden_boss,
+                        is_major,
+                        &names,
+                    );
+                    let bots: usize = parties.iter().map(Vec::len).sum();
+                    format!("ok simbot event boss parties={} bots={bots}", parties.len())
+                }
+                _ => "fail usage: simbot event <tongkim|pld|boss>".to_string(),
+            }
+        }
         "reload" => match host.config.reload_from_path(&host.config_path) {
             Ok(()) => {
                 host.store = FileSimbotStore::new(host.config.data_dir.clone());
@@ -1285,7 +1340,7 @@ fn run_gm_command(world: &World, caller: Option<&str>, subcmd: &str) -> String {
             format!("ok simbot reset-db {}", host.status_line())
         }
         "help" => {
-            "ok simbot cmds: status reload count <N> on off say [ctx] gather [N] scatter where inspect <name> ledger scam-test <player> reset-db quest [status | log <bot> | <bot> <quest> | <bot> stop] help".to_string()
+            "ok simbot cmds: status event <tongkim|pld|boss> reload count <N> on off say [ctx] gather [N] scatter where inspect <name> ledger scam-test <player> reset-db quest [status | log <bot> | <bot> <quest> | <bot> stop] help".to_string()
         }
         other => format!("fail unknown_simbot_cmd {other}"),
     }
@@ -1326,6 +1381,72 @@ mod tests {
         tick(&world, 10_000);
         assert!(world.accounts.lock().unwrap().is_empty());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn gm_event_plans_tongkim_pld_and_boss_deterministically() {
+        let dir = temp_dir("event");
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"{{"enabled": true, "circadian_waves": false, "data_dir": "{}", "online_min": 1, "online_max": 20, "target_online": 4}}"#,
+                dir.display()
+            ),
+        )
+        .unwrap();
+
+        let mut host = SimbotHost::from_config_path(cfg_path);
+        host.config.activities.tong_kim.enabled = true;
+        host.config.activities.tong_kim.tiers = vec!["so".into(), "trung".into(), "cao".into()];
+        host.config.activities.tong_kim.max_bots_per_side = 5;
+        host.config.activities.pld.enabled = true;
+        host.config.activities.pld.max_bots = 3;
+        host.config.activities.golden_boss.enabled = true;
+        host.config.activities.golden_boss.minor = true;
+        host.config.activities.golden_boss.major = false;
+        host.config.activities.golden_boss.party_size = 2;
+
+        let world = test_world(host);
+        tick(&world, 1);
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            for acc in accounts.values_mut() {
+                if let Some(r) = acc.role.as_mut().filter(|r| r.is_simbot) {
+                    r.stats.level = 90;
+                }
+            }
+        }
+
+        assert_eq!(
+            handle_gm_command(&world, "event tongkim cao"),
+            "ok simbot event tongkim tier=cao tong=2 kim=2"
+        );
+        assert_eq!(
+            handle_gm_command(&world, "event tongkim"),
+            "ok simbot event tongkim tier=cao tong=2 kim=2"
+        );
+        assert_eq!(
+            handle_gm_command(&world, "event tongkim so"),
+            "ok simbot event tongkim tier=so tong=0 kim=0"
+        );
+        assert!(handle_gm_command(&world, "event tongkim bogus").starts_with("fail usage:"));
+        assert_eq!(handle_gm_command(&world, "event pld"), "ok simbot event pld bots=3");
+        assert_eq!(
+            handle_gm_command(&world, "event boss"),
+            "ok simbot event boss parties=2 bots=4"
+        );
+        assert_eq!(
+            handle_gm_command(&world, "event boss major"),
+            "ok simbot event boss parties=0 bots=0"
+        );
+        assert!(handle_gm_command(&world, "event boss bogus").starts_with("fail usage:"));
+        assert!(handle_gm_command(&world, "event unknown").starts_with("fail usage:"));
+        assert!(handle_gm_command(&world, "help").contains("event <tongkim|pld|boss>"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1968,7 +2089,13 @@ mod tests {
         let host = guard.as_ref().unwrap();
         let mut cfg = host.config.clone();
         cfg.archetypes.push(jx_simbot::ArchetypeConfig {
-            id: "test_support".into(), faction: "emei".into(), skill_priority: vec![skill], role: "support".into(),
+            id: "test_support".into(),
+            faction: "emei".into(),
+            skill_priority: vec![skill],
+            buff_skills: Vec::new(),
+            aura_skills: Vec::new(),
+            auto: None,
+            role: "support".into(),
         });
         let mut bot = host.snapshot.bots[0].clone();
         bot.archetype = "test_support".into();
@@ -2274,6 +2401,188 @@ mod tests {
         with_bot(&world, 1, |r| {
             assert_eq!(r.stats.bag.iter().filter(|i| bot_card::is_bot_bound_instance(i)).count(), 2, "both talismans");
         });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn faction_auto_presets_drive_real_commands_for_distinct_sects_635() {
+        let (world, dir) = training_world("auto-presets-635", 1, &[(80, 99, 78, 1580, 3240)], &[78]);
+        tick(&world, 0);
+        let tables = &world.player_tables;
+
+        // 1. Validate every skill ID in all 10 SHXT faction presets against real skills.txt.
+        for faction in [
+            "shaolin", "tianwang", "tangmen", "wudu", "emei",
+            "cuiyan", "gaibang", "tianren", "wudang", "kunlun",
+        ] {
+            let p = jx_simbot::default_preset_for_faction(faction);
+            for &id in &p.primary_skills {
+                let d = tables.skill_def(id).unwrap_or_else(|| panic!("{faction}: missing primary skill {id}"));
+                assert!(d.req_level <= 90, "{faction}: primary {id} req_level={} > 90", d.req_level);
+                assert!(!d.is_passive() && !d.is_aura && d.target_enemy, "{faction}: invalid primary {id}");
+            }
+            for &id in &p.buff_skills {
+                let d = tables.skill_def(id).unwrap_or_else(|| panic!("{faction}: missing buff skill {id}"));
+                assert!(d.req_level <= 90, "{faction}: buff {id} req_level={} > 90", d.req_level);
+                assert!(!d.is_passive() && !d.is_aura && (d.target_self || d.target_ally) && !d.target_enemy, "{faction}: invalid buff {id}");
+            }
+            for &id in &p.aura_skills {
+                let d = tables.skill_def(id).unwrap_or_else(|| panic!("{faction}: missing aura skill {id}"));
+                assert!(d.req_level <= 90, "{faction}: aura {id} req_level={} > 90", d.req_level);
+                assert!(d.is_aura, "{faction}: {id} is not an aura");
+            }
+        }
+
+        // Helper: clone a real map-78 monster from `world.npcs`, run `Life::decide`, and execute through `commands::command`.
+        let model_npc = world
+            .npcs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|n| n.kind == 0 && n.world == 78)
+            .expect("map 78 monster")
+            .clone();
+        let mut life = Life::default();
+        life.prepare(&world, &[]);
+        let run_step = |life: &mut Life, cfg: &SimbotConfig, bot: &mut BotProfile, now: u64, foe_id: u32, fx: i32, fy: i32| -> (Act, String) {
+            let mut npc = model_npc.clone();
+            npc.id = foe_id;
+            npc.world = 78;
+            npc.x = fx;
+            npc.y = fy;
+            npc.hp = 50_000;
+            npc.hp_max = 50_000;
+            npc.elite = 0;
+            npc.aggro = None;
+            let npcs = [npc];
+            let act = {
+                let mut accounts = world.accounts.lock().unwrap();
+                let role = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+                let scene = Scene {
+                    world: &world,
+                    now,
+                    cfg,
+                    bands: &[],
+                    teams: &HashMap::new(),
+                    leaders: &HashMap::new(),
+                    positions: &HashMap::new(),
+                    heal_targets: &HashMap::new(),
+                    npcs: &npcs,
+                    ground: &[],
+                    pk_targets: &HashMap::new(),
+                    squad_orders: &HashMap::new(),
+                    party_allies: &HashMap::new(),
+                };
+                life.start_tick(&scene);
+                let mut me = Me { rank: 0, key: "simbot:1", bot, role, pace: 2 };
+                life.decide(&scene, &mut me)
+            };
+            world.frames.store(now, Ordering::Relaxed);
+            let reply = match &act {
+                Act::Cmd(cmd) => crate::listen::commands::command(cmd, &mut Some("simbot:1".into()), 0, &world),
+                _ => String::new(),
+            };
+            (act, reply)
+        };
+
+        let guard = crate::module::simbot::lock_host(&world);
+        let base_cfg = guard.as_ref().unwrap().config.clone();
+        let mut bot = guard.as_ref().unwrap().snapshot.bots[0].clone();
+        drop(guard);
+
+        // 2. Võ Đang: activates aura 159 (Thất Tinh Trận) -> casts buff 157 (Tọa Vọng Vô Ngã) -> attacks with 365.
+        bot.faction = "wudang".into();
+        bot.archetype = "wudang_default".into();
+        let (bx, by) = {
+            let mut accounts = world.accounts.lock().unwrap();
+            let r = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+            r.world = 78;
+            r.stats.set_fight_state(1);
+            r.stats.faction = "武当派".into();
+            r.stats.horse = false;
+            r.stats.life = r.stats.life_max;
+            r.stats.mana = r.stats.mana_max;
+            r.stats.skill_states.clear();
+            r.active_aura = None;
+            r.stats.learn_magic(159, 10);
+            r.stats.learn_magic(157, 10);
+            r.stats.learn_magic(365, 10);
+            (r.x, r.y)
+        };
+        let (act1, rep1) = run_step(&mut life, &base_cfg, &mut bot, 100, 999_001, bx + 60, by);
+        assert_eq!(act1, Act::Cmd("aura 159".into()), "Wudang must enable aura 159 first; reply={rep1}");
+        assert!(rep1.contains("ok aura 159"), "{rep1}");
+
+        let (act2, rep2) = run_step(&mut life, &base_cfg, &mut bot, 120, 999_001, bx + 60, by);
+        assert_eq!(act2, Act::Cmd("cast 157".into()), "Wudang must cast self-buff 157 next; reply={rep2}");
+        assert!(rep2.contains("ok cast 157"), "{rep2}");
+
+        let (act3, _rep3) = run_step(&mut life, &base_cfg, &mut bot, 140, 999_001, bx + 60, by);
+        assert_eq!(act3, Act::Cmd("attack 999001 365".into()), "Wudang must attack with 365 after aura+buff");
+
+        // 3. Thiên Vương: casts buff 42 (Kim Chung Tráo) -> casts buff 33 (Tĩnh Tâm Quyết) -> attacks with primary.
+        bot.faction = "tianwang".into();
+        bot.archetype = "tianwang_default".into();
+        let mut tw_life = Life::default();
+        tw_life.prepare(&world, &[]);
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let r = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+            r.stats.faction = "天王帮".into();
+            r.stats.skill_states.clear();
+            r.active_aura = None;
+            r.stats.life = r.stats.life_max;
+            r.stats.mana = r.stats.mana_max;
+            r.stats.learn_magic(42, 10);
+            r.stats.learn_magic(33, 10);
+            r.stats.learn_magic(34, 10);
+        }
+        let (tw1, tw_rep1) = run_step(&mut tw_life, &base_cfg, &mut bot, 200, 999_002, bx + 40, by);
+        assert_eq!(tw1, Act::Cmd("cast 42".into()), "Tianwang must cast Kim Chung Tráo (42); reply={tw_rep1}");
+        assert!(tw_rep1.contains("ok cast 42"), "{tw_rep1}");
+
+        // 4. Config override: `auto.auto_buff = false` skips buffs and `auto.hp_pct = 80` drinks potion at 75% HP.
+        let mut override_cfg = base_cfg.clone();
+        override_cfg.archetypes.push(jx_simbot::ArchetypeConfig {
+            id: "tw_nobuff".into(),
+            faction: "tianwang".into(),
+            skill_priority: vec![34],
+            buff_skills: vec![42, 33],
+            aura_skills: Vec::new(),
+            auto: Some(jx_auto::AutoConfig {
+                hp_pct: 80,
+                auto_buff: false,
+                ..jx_auto::AutoConfig::default()
+            }),
+            role: "dps".into(),
+        });
+        bot.archetype = "tw_nobuff".into();
+        let mut ov_life = Life::default();
+        ov_life.prepare(&world, &[]);
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let r = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+            r.stats.skill_states.clear();
+            r.stats.life = r.stats.life_max * 75 / 100;
+            r.stats.life_potion.remaining_frames = 0;
+        }
+        let (ov_drink, _) = run_step(&mut ov_life, &override_cfg, &mut bot, 300, 999_002, bx + 40, by);
+        assert!(
+            matches!(&ov_drink, Act::Cmd(c) if c.starts_with("useitem ")),
+            "hp_pct=80 override must trigger potion at 75% HP, got {ov_drink:?}"
+        );
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let r = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+            r.stats.life = r.stats.life_max;
+        }
+        let (ov_atk, _) = run_step(&mut ov_life, &override_cfg, &mut bot, 380, 999_002, bx + 40, by);
+        assert!(
+            matches!(&ov_atk, Act::Cmd(c) if c.starts_with("attack 999002 ")),
+            "auto_buff=false override must skip buffs and attack directly, got {ov_atk:?}"
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 

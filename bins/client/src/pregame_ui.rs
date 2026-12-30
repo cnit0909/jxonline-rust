@@ -19,6 +19,7 @@ use crate::char_ui::{self, load_jpg_image, CharSelectState, CharUiAssets, LoginP
 use crate::files::{frame_image, Files};
 use crate::options_ui::OptionsUi;
 use crate::ui::{parse_ini, Rect4, Section, H, W};
+use crate::ui_kit::wheel_line_delta;
 use crate::{skip_pending_replies, Form, Net};
 
 const DOUBLE_CLICK_SECS: f32 = 0.4;
@@ -945,7 +946,7 @@ pub fn update_input(
 ) {
     // Always drain, so a key pressed on another screen is not replayed here.
     let events: Vec<KeyboardInput> = key_events.read().cloned().collect();
-    let scroll: f32 = wheel.read().map(|w| w.y).sum();
+    let scroll: f32 = wheel_line_delta(&mut wheel);
     if ctx.options.open {
         return;
     }

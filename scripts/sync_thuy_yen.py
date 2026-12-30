@@ -151,9 +151,15 @@ def edit_scripts(server: Path) -> int:
     path = need(server, SKILLS_TABLE)
     old = path.read_bytes()
     new = re.sub(rb"AddMagic\((336|337),\s*20\)", rb"AddMagic(\1,1)", old)
-    # Skill sau SHXT chỉ bị bỏ trong khối của Thúy Yên, ngay sau dòng của 337.
+    # Skill sau SHXT chỉ bị bỏ trong khối của Thúy Yên, ngay sau dòng của 337 và trong tbAllSkill.cuiyan[9].
     new = re.sub(
         rb"(AddMagic\(337,1\)[^\n]*\n)((?:[^\n]*AddMagic\((?:713|1063|1065),[^\n]*\n)+)", rb"\1", new
+    )
+    new = re.sub(
+        rb"(\bcuiyan\s*=\s*\{.*?\n\s*\[9\]\s*=\s*\{336,\s*337),\s*713(\})",
+        rb"\1\2",
+        new,
+        flags=re.S,
     )
     if b"AddMagic(336,1)" not in new or b"AddMagic(337,1)" not in new:
         raise SyncError(f"{path} khác bản đã biết: không thấy AddMagic của 336 và 337")

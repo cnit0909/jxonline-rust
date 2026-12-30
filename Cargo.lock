@@ -2994,6 +2994,7 @@ dependencies = [
 name = "jx-simbot"
 version = "0.1.0"
 dependencies = [
+ "jx-auto",
  "jx-role",
  "serde",
  "serde_json",

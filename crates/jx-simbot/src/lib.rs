@@ -3,6 +3,8 @@
 //! Holds pure configuration, separate JSON/JSONL persistence (`SimbotStore`),
 //! and bot data models isolated from `gameserver` and `goddess`.
 
+pub mod activities;
+pub mod auto_preset;
 pub mod brain;
 pub mod chat;
 pub mod chatter;
@@ -21,6 +23,12 @@ pub mod schedule;
 pub mod sect;
 pub mod store;
 
+pub use activities::{
+    plan_boss_raid_parties, plan_pld_wave, plan_tongkim_assignments, TongKimSide, TongKimTier,
+};
+pub use auto_preset::{
+    default_preset_for_faction, resolve_archetype_preset, select_next_skill, FactionAutoPreset,
+};
 pub use chat::{ChatContext, ChatVars, TemplateChatEngine};
 pub use chatter::{ChatEventsConfig, EventChat, News};
 pub use config::{

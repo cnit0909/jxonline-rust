@@ -24,11 +24,10 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
         let _map_start = out.len();
         for s in &map.npcs {
             let tpl = templates.get(s.template);
-            let kind = if s.kind != 0 {
-                s.kind
-            } else {
-                tpl.map(|t| t.kind).unwrap_or(0)
-            };
+            // Authentic `KNpcSet::Add` (`0x080b5ce0`): `m_Kind = pNpcInfo->shKind` unconditionally.
+            // `0` is `kind_normal` (hostile monster), NOT "unset" — quest monsters like Đồ Nhân
+            // (`twenemy06_2`, map 69) reuse a `Kind=3` template (`57`) with `shKind=0` in `Region_S.dat`.
+            let kind = s.kind;
             let lv = s.level.max(1);
             let stats = if kind == 0 {
                 *cache.entry((s.template, lv)).or_insert_with(|| {
