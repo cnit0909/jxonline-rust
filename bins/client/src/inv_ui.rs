@@ -931,6 +931,7 @@ pub fn update_inventory_ui(
     mut shop: ResMut<crate::jx_features::ShopState>,
     magics: Res<MagicItemCatalog>,
     mut p0: ResMut<P0State>,
+    kb_focus: Option<Res<crate::ui_kit::UiKeyboardFocus>>,
     ui_state: Res<InGameUiState>,
     mut inv: ResMut<InventoryState>,
     mut ui_pointer: ResMut<UiPointerState>,
@@ -1236,7 +1237,7 @@ pub fn update_inventory_ui(
         }
     }
 
-    if !p0.blocks_keyboard() && allow_ptr {
+    if !kb_focus.as_deref().is_some_and(|focus| focus.is_blocked()) && allow_ptr {
         if let Some(InvSlotRef::Bag(idx)) = inv.hovered {
             if let Some((genre, detail, particular, level)) = inv
                 .bag
