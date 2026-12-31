@@ -280,12 +280,12 @@ fn free_place(world: &World, map: i32, (cx, cy): (i32, i32), index: usize) -> (i
 }
 
 impl SimbotHost {
-    /// Load from `JX_SIMBOT_CONFIG` or `data/simbot/config.json`.
+    /// Load from `JX_SIMBOT_CONFIG` or `config/simbot/config.json`.
     /// When the config file is absent or `enabled: false`, zero files are created.
     pub fn load_default() -> Self {
         let config_path = std::env::var("JX_SIMBOT_CONFIG")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("data/simbot/config.json"));
+            .unwrap_or_else(|_| PathBuf::from("config/simbot/config.json"));
         Self::from_config_path(config_path)
     }
 
@@ -2205,7 +2205,7 @@ mod tests {
     #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn every_training_map_of_the_example_config_works() {
-        let example = include_str!("../../../../../data/simbot/config.example.json");
+        let example = include_str!("../../../../../config/simbot/config.example.json");
         let config: SimbotConfig = serde_json::from_str(example).unwrap();
         let maps: Vec<i32> = config.train_maps.iter().map(|b| b.world).collect();
         let (world, dir) = training_world("example", 1, &[(1, 9, 53, 1600, 3200)], &maps);
