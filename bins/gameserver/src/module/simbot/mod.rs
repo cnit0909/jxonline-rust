@@ -11,6 +11,8 @@ pub mod companion;
 mod da_tau;
 pub mod gear;
 pub mod life;
+pub mod map_filler;
+pub mod map_filler_build;
 pub mod observe;
 pub(crate) mod pk_ai;
 pub(crate) mod quest;
@@ -59,6 +61,7 @@ struct PlannedCommand {
 #[derive(Default)]
 pub(crate) struct SimbotModule {
     host: Mutex<Option<SimbotHost>>,
+    map_filler: Mutex<map_filler::MapFillerState>,
     /// A copy of `config.enabled`. A player who enters needs it while `accounts` is locked,
     /// and the lock order is the host, then `accounts`.
     enabled: AtomicBool,
@@ -112,11 +115,15 @@ impl ServerModule for SimbotModule {
     }
 
     fn start(&self, _goddess: Option<&Arc<GoddessClient>>) {
-        self.set_host(Some(SimbotHost::load_default()));
+        let host = SimbotHost::load_default();
+        let filler_cfg = host.config.map_filler.clone().with_env_override();
+        *self.map_filler.lock().expect("map_filler") = map_filler::MapFillerState::new(filler_cfg);
+        self.set_host(Some(host));
     }
 
     fn after_tick(&self, world: &World, now: u64) {
         tick(world, now);
+        map_filler::tick(world, now);
     }
 
     fn on_enter(&self, world: &World, role: &mut Role, account: &str) -> bool {
@@ -182,6 +189,11 @@ fn module(world: &World) -> &SimbotModule {
 /// Do not call it with the `accounts` lock held: the order is the host, then `accounts`.
 pub(crate) fn lock_host(world: &World) -> MutexGuard<'_, Option<SimbotHost>> {
     module(world).host.lock().expect("simbot")
+}
+
+/// Do not call it with the `accounts` lock held: the order is `map_filler`, then `accounts`.
+pub(crate) fn lock_map_filler(world: &World) -> MutexGuard<'_, map_filler::MapFillerState> {
+    module(world).map_filler.lock().expect("map_filler")
 }
 
 /// The state of all bots.
@@ -2894,7 +2906,11 @@ mod tests {
         for file in fs::read_dir(folder).unwrap() {
             let path = file.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap().to_string();
-            if name == "birth.rs" || name == "companion.rs" || path.is_dir() {
+            if name == "birth.rs"
+                || name == "companion.rs"
+                || name == "map_filler_build.rs"
+                || path.is_dir()
+            {
                 continue;
             }
             let text = fs::read_to_string(&path).unwrap();

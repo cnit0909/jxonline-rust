@@ -1519,6 +1519,26 @@ impl ItemCatalog {
             .collect()
     }
 
+    /// Roll a 4-to-6-line purple equipment instance for a specific template (preserving weapon kind / level).
+    pub fn roll_purple_for_template(
+        &self,
+        tpl: &ItemTemplate,
+        series: u8,
+        seed: u64,
+        uid: u32,
+    ) -> Option<ItemInstance> {
+        let series = series.min(4);
+        let turn = (splitmix(seed) % 5) as u8;
+        let lines = 4 + (splitmix(seed ^ 0x4C49_4E45) % 3) as usize;
+        std::iter::once(series).chain((0..5).map(|i| (turn + i) % 5)).find_map(|s| {
+            let mut levels = self.random_enchase_levels(tpl, s, seed)?;
+            for slot in levels.iter_mut().skip(lines) {
+                *slot = 0;
+            }
+            self.build_purple(tpl, s, levels, seed, uid)
+        })
+    }
+
     /// A random purple item of `(detail, level)`: six rolled lines, or six empty slots.
     /// Kim and Mộc armour have only two hidden lines, so a full item takes the asked
     /// element when it can and another one when it cannot.

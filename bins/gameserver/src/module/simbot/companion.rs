@@ -87,6 +87,9 @@ pub fn handle_command(world: &World, call: &Call) -> Option<String> {
 
 fn bot_account_key(id_str: &str) -> Option<String> {
     let id = id_str.parse::<u32>().ok()?;
+    if super::map_filler_build::is_map_filler_id(id) {
+        return None;
+    }
     Some(format!("{BOT_ACCOUNT_PREFIX}{id}"))
 }
 
@@ -97,7 +100,15 @@ fn parse_bot_id(key: &str) -> Option<u32> {
 fn next_companion_id(world: &World) -> u32 {
     let from_host = lock_host(world)
         .as_ref()
-        .map(|h| h.snapshot.bots.iter().map(|b| b.bot_id).max().unwrap_or(0))
+        .map(|h| {
+            h.snapshot
+                .bots
+                .iter()
+                .map(|b| b.bot_id)
+                .filter(|&id| !super::map_filler_build::is_map_filler_id(id))
+                .max()
+                .unwrap_or(0)
+        })
         .unwrap_or(0);
     let from_accounts = world
         .accounts
@@ -105,6 +116,7 @@ fn next_companion_id(world: &World) -> u32 {
         .expect("accounts")
         .keys()
         .filter_map(|k| parse_bot_id(k))
+        .filter(|&id| !super::map_filler_build::is_map_filler_id(id))
         .max()
         .unwrap_or(0);
     from_host.max(from_accounts).saturating_add(1).max(1)

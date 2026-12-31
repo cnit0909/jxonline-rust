@@ -79,6 +79,9 @@ impl Game {
 /// Opens the window, and returns when the player closes it. `data` has the folders `client` and
 /// `server` of the original game.
 pub fn run(data: &Path, pack: &Path, saves: &Path) -> Result<(), Box<dyn Error>> {
+    if std::env::var_os("JX_MAP_BOTS_TARGET").is_none() {
+        std::env::set_var("JX_MAP_BOTS_TARGET", "6");
+    }
     let game = Arc::new(Game::open(&data.join("server"), Pack::open(pack)?, saves)?);
     let closing = Arc::clone(&game);
     let local = LocalGame {
