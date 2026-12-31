@@ -580,7 +580,7 @@ mod tests {
                 format!("other{n}"),
                 crate::listen::Account {
                     password: "x".into(),
-                    role: Some(crate::listen::Role { is_simbot: false, world: 78, ..clone }),
+                    role: Some(crate::listen::Role { is_simbot: false, dev_flags: crate::listen::DevFlags::default(), world: 78, ..clone }),
                     active_session: Some(1),
                 },
             );

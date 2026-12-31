@@ -723,7 +723,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                         proj.seed ^ 0xC817,
                     );
                     primary_phys_lost = Some(phys_lost);
-                    let dmg = hit_res.dmg;
+                    let dmg = if role.dev_flags.one_hit { npc.hp.max(1) } else { hit_res.dmg };
                     let tokens = hit_res.tokens();
                     npc.record_damage(&proj_key, dmg);
                     npc.hp = (npc.hp - dmg).max(0);
@@ -815,7 +815,7 @@ pub(super) fn tick_projectiles(world: &World, now: u64) {
                         proj.elem,
                         proj.seed ^ 0xC817 ^ (other.id as u64),
                     );
-                    let sdmg = hit_res.dmg;
+                    let sdmg = if role.dev_flags.one_hit { other.hp.max(1) } else { hit_res.dmg };
                     let tokens = hit_res.tokens();
                     other.record_damage(&proj_key, sdmg);
                     other.hp = (other.hp - sdmg).max(0);
@@ -981,7 +981,7 @@ fn apply_missile_npc_hit(
         m.elem,
         tseed,
     );
-    let dmg = hit_res.dmg;
+    let dmg = if role.dev_flags.one_hit { npc.hp.max(1) } else { hit_res.dmg };
     let tokens = hit_res.tokens();
     if crate::player::roll_skill_exp_gain(tseed) {
         if let Some(msdef) = world.player_tables.skill_def(m.skill_id) {
