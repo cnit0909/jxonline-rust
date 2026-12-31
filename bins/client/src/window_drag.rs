@@ -170,7 +170,7 @@ impl MovableWindow {
             Self::Ktc => return Vec2::new(ktc_ui::MAIN.0, ktc_ui::MAIN.1) * SCALE,
             Self::KtcCart => return Vec2::new(ktc_ui::CART.0, ktc_ui::CART.1) * SCALE,
             Self::Companion => return Vec2::new((m.win_w - 14.0 - companion_ui::PANEL_W).max(0.0), 190.0),
-            Self::TestTool => return Vec2::new(24.0, 64.0),
+            Self::TestTool => return Vec2::new(24.0, 44.0),
             // The place of the ini, but never under the bag.
             Self::Enchase => {
                 let room = m.win_w - m.right_dock_right - INV_PANEL_W - self.size().x;
@@ -364,7 +364,7 @@ impl MovedWindows {
         self.open[w as usize] = open;
     }
 
-    fn layer(&self, w: MovableWindow) -> i32 {
+    pub fn layer(&self, w: MovableWindow) -> i32 {
         self.order.iter().position(|o| *o == w).map_or(UiLayer::DOCK_LEFT, |i| UiLayer::DOCK_LEFT + i as i32)
     }
 

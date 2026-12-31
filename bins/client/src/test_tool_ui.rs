@@ -238,6 +238,18 @@ pub struct DevFlagsState {
     pub no_spawn: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollbarId {
+    ItemGrid,
+    ItemList,
+    MapList,
+    MobList,
+    Dropdown,
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollTrack(pub ScrollbarId);
+
 #[derive(Resource, Default)]
 struct TestToolAssets {
     panel_bg: Option<Handle<Image>>,
@@ -253,6 +265,7 @@ pub struct TestToolState {
     pub focused: Option<InputId>,
     pub open_dropdown: Option<DropdownId>,
     pub dropdown_scroll: ScrollListState,
+    pub dragging_scrollbar: Option<ScrollbarId>,
     pub flags: DevFlagsState,
 
     // Character tab
@@ -324,6 +337,7 @@ impl Default for TestToolState {
             focused: None,
             open_dropdown: None,
             dropdown_scroll: ScrollListState::new(9),
+            dragging_scrollbar: None,
             flags: DevFlagsState::default(),
 
             level_in: NumberField::new(1, 200).with_initial(90).with_max_digits(3),
@@ -396,15 +410,17 @@ impl TestToolState {
         if !self.open {
             self.focused = None;
             self.open_dropdown = None;
+            self.dragging_scrollbar = None;
         }
         self.dirty = true;
     }
 
     pub fn close(&mut self) {
-        if self.open || self.focused.is_some() || self.open_dropdown.is_some() {
+        if self.open || self.focused.is_some() || self.open_dropdown.is_some() || self.dragging_scrollbar.is_some() {
             self.open = false;
             self.focused = None;
             self.open_dropdown = None;
+            self.dragging_scrollbar = None;
             self.dirty = true;
         }
     }
@@ -1198,11 +1214,92 @@ fn build_custom_create_cmd(state: &TestToolState, catalog: &TestToolItemCatalog)
     Some(cmd)
 }
 
+fn scrollbar_thumb_metrics(track_h: f32, visible: usize, total: usize) -> (f32, usize) {
+    let max_off = total.saturating_sub(visible);
+    let thumb_h = if total <= visible || visible == 0 {
+        track_h
+    } else {
+        ((visible as f32 / total as f32) * track_h).clamp(18.0, track_h)
+    };
+    (thumb_h, max_off)
+}
+
+fn scrollbar_offset_from_cursor(
+    cursor_y: f32,
+    track_top: f32,
+    track_h: f32,
+    thumb_h: f32,
+    max_off: usize,
+) -> usize {
+    if max_off == 0 {
+        return 0;
+    }
+    let usable = (track_h - thumb_h).max(1.0);
+    let ratio = ((cursor_y - track_top - thumb_h * 0.5) / usable).clamp(0.0, 1.0);
+    (ratio * (max_off as f32)).round() as usize
+}
+
+fn apply_scrollbar_drag(
+    state: &mut TestToolState,
+    id: ScrollbarId,
+    cursor_y: f32,
+    track_top: f32,
+    track_h: f32,
+) -> bool {
+    let (visible, total, cur_off) = match id {
+        ScrollbarId::ItemGrid => (
+            GRID_ROWS,
+            state.grid_total_rows(),
+            state.item_grid_row_offset,
+        ),
+        ScrollbarId::ItemList => (
+            state.item_list_scroll.visible_rows,
+            state.item_filtered.len(),
+            state.item_list_scroll.offset,
+        ),
+        ScrollbarId::MapList => (
+            state.map_scroll.visible_rows,
+            state.filtered_maps().len(),
+            state.map_scroll.offset,
+        ),
+        ScrollbarId::MobList => (
+            state.mob_scroll.visible_rows,
+            state.mob_rows.len(),
+            state.mob_scroll.offset,
+        ),
+        ScrollbarId::Dropdown => (
+            state.dropdown_scroll.visible_rows,
+            state.dropdown_scroll.total_items,
+            state.dropdown_scroll.offset,
+        ),
+    };
+    let (thumb_h, max_off) = scrollbar_thumb_metrics(track_h, visible, total);
+    let next = scrollbar_offset_from_cursor(cursor_y, track_top, track_h, thumb_h, max_off);
+    if next == cur_off {
+        return false;
+    }
+    match id {
+        ScrollbarId::ItemGrid => state.item_grid_row_offset = next,
+        ScrollbarId::ItemList => state.item_list_scroll.offset = next,
+        ScrollbarId::MapList => state.map_scroll.offset = next,
+        ScrollbarId::MobList => state.mob_scroll.offset = next,
+        ScrollbarId::Dropdown => state.dropdown_scroll.offset = next,
+    }
+    true
+}
+
 #[derive(SystemParam)]
 struct TestToolQueries<'w, 's> {
     hud_btn_q: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform), With<TestToolHudBtn>>,
     dd_btn_q: Query<'w, 's, (&'static DropdownBtn, &'static ComputedNode, &'static UiGlobalTransform)>,
+    track_q: Query<'w, 's, (&'static ScrollTrack, &'static ComputedNode, &'static UiGlobalTransform)>,
     btn_q: Query<'w, 's, (&'static TestToolBtn, &'static ComputedNode, &'static UiGlobalTransform)>,
+}
+
+#[derive(SystemParam)]
+struct TestToolLayoutRes<'w> {
+    moved_windows: Option<Res<'w, crate::window_drag::MovedWindows>>,
+    layout: Option<Res<'w, crate::ui_manager::UiLayoutMetrics>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1392,6 +1489,54 @@ fn handle_test_tool_input(
         }
     } else {
         wheel_events.clear();
+    }
+
+    // Scrollbar click-and-drag handling (left press starts drag, hold updates offset smoothly).
+    if state.open {
+        if mouse.just_pressed(MouseButton::Left)
+            && pointer.allows_left(UiSurfaceKind::TestToolPanel)
+        {
+            if let Some(cur) = pointer.cursor_phys {
+                let dd_open = state.open_dropdown.is_some();
+                for (track, cn, tf) in &queries.track_q {
+                    if dd_open && track.0 != ScrollbarId::Dropdown {
+                        continue;
+                    }
+                    if hit_test_opt(Some(cur), cn, tf) && cn.size.y > 0.0 {
+                        pointer.consume_left();
+                        state.dragging_scrollbar = Some(track.0);
+                        let top = tf.translation.y - cn.size.y * 0.5;
+                        if apply_scrollbar_drag(&mut state, track.0, cur.y, top, cn.size.y) {
+                            state.dirty = true;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some(sb_id) = state.dragging_scrollbar {
+            if mouse.pressed(MouseButton::Left) {
+                pointer.consume_left();
+                if let Some(cur) = pointer.cursor_phys {
+                    for (track, cn, tf) in &queries.track_q {
+                        if track.0 == sb_id && cn.size.y > 0.0 {
+                            let top = tf.translation.y - cn.size.y * 0.5;
+                            if apply_scrollbar_drag(&mut state, sb_id, cur.y, top, cn.size.y) {
+                                state.dirty = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+                return;
+            }
+            // Releasing a scrollbar drag clears it and consumes release so no row underneath fires.
+            state.dragging_scrollbar = None;
+            pointer.consume_left();
+            return;
+        }
+    } else if state.dragging_scrollbar.is_some() {
+        state.dragging_scrollbar = None;
     }
 
     if !state.open || !mouse.just_released(MouseButton::Left) {
@@ -1914,6 +2059,7 @@ fn rebuild_test_tool_ui(
     mut images: ResMut<Assets<Image>>,
     mut assets: ResMut<TestToolAssets>,
     mut catalog: ResMut<TestToolItemCatalog>,
+    win_layout: TestToolLayoutRes,
     player_q: Query<&Player>,
     mut state: ResMut<TestToolState>,
     existing: Query<Entity, With<TestToolRoot>>,
@@ -1975,16 +2121,27 @@ fn rebuild_test_tool_ui(
     let panel_bg = ensure_panel_backdrop(files.as_deref(), &mut images, &mut assets);
     let tab_bar = state.tab_bar();
     let series_label = SERIES_NAMES.get(stats.series as usize).copied().unwrap_or("?");
+    let panel_pos = win_layout
+        .moved_windows
+        .as_deref()
+        .zip(win_layout.layout.as_deref())
+        .map(|(mw, lm)| mw.place(crate::window_drag::MovableWindow::TestTool, lm))
+        .unwrap_or(Vec2::new(24.0, 44.0));
+    let panel_layer = win_layout
+        .moved_windows
+        .as_deref()
+        .map(|mw| mw.layer(crate::window_drag::MovableWindow::TestTool))
+        .unwrap_or(UiLayer::POPUP);
 
     commands
         .spawn((
             TestToolRoot,
-            UiWindow::new(TEST_TOOL_WINDOW_ID, UiSurfaceKind::TestToolPanel, UiLayer::POPUP)
+            UiWindow::new(TEST_TOOL_WINDOW_ID, UiSurfaceKind::TestToolPanel, panel_layer)
                 .initially_open(true),
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(24.0),
-                top: Val::Px(44.0),
+                left: Val::Px(panel_pos.x),
+                top: Val::Px(panel_pos.y),
                 width: Val::Px(TEST_TOOL_SIZE.x),
                 min_width: Val::Px(TEST_TOOL_SIZE.x),
                 max_width: Val::Px(TEST_TOOL_SIZE.x),
@@ -1996,8 +2153,8 @@ fn rebuild_test_tool_ui(
                 ..default()
             },
             BackgroundColor(Color::NONE),
-            GlobalZIndex(UiLayer::POPUP),
-            UiSurface::new(UiSurfaceKind::TestToolPanel, UiLayer::POPUP),
+            GlobalZIndex(panel_layer),
+            UiSurface::new(UiSurfaceKind::TestToolPanel, panel_layer),
         ))
         .with_children(|root| {
             // Full 3-sliced VLTK backdrop (`diemdanh/panel.spr` or procedural fallback)
@@ -2171,62 +2328,161 @@ fn rebuild_test_tool_ui(
                         });
                     });
 
-                    if opts.is_empty() {
-                        dd.spawn(BitmapText::label("Không có lựa chọn.", 9.5, TT_TEXT_MUTED));
-                    } else {
-                        for idx in vis {
-                            let is_sel = selected_idx == Some(idx);
-                            dd.spawn((
-                                DropdownBtn::Select(dd_id, idx),
-                                Node {
-                                    width: Val::Percent(100.0),
-                                    padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    border_radius: BorderRadius::all(Val::Px(2.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(if is_sel { TT_TAB_ACTIVE_BG } else { TT_BTN_BG }),
-                                BorderColor::all(if is_sel { TT_TAB_ACTIVE_BORDER } else { TT_DIVIDER }),
-                            ))
-                            .with_children(|b| {
-                                b.spawn(BitmapText::label(
-                                    opts[idx].clone(),
-                                    9.5,
-                                    if is_sel { TT_TEXT_GOLD } else { TT_TEXT_MAIN },
-                                ));
-                            });
-                        }
-                    }
-
-                    if opts.len() > state.dropdown_scroll.visible_rows {
-                        dd.spawn(Node {
-                            width: Val::Percent(100.0),
-                            justify_content: JustifyContent::FlexEnd,
-                            column_gap: Val::Px(4.0),
-                            padding: UiRect::top(Val::Px(2.0)),
+                    let total_opts = opts.len();
+                    let need_scroll = total_opts > state.dropdown_scroll.visible_rows;
+                    dd.spawn(Node {
+                        width: Val::Percent(100.0),
+                        column_gap: Val::Px(4.0),
+                        align_items: AlignItems::Stretch,
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        row.spawn(Node {
+                            flex_grow: 1.0,
+                            min_width: Val::Px(0.0),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(3.0),
                             ..default()
                         })
-                        .with_children(|nav| {
-                            for (lbl, delta) in [("▲", -5), ("▼", 5)] {
-                                nav.spawn((
-                                    DropdownBtn::Scroll(delta),
-                                    Node {
-                                        padding: UiRect::axes(Val::Px(7.0), Val::Px(2.0)),
-                                        border: UiRect::all(Val::Px(1.0)),
-                                        border_radius: BorderRadius::all(Val::Px(2.0)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(TT_BTN_BG),
-                                    BorderColor::all(TT_BTN_BORDER),
-                                ))
-                                .with_children(|b| {
-                                    b.spawn(BitmapText::label(lbl, 9.0, TT_TEXT_MAIN));
-                                });
+                        .with_children(|list| {
+                            if opts.is_empty() {
+                                list.spawn(BitmapText::label("Không có lựa chọn.", 9.5, TT_TEXT_MUTED));
+                            } else {
+                                for idx in vis {
+                                    let is_sel = selected_idx == Some(idx);
+                                    list.spawn((
+                                        DropdownBtn::Select(dd_id, idx),
+                                        Node {
+                                            width: Val::Percent(100.0),
+                                            padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
+                                            border: UiRect::all(Val::Px(1.0)),
+                                            border_radius: BorderRadius::all(Val::Px(2.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(if is_sel { TT_TAB_ACTIVE_BG } else { TT_BTN_BG }),
+                                        BorderColor::all(if is_sel { TT_TAB_ACTIVE_BORDER } else { TT_DIVIDER }),
+                                    ))
+                                    .with_children(|b| {
+                                        b.spawn(BitmapText::label(
+                                            opts[idx].clone(),
+                                            9.5,
+                                            if is_sel { TT_TEXT_GOLD } else { TT_TEXT_MAIN },
+                                        ));
+                                    });
+                                }
                             }
                         });
-                    }
+                        if need_scroll {
+                            spawn_vscrollbar(
+                                row,
+                                ScrollbarId::Dropdown,
+                                186.0,
+                                state.dropdown_scroll.offset,
+                                state.dropdown_scroll.visible_rows,
+                                total_opts,
+                                DropdownBtn::Scroll(-5),
+                                DropdownBtn::Scroll(5),
+                            );
+                        }
+                    });
                 });
             }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_vscrollbar<B: Component>(
+    parent: &mut ChildSpawnerCommands,
+    id: ScrollbarId,
+    track_h: f32,
+    offset: usize,
+    visible: usize,
+    total: usize,
+    up_btn: B,
+    down_btn: B,
+) {
+    let (thumb_h, max_off) = scrollbar_thumb_metrics(track_h, visible, total);
+    let clamped_off = offset.min(max_off);
+    let thumb_top = if max_off == 0 {
+        0.0
+    } else {
+        (clamped_off as f32 / max_off as f32) * (track_h - thumb_h)
+    };
+    parent
+        .spawn((
+            Node {
+                width: Val::Px(16.0),
+                flex_shrink: 0.0,
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(TT_BOX_BG),
+            BorderColor::all(TT_BOX_BORDER),
+        ))
+        .with_children(|sb| {
+            sb.spawn((
+                up_btn,
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(18.0),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border: UiRect::bottom(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(TT_BTN_BG),
+                BorderColor::all(TT_DIVIDER),
+            ))
+            .with_children(|b| {
+                b.spawn(BitmapText::label("▲", 8.0, TT_TEXT_GOLD));
+            });
+
+            sb.spawn((
+                ScrollTrack(id),
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(track_h),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+            ))
+            .with_children(|track| {
+                track.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(2.0),
+                        right: Val::Px(2.0),
+                        top: Val::Px(thumb_top),
+                        height: Val::Px(thumb_h),
+                        border: UiRect::all(Val::Px(1.0)),
+                        ..default()
+                    },
+                    BackgroundColor(TT_TAB_ACTIVE_BG),
+                    BorderColor::all(TT_TAB_ACTIVE_BORDER),
+                ));
+            });
+
+            sb.spawn((
+                down_btn,
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(18.0),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border: UiRect::top(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(TT_BTN_BG),
+                BorderColor::all(TT_DIVIDER),
+            ))
+            .with_children(|b| {
+                b.spawn(BitmapText::label("▼", 8.0, TT_TEXT_GOLD));
+            });
         });
 }
 
@@ -2325,7 +2581,7 @@ fn build_tab_char(
     });
     spawn_row(body, "Điểm", |r| {
         let (pk_label, _) = POINT_KINDS[state.points_kind % POINT_KINDS.len()];
-        spawn_btn(r, format!("{pk_label} ▾"), TestToolBtn::OpenDropdown(DropdownId::PointKind), TT_BTN_BG, TT_BTN_BORDER);
+        spawn_btn(r, format!("{pk_label} [V]"), TestToolBtn::OpenDropdown(DropdownId::PointKind), TT_BTN_BG, TT_BTN_BORDER);
         spawn_input_box(
             r,
             InputId::Points,
@@ -2350,7 +2606,7 @@ fn build_tab_char(
     });
     spawn_row(body, "Môn phái", |r| {
         let (fac_label, _) = FACTION_CHOICES[state.faction_idx % FACTION_CHOICES.len()];
-        spawn_btn(r, format!("{fac_label} ▾"), TestToolBtn::OpenDropdown(DropdownId::Faction), TT_BTN_BG, TT_BTN_BORDER);
+        spawn_btn(r, format!("{fac_label} [V]"), TestToolBtn::OpenDropdown(DropdownId::Faction), TT_BTN_BG, TT_BTN_BORDER);
         spawn_btn(
             r,
             "Đổi",
@@ -2460,7 +2716,7 @@ fn build_tab_item(
             ))
             .with_children(|b| {
                 b.spawn(BitmapText::label(state.item_search_mode.label(), 9.5, TT_TEXT_GOLD));
-                b.spawn(BitmapText::label("▾", 9.0, TT_TEXT_LABEL));
+                b.spawn(BitmapText::label("[V]", 8.5, TT_TEXT_LABEL));
             });
 
             spawn_input_box(
@@ -2561,7 +2817,7 @@ fn build_tab_item(
                 spawn_meta_line(
                     meta,
                     "ID:",
-                    format!("{}   Chồng: {}", entry.display_id, entry.stack_max),
+                    format!("{}   Stacks max: {}", entry.display_id, entry.stack_max),
                     TT_TEXT_MAIN,
                 );
                 let script_txt = if entry.script.is_empty() {
@@ -2586,7 +2842,7 @@ fn build_tab_item(
                     })
                     .with_children(|acts| {
                         if editing_custom {
-                            spawn_btn(acts, "‹ Quay lại lưới", TestToolBtn::CustomToggle, TT_BTN_BG, TT_BTN_BORDER);
+                            spawn_btn(acts, "< Quay lại lưới", TestToolBtn::CustomToggle, TT_BTN_BG, TT_BTN_BORDER);
                         } else {
                             spawn_btn(acts, "Tạo theo dòng…", TestToolBtn::CustomToggle, TT_TAB_BG, TT_TAB_ACTIVE_BORDER);
                         }
@@ -2702,88 +2958,16 @@ fn build_item_spr_grid(
             }
         });
 
-        // Compact vertical scrollbar column (`16 px`)
-        wrap.spawn((
-            Node {
-                width: Val::Px(16.0),
-                flex_shrink: 0.0,
-                flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.0)),
-                ..default()
-            },
-            BackgroundColor(TT_BOX_BG),
-            BorderColor::all(TT_BOX_BORDER),
-        ))
-        .with_children(|sb| {
-            sb.spawn((
-                TestToolBtn::ItemGridScroll(-3),
-                Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Px(18.0),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    border: UiRect::bottom(Val::Px(1.0)),
-                    ..default()
-                },
-                BackgroundColor(TT_BTN_BG),
-                BorderColor::all(TT_DIVIDER),
-            ))
-            .with_children(|b| {
-                b.spawn(BitmapText::label("▲", 8.0, TT_TEXT_GOLD));
-            });
-
-            // Proportional thumb track
-            let track_h = 200.0_f32;
-            let thumb_h = if total_rows <= GRID_ROWS {
-                track_h
-            } else {
-                ((GRID_ROWS as f32 / total_rows as f32) * track_h).clamp(18.0, track_h)
-            };
-            let thumb_top = if max_off == 0 {
-                0.0
-            } else {
-                (row_off as f32 / max_off as f32) * (track_h - thumb_h)
-            };
-            sb.spawn(Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(track_h),
-                ..default()
-            })
-            .with_children(|track| {
-                track.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(2.0),
-                        right: Val::Px(2.0),
-                        top: Val::Px(thumb_top),
-                        height: Val::Px(thumb_h),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(TT_TAB_ACTIVE_BG),
-                    BorderColor::all(TT_TAB_ACTIVE_BORDER),
-                ));
-            });
-
-            sb.spawn((
-                TestToolBtn::ItemGridScroll(3),
-                Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Px(18.0),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    border: UiRect::top(Val::Px(1.0)),
-                    ..default()
-                },
-                BackgroundColor(TT_BTN_BG),
-                BorderColor::all(TT_DIVIDER),
-            ))
-            .with_children(|b| {
-                b.spawn(BitmapText::label("▼", 8.0, TT_TEXT_GOLD));
-            });
-        });
+        spawn_vscrollbar(
+            wrap,
+            ScrollbarId::ItemGrid,
+            200.0,
+            row_off,
+            GRID_ROWS,
+            total_rows,
+            TestToolBtn::ItemGridScroll(-3),
+            TestToolBtn::ItemGridScroll(3),
+        );
     });
 }
 
@@ -2793,88 +2977,96 @@ fn build_item_list_view(
     catalog: &TestToolItemCatalog,
 ) {
     let vis = state.item_list_scroll.visible_range();
-    body.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(2.0),
-            padding: UiRect::all(Val::Px(4.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            ..default()
-        },
-        BackgroundColor(TT_BOX_BG),
-        BorderColor::all(TT_BOX_BORDER),
-    ))
-    .with_children(|list| {
-        if vis.is_empty() {
-            list.spawn(BitmapText::label("Không có vật phẩm khớp.", 9.5, TT_TEXT_MUTED));
-        } else {
-            for pos in vis {
-                let Some(&eidx) = state.item_filtered.get(pos) else {
-                    break;
-                };
-                let Some(entry) = catalog.entries.get(eidx) else {
-                    continue;
-                };
-                let selected = state.item_selected.as_deref() == Some(entry.key.as_str());
-                let name_color = match entry.quality {
-                    2 => TT_TEXT_GOLD,
-                    1 => Color::srgb_u8(120, 185, 255),
-                    _ => TT_TEXT_MAIN,
-                };
-                list.spawn((
-                    TestToolBtn::ItemPick(eidx),
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Px(22.0),
-                        padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(6.0),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(if selected { TT_TAB_ACTIVE_BG } else { Color::NONE }),
-                    BorderColor::all(if selected { TT_TAB_ACTIVE_BORDER } else { Color::NONE }),
-                ))
-                .with_children(|row| {
-                    row.spawn(Node {
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(6.0),
-                        ..default()
-                    })
-                    .with_children(|left| {
-                        let mut mini = ItemSlot::new(UiSurfaceKind::TestToolPanel, 18.0, 18.0)
-                            .with_quality_frame(false)
-                            .with_stack_count(false)
-                            .with_missing_mark(true);
-                        mini.item = Some(entry.preview_item.clone());
-                        spawn_item_slot_box(left, 20.0, 20.0, TT_CELL_BG, TT_CELL_BORDER, 1.0, mini);
-                        left.spawn(BitmapText::label(
-                            format!("[{}] {}", entry.display_id, truncate_chars(&entry.name, 42)),
-                            9.0,
-                            name_color,
+    body.spawn(Node {
+        width: Val::Percent(100.0),
+        column_gap: Val::Px(4.0),
+        align_items: AlignItems::Stretch,
+        ..default()
+    })
+    .with_children(|wrap| {
+        wrap.spawn((
+            Node {
+                flex_grow: 1.0,
+                min_width: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(2.0),
+                padding: UiRect::all(Val::Px(4.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(TT_BOX_BG),
+            BorderColor::all(TT_BOX_BORDER),
+        ))
+        .with_children(|list| {
+            if vis.is_empty() {
+                list.spawn(BitmapText::label("Không có vật phẩm khớp.", 9.5, TT_TEXT_MUTED));
+            } else {
+                for pos in vis {
+                    let Some(&eidx) = state.item_filtered.get(pos) else {
+                        break;
+                    };
+                    let Some(entry) = catalog.entries.get(eidx) else {
+                        continue;
+                    };
+                    let selected = state.item_selected.as_deref() == Some(entry.key.as_str());
+                    let name_color = match entry.quality {
+                        2 => TT_TEXT_GOLD,
+                        1 => Color::srgb_u8(120, 185, 255),
+                        _ => TT_TEXT_MAIN,
+                    };
+                    list.spawn((
+                        TestToolBtn::ItemPick(eidx),
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(22.0),
+                            padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(6.0),
+                            border: UiRect::all(Val::Px(1.0)),
+                            ..default()
+                        },
+                        BackgroundColor(if selected { TT_TAB_ACTIVE_BG } else { Color::NONE }),
+                        BorderColor::all(if selected { TT_TAB_ACTIVE_BORDER } else { Color::NONE }),
+                    ))
+                    .with_children(|row| {
+                        row.spawn(Node {
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(6.0),
+                            ..default()
+                        })
+                        .with_children(|left| {
+                            let mut mini = ItemSlot::new(UiSurfaceKind::TestToolPanel, 18.0, 18.0)
+                                .with_quality_frame(false)
+                                .with_stack_count(false)
+                                .with_missing_mark(true);
+                            mini.item = Some(entry.preview_item.clone());
+                            spawn_item_slot_box(left, 20.0, 20.0, TT_CELL_BG, TT_CELL_BORDER, 1.0, mini);
+                            left.spawn(BitmapText::label(
+                                format!("[{}] {}", entry.display_id, truncate_chars(&entry.name, 38)),
+                                9.0,
+                                name_color,
+                            ));
+                        });
+                        row.spawn(BitmapText::label(
+                            format!("Stacks max: {}", entry.stack_max),
+                            8.5,
+                            TT_TEXT_MUTED,
                         ));
                     });
-                    row.spawn(BitmapText::label(
-                        format!("Chồng {}", entry.stack_max),
-                        8.5,
-                        TT_TEXT_MUTED,
-                    ));
-                });
+                }
             }
-        }
-        list.spawn(Node {
-            width: Val::Percent(100.0),
-            justify_content: JustifyContent::FlexEnd,
-            column_gap: Val::Px(4.0),
-            padding: UiRect::top(Val::Px(2.0)),
-            ..default()
-        })
-        .with_children(|nav| {
-            spawn_btn(nav, "▲", TestToolBtn::ItemListScroll(-5), TT_BTN_BG, TT_BTN_BORDER);
-            spawn_btn(nav, "▼", TestToolBtn::ItemListScroll(5), TT_BTN_BG, TT_BTN_BORDER);
         });
+        spawn_vscrollbar(
+            wrap,
+            ScrollbarId::ItemList,
+            188.0,
+            state.item_list_scroll.offset,
+            state.item_list_scroll.visible_rows,
+            state.item_filtered.len(),
+            TestToolBtn::ItemListScroll(-5),
+            TestToolBtn::ItemListScroll(5),
+        );
     });
 }
 
@@ -2930,15 +3122,15 @@ fn build_custom_blue_editor(
                     .unwrap_or_else(|| "— chọn thuộc tính —".to_string());
                 spawn_btn(
                     r,
-                    format!("{} ▾", truncate_chars(&attr_txt, 24)),
+                    format!("{} [V]", truncate_chars(&attr_txt, 22)),
                     TestToolBtn::OpenDropdown(DropdownId::CustomAttr(slot)),
                     TT_BTN_BG,
                     TT_BTN_BORDER,
                 );
                 if let Some(c) = line {
-                    spawn_btn(r, "◄", TestToolBtn::CustomStepLv(slot, -1), TT_BTN_BG, TT_BTN_BORDER);
+                    spawn_btn(r, "<", TestToolBtn::CustomStepLv(slot, -1), TT_BTN_BG, TT_BTN_BORDER);
                     r.spawn(BitmapText::label(format!("C{}", c.req_level), 9.0, TT_TEXT_MAIN));
-                    spawn_btn(r, "►", TestToolBtn::CustomStepLv(slot, 1), TT_BTN_BG, TT_BTN_BORDER);
+                    spawn_btn(r, ">", TestToolBtn::CustomStepLv(slot, 1), TT_BTN_BG, TT_BTN_BORDER);
                     let fid = InputId::CustomVal(slot);
                     spawn_input_box(
                         r,
@@ -3007,63 +3199,72 @@ fn build_tab_map(body: &mut ChildSpawnerCommands, world_id: i32, p_pos: Vec2, st
 
     let filtered = state.filtered_maps();
     let vis = state.map_scroll.visible_range();
-    body.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(2.0),
-            padding: UiRect::all(Val::Px(4.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            ..default()
-        },
-        BackgroundColor(TT_BOX_BG),
-        BorderColor::all(TT_BOX_BORDER),
-    ))
-    .with_children(|list| {
-        if filtered.is_empty() {
-            list.spawn(BitmapText::label("Không có bản đồ khớp.", 9.0, TT_TEXT_MUTED));
-        } else {
-            for idx in vis {
-                let Some(m) = filtered.get(idx) else { break };
-                let is_here = m.world_id == world_id;
-                let lv_txt = if m.max_lv > 0 {
-                    format!(" ({}-{})", m.min_lv, m.max_lv)
-                } else {
-                    String::new()
-                };
-                list.spawn(Node {
-                    width: Val::Percent(100.0),
-                    padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
-                    ..default()
-                })
-                .with_children(|r| {
-                    r.spawn(BitmapText::label(
-                        format!("[{}] {}{lv_txt} — {}", m.world_id, m.name, m.group),
-                        9.0,
-                        if is_here { TT_TEXT_GOLD } else { TT_TEXT_MAIN },
-                    ));
-                    spawn_btn(
-                        r,
-                        if is_here { "Đang ở" } else { "Đi" },
-                        TestToolBtn::MapWarp(m.world_id),
-                        if is_here { TT_TAB_ACTIVE_BG } else { TT_BTN_BG },
-                        if is_here { TT_TAB_ACTIVE_BORDER } else { TT_BTN_BORDER },
-                    );
-                });
+    body.spawn(Node {
+        width: Val::Percent(100.0),
+        column_gap: Val::Px(4.0),
+        align_items: AlignItems::Stretch,
+        ..default()
+    })
+    .with_children(|wrap| {
+        wrap.spawn((
+            Node {
+                flex_grow: 1.0,
+                min_width: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(2.0),
+                padding: UiRect::all(Val::Px(4.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(TT_BOX_BG),
+            BorderColor::all(TT_BOX_BORDER),
+        ))
+        .with_children(|list| {
+            if filtered.is_empty() {
+                list.spawn(BitmapText::label("Không có bản đồ khớp.", 9.0, TT_TEXT_MUTED));
+            } else {
+                for idx in vis {
+                    let Some(m) = filtered.get(idx) else { break };
+                    let is_here = m.world_id == world_id;
+                    let lv_txt = if m.max_lv > 0 {
+                        format!(" ({}-{})", m.min_lv, m.max_lv)
+                    } else {
+                        String::new()
+                    };
+                    list.spawn(Node {
+                        width: Val::Percent(100.0),
+                        padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    })
+                    .with_children(|r| {
+                        r.spawn(BitmapText::label(
+                            format!("[{}] {}{lv_txt} — {}", m.world_id, m.name, m.group),
+                            9.0,
+                            if is_here { TT_TEXT_GOLD } else { TT_TEXT_MAIN },
+                        ));
+                        spawn_btn(
+                            r,
+                            if is_here { "Đang ở" } else { "Đi" },
+                            TestToolBtn::MapWarp(m.world_id),
+                            if is_here { TT_TAB_ACTIVE_BG } else { TT_BTN_BG },
+                            if is_here { TT_TAB_ACTIVE_BORDER } else { TT_BTN_BORDER },
+                        );
+                    });
+                }
             }
-        }
-        list.spawn(Node {
-            width: Val::Percent(100.0),
-            justify_content: JustifyContent::FlexEnd,
-            column_gap: Val::Px(4.0),
-            ..default()
-        })
-        .with_children(|nav| {
-            spawn_btn(nav, "▲", TestToolBtn::MapScroll(-5), TT_BTN_BG, TT_BTN_BORDER);
-            spawn_btn(nav, "▼", TestToolBtn::MapScroll(5), TT_BTN_BG, TT_BTN_BORDER);
         });
+        spawn_vscrollbar(
+            wrap,
+            ScrollbarId::MapList,
+            220.0,
+            state.map_scroll.offset,
+            state.map_scroll.visible_rows,
+            filtered.len(),
+            TestToolBtn::MapScroll(-5),
+            TestToolBtn::MapScroll(5),
+        );
     });
 }
 
@@ -3081,58 +3282,67 @@ fn build_tab_mob(body: &mut ChildSpawnerCommands, state: &TestToolState) {
     });
 
     let vis = state.mob_scroll.visible_range();
-    body.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(2.0),
-            padding: UiRect::all(Val::Px(4.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            ..default()
-        },
-        BackgroundColor(TT_BOX_BG),
-        BorderColor::all(TT_BOX_BORDER),
-    ))
-    .with_children(|list| {
-        if vis.is_empty() {
-            list.spawn(BitmapText::label("Chưa có quái khớp.", 9.0, TT_TEXT_MUTED));
-        } else {
-            for idx in vis {
-                let row = &state.mob_rows[idx];
-                let selected = state.mob_selected == Some(row.template_id);
-                let mark = if row.here { "★ " } else { "" };
-                let ser = SERIES_NAMES.get(row.series as usize).copied().unwrap_or("?");
-                list.spawn((
-                    TestToolBtn::MobPick(idx),
-                    Node {
-                        width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    BackgroundColor(if selected { TT_TAB_ACTIVE_BG } else { Color::NONE }),
-                ))
-                .with_children(|r| {
-                    r.spawn(BitmapText::label(
-                        format!("{mark}{} (#{})", row.name, row.template_id),
-                        9.0,
-                        if selected { TT_TEXT_GOLD } else { TT_TEXT_MAIN },
-                    ));
-                    r.spawn(BitmapText::label(format!("Hệ {ser}"), 8.5, TT_TEXT_MUTED));
-                });
+    body.spawn(Node {
+        width: Val::Percent(100.0),
+        column_gap: Val::Px(4.0),
+        align_items: AlignItems::Stretch,
+        ..default()
+    })
+    .with_children(|wrap| {
+        wrap.spawn((
+            Node {
+                flex_grow: 1.0,
+                min_width: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(2.0),
+                padding: UiRect::all(Val::Px(4.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(TT_BOX_BG),
+            BorderColor::all(TT_BOX_BORDER),
+        ))
+        .with_children(|list| {
+            if vis.is_empty() {
+                list.spawn(BitmapText::label("Chưa có quái khớp.", 9.0, TT_TEXT_MUTED));
+            } else {
+                for idx in vis {
+                    let row = &state.mob_rows[idx];
+                    let selected = state.mob_selected == Some(row.template_id);
+                    let mark = if row.here { "★ " } else { "" };
+                    let ser = SERIES_NAMES.get(row.series as usize).copied().unwrap_or("?");
+                    list.spawn((
+                        TestToolBtn::MobPick(idx),
+                        Node {
+                            width: Val::Percent(100.0),
+                            padding: UiRect::axes(Val::Px(4.0), Val::Px(2.0)),
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        BackgroundColor(if selected { TT_TAB_ACTIVE_BG } else { Color::NONE }),
+                    ))
+                    .with_children(|r| {
+                        r.spawn(BitmapText::label(
+                            format!("{mark}{} (#{})", row.name, row.template_id),
+                            9.0,
+                            if selected { TT_TEXT_GOLD } else { TT_TEXT_MAIN },
+                        ));
+                        r.spawn(BitmapText::label(format!("Hệ {ser}"), 8.5, TT_TEXT_MUTED));
+                    });
+                }
             }
-        }
-        list.spawn(Node {
-            width: Val::Percent(100.0),
-            justify_content: JustifyContent::FlexEnd,
-            column_gap: Val::Px(4.0),
-            ..default()
-        })
-        .with_children(|nav| {
-            spawn_btn(nav, "▲", TestToolBtn::MobScroll(-4), TT_BTN_BG, TT_BTN_BORDER);
-            spawn_btn(nav, "▼", TestToolBtn::MobScroll(4), TT_BTN_BG, TT_BTN_BORDER);
         });
+        spawn_vscrollbar(
+            wrap,
+            ScrollbarId::MobList,
+            176.0,
+            state.mob_scroll.offset,
+            state.mob_scroll.visible_rows,
+            state.mob_rows.len(),
+            TestToolBtn::MobScroll(-4),
+            TestToolBtn::MobScroll(4),
+        );
     });
 
     spawn_row(body, "Tham số", |r| {
@@ -3145,7 +3355,7 @@ fn build_tab_mob(body: &mut ChildSpawnerCommands, state: &TestToolState) {
         } else {
             SERIES_NAMES.get(state.mob_series as usize).copied().unwrap_or("?")
         };
-        spawn_btn(r, format!("{ser_txt} ▾"), TestToolBtn::OpenDropdown(DropdownId::MobSeries), TT_BTN_BG, TT_BTN_BORDER);
+        spawn_btn(r, format!("{ser_txt} [V]"), TestToolBtn::OpenDropdown(DropdownId::MobSeries), TT_BTN_BG, TT_BTN_BORDER);
         spawn_chk(r, "Trùm", state.mob_boss, TestToolBtn::ToggleMobBoss);
         spawn_chk(r, "Lao vào đánh", state.mob_aggro, TestToolBtn::ToggleMobAggro);
     });
@@ -3167,7 +3377,7 @@ fn build_tab_mob(body: &mut ChildSpawnerCommands, state: &TestToolState) {
         } else {
             SMALL_GOLD_BOSSES[state.boss_hk_idx % SMALL_GOLD_BOSSES.len()].0
         };
-        spawn_btn(r, format!("{boss_name} ▾"), TestToolBtn::OpenDropdown(DropdownId::BossHk), TT_BTN_BG, TT_BTN_BORDER);
+        spawn_btn(r, format!("{boss_name} [V]"), TestToolBtn::OpenDropdown(DropdownId::BossHk), TT_BTN_BG, TT_BTN_BORDER);
         spawn_btn(r, "Triệu hồi", TestToolBtn::BossHkSpawn, TT_BTN_GOLD, TT_TAB_ACTIVE_BORDER);
     });
     spawn_row(body, "Dọn map", |r| {
@@ -3348,5 +3558,24 @@ mod tests {
         assert_eq!(bytes[center_idx + 3], 0, "gear center should be transparent");
         let has_red = bytes.chunks_exact(4).any(|px| px[3] == 255 && px[0] > 180 && px[1] < 80);
         assert!(has_red, "gear icon should contain bright red pixels");
+    }
+
+    #[test]
+    fn scrollbar_drag_maps_cursor_to_clamped_offsets() {
+        let (thumb_h, max_off) = scrollbar_thumb_metrics(200.0, 5, 25);
+        assert_eq!(max_off, 20);
+        assert!((thumb_h - 40.0).abs() < 1e-3);
+
+        assert_eq!(scrollbar_offset_from_cursor(0.0, 100.0, 200.0, thumb_h, max_off), 0);
+        assert_eq!(scrollbar_offset_from_cursor(120.0, 100.0, 200.0, thumb_h, max_off), 0);
+        assert_eq!(scrollbar_offset_from_cursor(200.0, 100.0, 200.0, thumb_h, max_off), 10);
+        assert_eq!(scrollbar_offset_from_cursor(280.0, 100.0, 200.0, thumb_h, max_off), 20);
+        assert_eq!(scrollbar_offset_from_cursor(999.0, 100.0, 200.0, thumb_h, max_off), 20);
+
+        let mut s = TestToolState::default();
+        s.item_filtered = (0..100).collect(); // 10 rows total, 5 visible -> max_off = 5
+        assert!(apply_scrollbar_drag(&mut s, ScrollbarId::ItemGrid, 300.0, 100.0, 200.0));
+        assert_eq!(s.item_grid_row_offset, 5);
+        assert!(!apply_scrollbar_drag(&mut s, ScrollbarId::ItemGrid, 300.0, 100.0, 200.0));
     }
 }
