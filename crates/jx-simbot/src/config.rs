@@ -41,14 +41,11 @@ impl From<serde_json::Error> for ConfigError {
     }
 }
 
-/// Maximum allowed target characters per map for ephemeral map-filler bots.
-pub const MAX_MAP_FILLER_TARGET: usize = 30;
-
 /// Configuration for ephemeral per-map training filler bots.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct MapFillerConfig {
-    /// Target total characters (`real_players + bots`) per active training map. `0` disables.
+    /// Exact number of filler bots spawned per active training map. `0` disables. No upper cap.
     pub target_per_map: usize,
     /// Seconds to wait after the last real player leaves a training map before despawning its bots.
     pub grace_secs: u64,
@@ -73,25 +70,25 @@ impl Default for MapFillerConfig {
 }
 
 impl MapFillerConfig {
-    /// Validate invariants for ephemeral map-filler bots.
+    /// Validate invariants for ephemeral map-filler bots (any `usize` bot count is permitted).
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.target_per_map > MAX_MAP_FILLER_TARGET {
-            return Err(ConfigError::Invalid(format!(
-                "map_filler.target_per_map ({}) cannot exceed {MAX_MAP_FILLER_TARGET}",
-                self.target_per_map
-            )));
-        }
         Ok(())
     }
 
-    /// Apply `JX_MAP_BOTS_TARGET` env override when present.
-    pub fn with_env_override(mut self) -> Self {
-        if let Ok(raw) = std::env::var("JX_MAP_BOTS_TARGET") {
-            if let Ok(val) = raw.trim().parse::<usize>() {
-                self.target_per_map = val.min(MAX_MAP_FILLER_TARGET);
-            }
+    /// Parse and apply an unbounded target count string (ignoring invalid strings).
+    pub fn apply_target_str(mut self, raw: &str) -> Self {
+        if let Ok(val) = raw.trim().parse::<usize>() {
+            self.target_per_map = val;
         }
         self
+    }
+
+    /// Apply `JX_MAP_BOTS_TARGET` env override when present.
+    pub fn with_env_override(self) -> Self {
+        match std::env::var("JX_MAP_BOTS_TARGET") {
+            Ok(raw) => self.apply_target_str(&raw),
+            Err(_) => self,
+        }
     }
 }
 
@@ -731,5 +728,15 @@ mod tests {
         assert_eq!(cfg.target_online, 88);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn map_filler_config_accepts_unlimited_target_without_clamping() {
+        let cfg = SimbotConfig::from_json_str(r#"{"map_filler": {"target_per_map": 250}}"#)
+            .expect("unlimited map_filler.target_per_map must validate");
+        assert_eq!(cfg.map_filler.target_per_map, 250);
+
+        let overridden = MapFillerConfig::default().apply_target_str("500");
+        assert_eq!(overridden.target_per_map, 500);
     }
 }

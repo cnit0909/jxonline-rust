@@ -6,6 +6,7 @@
 //!
 //! SHXT scope: strictly capped at skill 90 (no 120/150+).
 
+use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 
 use crate::auto_ui::{
@@ -16,7 +17,10 @@ use crate::auto_ui::{
 use crate::bitmap_font::{Align, BitmapText};
 use crate::hud_ui::PlayerStats;
 use crate::module::ClientSet;
-use crate::ui_kit::{hit_test_opt, TabBarState, UiKeyboardFocus, UiWindow, UiWindowClosed};
+use crate::ui_kit::{
+    hit_test_opt, InputOutcome, KeyboardFocusOwner, NumberField, TabBarState, UiKeyboardFocus,
+    UiWindow, UiWindowClosed,
+};
 use crate::ui_manager::{UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net};
 
@@ -70,8 +74,12 @@ impl TestToolTab {
     }
 }
 
-const MAP_BOT_PRESETS: [usize; 5] = [0, 4, 6, 8, 10];
-const MAX_MAP_BOTS_Y: usize = 30;
+const MAP_BOTS_FOCUS_OWNER: KeyboardFocusOwner = KeyboardFocusOwner::Custom("test_tool_map_bots");
+const MAX_MAP_BOTS_INPUT: i64 = u32::MAX as i64;
+
+fn new_map_bots_field(n: usize) -> NumberField {
+    NumberField::new(0, MAX_MAP_BOTS_INPUT).with_initial((n as i64).min(MAX_MAP_BOTS_INPUT))
+}
 
 #[derive(Resource, Clone, Debug)]
 pub struct TestToolState {
@@ -79,7 +87,9 @@ pub struct TestToolState {
     pub is_admin: bool,
     pub tab: TestToolTab,
     pub faction_idx: usize,
-    pub map_bots_y: usize,
+    pub map_bots_n: usize,
+    pub map_bots_input: NumberField,
+    pub map_bots_focused: bool,
     pub map_bots_active: usize,
     pub map_bots_queried: bool,
     pub dirty: bool,
@@ -93,7 +103,9 @@ impl Default for TestToolState {
             is_admin: false,
             tab: TestToolTab::Character,
             faction_idx: 0,
-            map_bots_y: 0,
+            map_bots_n: 0,
+            map_bots_input: new_map_bots_field(0),
+            map_bots_focused: false,
             map_bots_active: 0,
             map_bots_queried: false,
             dirty: true,
@@ -109,10 +121,68 @@ impl TestToolState {
         bar
     }
 
+    pub fn focus_map_bots_input(&mut self, focus: Option<&mut UiKeyboardFocus>) {
+        self.map_bots_focused = true;
+        self.map_bots_input = new_map_bots_field(self.map_bots_n);
+        if let Some(f) = focus {
+            f.claim(MAP_BOTS_FOCUS_OWNER);
+        }
+        self.dirty = true;
+    }
+
+    pub fn blur_map_bots_input(&mut self, revert: bool, focus: Option<&mut UiKeyboardFocus>) {
+        if self.map_bots_focused {
+            self.map_bots_focused = false;
+            if revert {
+                self.map_bots_input = new_map_bots_field(self.map_bots_n);
+            }
+            self.dirty = true;
+        }
+        if let Some(f) = focus {
+            f.release(MAP_BOTS_FOCUS_OWNER);
+        }
+    }
+
+    /// Process one keyboard event while the single map-bots `NumberField` is focused.
+    /// Returns `(Some(command), cancelled_by_esc)`.
+    pub fn handle_map_bots_key(
+        &mut self,
+        ev: &KeyboardInput,
+        focus: Option<&mut UiKeyboardFocus>,
+    ) -> (Option<String>, bool) {
+        if !self.open || self.tab != TestToolTab::Map || !self.map_bots_focused {
+            return (None, false);
+        }
+        match self.map_bots_input.handle_key(ev) {
+            InputOutcome::Changed => {
+                self.dirty = true;
+                (None, false)
+            }
+            InputOutcome::Submit => {
+                let n = self.map_bots_input.value().max(0) as usize;
+                self.map_bots_n = n;
+                self.map_bots_input = new_map_bots_field(n);
+                self.blur_map_bots_input(false, focus);
+                let cmd = format!("test_tool map_bots {n}");
+                self.status = format!("Đã gửi: {cmd}");
+                self.dirty = true;
+                (Some(cmd), false)
+            }
+            InputOutcome::Cancel => {
+                self.blur_map_bots_input(true, focus);
+                (None, true)
+            }
+            InputOutcome::Unchanged => (None, false),
+        }
+    }
+
     pub fn toggle(&mut self) {
         self.open = !self.open;
         if self.open {
             self.map_bots_queried = false;
+        } else {
+            self.map_bots_focused = false;
+            self.map_bots_input = new_map_bots_field(self.map_bots_n);
         }
         self.dirty = true;
     }
@@ -120,35 +190,40 @@ impl TestToolState {
     pub fn close(&mut self) {
         if self.open {
             self.open = false;
+            self.map_bots_focused = false;
+            self.map_bots_input = new_map_bots_field(self.map_bots_n);
             self.dirty = true;
         }
     }
 
     pub fn reset_session(&mut self) {
-        if self.open || self.is_admin || !self.status.is_empty() {
+        if self.open || self.is_admin || self.map_bots_focused || !self.status.is_empty() {
             self.open = false;
             self.is_admin = false;
+            self.map_bots_focused = false;
             self.map_bots_queried = false;
             self.status.clear();
             self.dirty = true;
         }
     }
 
-    /// Consume server lines owned by the admin tool (`admin_flag 0|1`, `ok test_tool map_bots <Y> active=<N>`).
+    /// Consume server lines owned by the admin tool (`admin_flag 0|1`, `ok test_tool map_bots <N> active=<M>`).
     pub fn handle_line(&mut self, line: &str) -> bool {
         if let Some(rest) = line.strip_prefix("admin_flag ") {
             let next = rest.trim() == "1";
             self.is_admin = next;
             if !next && self.open {
-                self.open = false;
-                self.dirty = true;
+                self.close();
             }
             return true;
         }
         if let Some(rest) = line.strip_prefix("ok test_tool map_bots ") {
             let mut parts = rest.split_whitespace();
-            if let Some(y) = parts.next().and_then(|v| v.parse::<usize>().ok()) {
-                self.map_bots_y = y.min(MAX_MAP_BOTS_Y);
+            if let Some(n) = parts.next().and_then(|v| v.parse::<usize>().ok()) {
+                self.map_bots_n = n;
+                if !self.map_bots_focused {
+                    self.map_bots_input = new_map_bots_field(n);
+                }
                 if let Some(active) = parts
                     .next()
                     .and_then(|tok| tok.strip_prefix("active="))
@@ -185,8 +260,7 @@ pub enum TestToolBtn {
     GoldSet(u8),
     ThanHanhPhu,
     Warp(u32),
-    MapBotsDelta(i32),
-    MapBotsSet(usize),
+    MapBotsInput,
     SpawnBoss,
 }
 
@@ -218,23 +292,22 @@ fn format_btn_cmd(btn: TestToolBtn, state: &TestToolState, current_level: i32) -
         TestToolBtn::GoldSet(idx) => Some(format!("test_tool gold_set {idx}")),
         TestToolBtn::ThanHanhPhu => Some("test_tool than_hanh_phu".to_string()),
         TestToolBtn::Warp(world_id) => Some(format!("map {world_id}")),
-        TestToolBtn::MapBotsDelta(d) => {
-            let next = (state.map_bots_y as i32 + d).clamp(0, MAX_MAP_BOTS_Y as i32) as usize;
-            Some(format!("test_tool map_bots {next}"))
-        }
-        TestToolBtn::MapBotsSet(y) => Some(format!("test_tool map_bots {}", y.min(MAX_MAP_BOTS_Y))),
         TestToolBtn::SpawnBoss => Some("test_tool boss".to_string()),
-        TestToolBtn::Close | TestToolBtn::Tab(_) | TestToolBtn::CycleFaction => None,
+        TestToolBtn::Close
+        | TestToolBtn::Tab(_)
+        | TestToolBtn::CycleFaction
+        | TestToolBtn::MapBotsInput => None,
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn handle_test_tool_input(
     form: Res<Form>,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut key_evr: MessageReader<KeyboardInput>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut pointer: ResMut<UiPointerState>,
-    focus: Option<Res<UiKeyboardFocus>>,
+    mut focus: Option<ResMut<UiKeyboardFocus>>,
     stats: Res<PlayerStats>,
     net: Option<Res<Net>>,
     mut state: ResMut<TestToolState>,
@@ -244,16 +317,48 @@ fn handle_test_tool_input(
     for ev in win_closed.read() {
         if ev.id == TEST_TOOL_WINDOW_ID {
             state.close();
+            if let Some(f) = focus.as_deref_mut() {
+                f.release(MAP_BOTS_FOCUS_OWNER);
+            }
         }
     }
     if !form.in_game {
         state.reset_session();
+        if let Some(f) = focus.as_deref_mut() {
+            f.release(MAP_BOTS_FOCUS_OWNER);
+        }
         return;
     }
 
-    let kb_busy = focus.is_some_and(|f| f.is_blocked());
+    if state.open && state.tab == TestToolTab::Map && state.map_bots_focused {
+        for ev in key_evr.read() {
+            let (cmd_opt, cancelled_esc) = state.handle_map_bots_key(ev, focus.as_deref_mut());
+            if let Some(cmd) = cmd_opt {
+                if let Some(net) = net.as_deref() {
+                    let _ = net.tx.send(cmd);
+                }
+            }
+            if cancelled_esc {
+                keys.clear_just_pressed(KeyCode::Escape);
+            }
+        }
+    } else {
+        for _ in key_evr.read() {}
+        if let Some(f) = focus.as_deref_mut() {
+            if f.is_owned_by(MAP_BOTS_FOCUS_OWNER) {
+                f.release(MAP_BOTS_FOCUS_OWNER);
+            }
+        }
+    }
+
+    let kb_busy = focus.as_ref().is_some_and(|f| f.is_blocked());
     if !kb_busy && keys.just_pressed(KeyCode::F9) {
         state.toggle();
+        if !state.open {
+            if let Some(f) = focus.as_deref_mut() {
+                f.release(MAP_BOTS_FOCUS_OWNER);
+            }
+        }
     }
     if state.open && state.tab == TestToolTab::Map && !state.map_bots_queried {
         state.map_bots_queried = true;
@@ -261,22 +366,30 @@ fn handle_test_tool_input(
             let _ = net.tx.send("test_tool map_bots_status".to_string());
         }
     }
-    if !state.open
-        || !mouse.just_released(MouseButton::Left)
-        || !pointer.allows_left(UiSurfaceKind::KitWindow)
-    {
+    if !state.open || !mouse.just_released(MouseButton::Left) {
+        return;
+    }
+    if !pointer.allows_left(UiSurfaceKind::KitWindow) {
+        state.blur_map_bots_input(true, focus.as_deref_mut());
         return;
     }
 
+    let mut hit_input = false;
     for (btn, cn, tf) in &btn_q {
         if !hit_test_opt(pointer.cursor_phys, cn, tf) {
             continue;
         }
         pointer.consume_left();
         match *btn {
-            TestToolBtn::Close => state.close(),
+            TestToolBtn::Close => {
+                state.close();
+                if let Some(f) = focus.as_deref_mut() {
+                    f.release(MAP_BOTS_FOCUS_OWNER);
+                }
+            }
             TestToolBtn::Tab(t) => {
                 if state.tab != t {
+                    state.blur_map_bots_input(true, focus.as_deref_mut());
                     state.tab = t;
                     if t == TestToolTab::Map {
                         state.map_bots_queried = false;
@@ -288,7 +401,12 @@ fn handle_test_tool_input(
                 state.faction_idx = (state.faction_idx + 1) % FACTIONS.len();
                 state.dirty = true;
             }
+            TestToolBtn::MapBotsInput => {
+                hit_input = true;
+                state.focus_map_bots_input(focus.as_deref_mut());
+            }
             other => {
+                state.blur_map_bots_input(true, focus.as_deref_mut());
                 if let Some(cmd) = format_btn_cmd(other, &state, stats.level) {
                     if let Some(net) = net.as_deref() {
                         let _ = net.tx.send(cmd.clone());
@@ -299,6 +417,9 @@ fn handle_test_tool_input(
             }
         }
         break;
+    }
+    if !hit_input && state.map_bots_focused {
+        state.blur_map_bots_input(true, focus.as_deref_mut());
     }
 }
 
@@ -554,25 +675,46 @@ fn rebuild_test_tool_ui(
                                 spawn_tool_btn(r, name, TestToolBtn::Warp(wid), FLAT_BTN_BG, FLAT_BTN_BORDER);
                             }
                         });
-                        spawn_row(body, "Bot luyện (Y)", |r| {
+                        spawn_row(body, "Bot luyện", |r| {
+                            let focused = state.map_bots_focused;
+                            r.spawn((
+                                TestToolBtn::MapBotsInput,
+                                Node {
+                                    min_width: Val::Px(74.0),
+                                    padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: BorderRadius::all(Val::Px(2.0)),
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                                BackgroundColor(if focused { FLAT_BTN_ACTIVE } else { FLAT_BTN_BG }),
+                                BorderColor::all(if focused {
+                                    FLAT_BTN_ACTIVE_BORDER
+                                } else {
+                                    FLAT_BTN_BORDER
+                                }),
+                            ))
+                            .with_children(|inp| {
+                                inp.spawn(BitmapText::label(
+                                    state.map_bots_input.display_with_caret(focused),
+                                    10.5,
+                                    FLAT_TEXT_MAIN,
+                                ));
+                            });
                             r.spawn(BitmapText::label(
-                                format!("Y={} (bật: {})", state.map_bots_y, state.map_bots_active),
+                                format!("đang bật: {}", state.map_bots_active),
                                 10.0,
                                 FLAT_TEXT_GOLD,
                             ));
-                            spawn_tool_btn(r, "-1", TestToolBtn::MapBotsDelta(-1), FLAT_BTN_BG, FLAT_BTN_BORDER);
-                            spawn_tool_btn(r, "+1", TestToolBtn::MapBotsDelta(1), FLAT_BTN_BG, FLAT_BTN_BORDER);
-                            for preset in MAP_BOT_PRESETS {
-                                let active = state.map_bots_y == preset;
-                                spawn_tool_btn(
-                                    r,
-                                    preset.to_string(),
-                                    TestToolBtn::MapBotsSet(preset),
-                                    if active { FLAT_BTN_ACTIVE } else { FLAT_BTN_BG },
-                                    if active { FLAT_BTN_ACTIVE_BORDER } else { FLAT_BTN_BORDER },
-                                );
-                            }
                         });
+                        body.spawn(
+                            BitmapText::label(
+                                "Bấm ô số lượng, gõ số bot mỗi bản đồ rồi nhấn Enter (0 = tắt, không giới hạn).",
+                                9.5,
+                                FLAT_TEXT_MUTED,
+                            )
+                            .wrapped(TEST_TOOL_SIZE.x - 24.0),
+                        );
                     }
                     TestToolTab::Monster => {
                         spawn_row(body, "Boss HK", |r| {
@@ -608,6 +750,19 @@ fn rebuild_test_tool_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::input::keyboard::{Key, KeyboardInput};
+    use bevy::input::ButtonState;
+
+    fn key_press(logical_key: Key, text: Option<&str>) -> KeyboardInput {
+        KeyboardInput {
+            key_code: KeyCode::Digit0,
+            logical_key,
+            state: ButtonState::Pressed,
+            text: text.map(Into::into),
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        }
+    }
 
     #[test]
     fn test_tool_commands_stay_within_shxt_scope() {
@@ -622,14 +777,59 @@ mod tests {
         assert_eq!(format_btn_cmd(TestToolBtn::GoldSet(0), &s, 1), Some("test_tool gold_set 0".into()));
         assert_eq!(format_btn_cmd(TestToolBtn::ThanHanhPhu, &s, 1), Some("test_tool than_hanh_phu".into()));
         assert_eq!(format_btn_cmd(TestToolBtn::Warp(53), &s, 1), Some("map 53".into()));
-        assert_eq!(format_btn_cmd(TestToolBtn::MapBotsSet(6), &s, 1), Some("test_tool map_bots 6".into()));
-        assert_eq!(format_btn_cmd(TestToolBtn::MapBotsSet(99), &s, 1), Some("test_tool map_bots 30".into()));
-        s.map_bots_y = 6;
-        assert_eq!(format_btn_cmd(TestToolBtn::MapBotsDelta(-1), &s, 1), Some("test_tool map_bots 5".into()));
-        assert_eq!(format_btn_cmd(TestToolBtn::MapBotsDelta(1), &s, 1), Some("test_tool map_bots 7".into()));
-        assert!(s.handle_line("ok test_tool map_bots 8 active=7"));
-        assert_eq!((s.map_bots_y, s.map_bots_active), (8, 7));
+        assert_eq!(format_btn_cmd(TestToolBtn::MapBotsInput, &s, 1), None);
         assert_eq!(format_btn_cmd(TestToolBtn::SpawnBoss, &s, 1), Some("test_tool boss".into()));
+    }
+
+    #[test]
+    fn single_map_bots_number_field_supports_unlimited_input_submit_and_esc_cancel() {
+        let mut s = TestToolState {
+            open: true,
+            is_admin: true,
+            tab: TestToolTab::Map,
+            ..Default::default()
+        };
+        let mut focus = UiKeyboardFocus::default();
+
+        // Sync initial value from server without clamping > 30.
+        assert!(s.handle_line("ok test_tool map_bots 120 active=120"));
+        assert_eq!((s.map_bots_n, s.map_bots_active), (120, 120));
+        assert_eq!(s.map_bots_input.display_with_caret(false), "120");
+
+        // Click input -> claims focus; typing replaces pristine value with arbitrary large N (250).
+        s.focus_map_bots_input(Some(&mut focus));
+        assert!(s.map_bots_focused);
+        assert!(focus.is_owned_by(MAP_BOTS_FOCUS_OWNER));
+        for ch in ["2", "5", "0"] {
+            let (cmd, esc) = s.handle_map_bots_key(
+                &key_press(Key::Character(ch.into()), Some(ch)),
+                Some(&mut focus),
+            );
+            assert!(cmd.is_none() && !esc);
+        }
+        assert_eq!(s.map_bots_input.display_with_caret(true), "250_");
+
+        // Enter submits exact N = 250 (no 30 cap, no Y confirmation) and releases focus.
+        let (cmd, esc) = s.handle_map_bots_key(&key_press(Key::Enter, None), Some(&mut focus));
+        assert_eq!(cmd.as_deref(), Some("test_tool map_bots 250"));
+        assert!(!esc);
+        assert!(!s.map_bots_focused);
+        assert!(!focus.is_blocked());
+
+        // Focus again, type "999", then press Escape -> cancels edit, reverts to 250, keeps window open!
+        s.focus_map_bots_input(Some(&mut focus));
+        for ch in ["9", "9", "9"] {
+            let _ = s.handle_map_bots_key(
+                &key_press(Key::Character(ch.into()), Some(ch)),
+                Some(&mut focus),
+            );
+        }
+        let (cmd_cancel, esc_cancel) =
+            s.handle_map_bots_key(&key_press(Key::Escape, None), Some(&mut focus));
+        assert!(cmd_cancel.is_none() && esc_cancel);
+        assert!(s.open, "Escape inside input must only cancel editing, not close F9");
+        assert!(!s.map_bots_focused);
+        assert_eq!(s.map_bots_input.display_with_caret(false), "250");
     }
 
     #[test]

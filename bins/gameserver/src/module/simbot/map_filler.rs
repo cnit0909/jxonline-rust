@@ -1,7 +1,7 @@
 //! Dynamic ephemeral per-map training filler bots (#948).
 //!
-//! Automatically populates eligible active training maps up to `Y` total characters
-//! (`X = max(0, Y - real_players - other_bots)`), runs combat/potions/revive + phù
+//! Automatically populates eligible active training maps with exact `N` filler bots
+//! (no upper limit, no `Y - players` headcount subtraction), runs combat/potions/revive + phù
 //! return via normal server commands, and shuts down cleanly after a grace period once
 //! no real players remain on the map.
 
@@ -11,7 +11,7 @@ use jx_item::ITEM_GENRE_MEDICINE;
 use jx_simbot::companion_paths::companion_paths;
 use jx_simbot::{
     pick_map_filler_line, ActivityKind, BotProfile, MapFillerChatKind, MapFillerConfig,
-    SimbotConfig, MAX_MAP_FILLER_TARGET,
+    SimbotConfig,
 };
 
 use crate::combat::{scene_dist, NpcInstance};
@@ -29,10 +29,12 @@ use super::pk_ai::PkTarget;
 use super::travel::{is_open, TravelStep};
 
 const SECOND: u64 = 18;
-/// Reconcile map headcounts once per second.
+/// Reconcile map headcounts once per second when steady.
 const RECONCILE_INTERVAL_TICKS: u64 = SECOND;
-/// Maximum new filler bots spawned per eligible map per reconcile sweep.
-const MAX_SPAWN_PER_SWEEP: usize = 2;
+/// Fast reconcile cadence (every 6 ticks = 0.33s) while filling large `N` toward target.
+const FAST_RECONCILE_INTERVAL_TICKS: u64 = 6;
+/// Maximum new filler bots spawned per eligible map per reconcile sweep (~48 bots/sec during fast fill).
+const MAX_SPAWN_PER_SWEEP: usize = 16;
 /// Minimum hostile combat NPCs required for a map to count as a training map.
 const MIN_TRAINING_MOBS: usize = 5;
 /// Wait 5 seconds dead before sending `revive`.
@@ -47,13 +49,75 @@ const PVP_RETALIATE_RANGE: f64 = 600.0;
 const PREFERRED_SPREAD_DIST: f64 = 350.0;
 /// Decision cadence for active map-filler bots (every 2 ticks).
 const DECISION_PACE: u64 = 2;
+/// Relocate a hunting filler bot after 15 seconds without >= 48 px displacement or combat action.
+pub const STUCK_TIMEOUT_TICKS: u64 = 15 * SECOND;
+/// Minimum displacement (scene units) required to count as physical movement progress.
+pub const STUCK_MIN_PROGRESS_DIST: f64 = 48.0;
+/// Consecutive refused `move` commands before immediate relocation.
+pub const STUCK_MAX_MOVE_FAILS: u8 = 4;
 
-/// Pure headcount formula: number of map-filler bots wanted on one active training map.
-pub fn desired_fillers(target_y: usize, real_players: usize, other_bots: usize) -> usize {
-    if target_y == 0 || real_players == 0 {
-        return 0;
+/// Pure watchdog tracking whether a map-filler bot is wedged on terrain or trapped in an empty pocket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StuckTracker {
+    pub anchor_pos: (i32, i32),
+    pub last_progress_tick: u64,
+    pub consecutive_move_fails: u8,
+}
+
+impl StuckTracker {
+    pub fn new(pos: (i32, i32), now: u64) -> Self {
+        Self {
+            anchor_pos: pos,
+            last_progress_tick: now,
+            consecutive_move_fails: 0,
+        }
     }
-    target_y.saturating_sub(real_players.saturating_add(other_bots))
+
+    pub fn reset(&mut self, pos: (i32, i32), now: u64) {
+        self.anchor_pos = pos;
+        self.last_progress_tick = now;
+        self.consecutive_move_fails = 0;
+    }
+
+    /// Observe current position and state; returns `true` when the bot is stuck and should relocate.
+    pub fn observe(
+        &mut self,
+        pos: (i32, i32),
+        active_combat: bool,
+        exempt: bool,
+        now: u64,
+    ) -> bool {
+        let moved = scene_dist(pos.0, pos.1, self.anchor_pos.0, self.anchor_pos.1)
+            >= STUCK_MIN_PROGRESS_DIST;
+        if exempt || active_combat || moved {
+            self.reset(pos, now);
+            return false;
+        }
+        self.consecutive_move_fails >= STUCK_MAX_MOVE_FAILS
+            || now.saturating_sub(self.last_progress_tick) >= STUCK_TIMEOUT_TICKS
+    }
+
+    /// Record execution outcome of a planned command.
+    pub fn record_cmd_result(&mut self, cmd: &str, failed: bool, now: u64) {
+        if cmd.starts_with("move ") {
+            if failed {
+                self.consecutive_move_fails = self.consecutive_move_fails.saturating_add(1);
+            }
+        } else if !failed && (cmd.starts_with("attack ") || cmd.starts_with("cast ")) {
+            self.last_progress_tick = now;
+            self.consecutive_move_fails = 0;
+        }
+    }
+}
+
+/// Exact number of ephemeral map-filler bots wanted on one active training map.
+/// No upper cap and no `Y - (players + other_bots)` headcount subtraction.
+pub fn desired_fillers(bots_per_map: usize, real_players: usize) -> usize {
+    if bots_per_map == 0 || real_players == 0 {
+        0
+    } else {
+        bots_per_map
+    }
 }
 
 /// Update the empty-map grace timer for `world_id`.
@@ -96,6 +160,7 @@ pub(crate) struct MapFillerBot {
     pub last_idle_chat: Option<u64>,
     pub last_event_chat: Option<u64>,
     pub pending_event_chat: Option<MapFillerChatKind>,
+    pub stuck: StuckTracker,
 }
 
 /// Check & record rate-limited near-chat eligibility.
@@ -155,6 +220,7 @@ pub(crate) struct MapFillerState {
     map_level_cache: HashMap<i32, i32>,
     life: Life,
     last_reconcile_tick: u64,
+    needs_fast_fill: bool,
     seed_counter: u64,
     archetypes_built: bool,
     runtime_cfg: SimbotConfig,
@@ -177,6 +243,7 @@ impl MapFillerState {
             map_level_cache: HashMap::new(),
             life: Life::default(),
             last_reconcile_tick: 0,
+            needs_fast_fill: false,
             seed_counter: 1,
             archetypes_built: false,
             runtime_cfg: SimbotConfig::default(),
@@ -219,10 +286,11 @@ impl MapFillerState {
         Some(lv)
     }
 
-    /// Reconcile per-map headcounts and grace timers.
+    /// Reconcile per-map exact-`N` filler counts and grace timers.
     pub fn reconcile(&mut self, world: &World, now: u64) {
-        let target_y = self.config.target_per_map.min(MAX_MAP_FILLER_TARGET);
-        if target_y == 0 {
+        let target_n = self.config.target_per_map;
+        self.needs_fast_fill = false;
+        if target_n == 0 {
             if !self.bots.is_empty() {
                 let all_ids: Vec<u32> = self.bots.iter().map(|b| b.bot_id).collect();
                 self.despawn_ids(world, &all_ids);
@@ -231,10 +299,9 @@ impl MapFillerState {
             return;
         }
 
-        // Snapshot real-player counts, active grinding maps, other bots, and occupied names.
+        // Snapshot real-player counts, active grinding maps, and occupied names.
         let mut real_by_map: HashMap<i32, usize> = HashMap::new();
         let mut grinding_maps: HashSet<i32> = HashSet::new();
-        let mut other_bots_by_map: HashMap<i32, usize> = HashMap::new();
         let mut avoid_points: HashMap<i32, Vec<(i32, i32)>> = HashMap::new();
         let mut used_names: HashSet<String> = HashSet::new();
         let mut team_of_filler: HashMap<u32, u32> = HashMap::new();
@@ -249,14 +316,10 @@ impl MapFillerState {
                     if !role.stats.is_dead() && role.stats.fight_state != 0 {
                         grinding_maps.insert(role.world);
                     }
-                } else if role.is_simbot {
-                    if is_map_filler_account(acct) {
-                        avoid_points.entry(role.world).or_default().push((role.x, role.y));
-                        if let Some(id) = super::map_filler_build::parse_bot_id(acct) {
-                            team_of_filler.insert(id, role.team_id);
-                        }
-                    } else {
-                        *other_bots_by_map.entry(role.world).or_default() += 1;
+                } else if role.is_simbot && is_map_filler_account(acct) {
+                    avoid_points.entry(role.world).or_default().push((role.x, role.y));
+                    if let Some(id) = super::map_filler_build::parse_bot_id(acct) {
+                        team_of_filler.insert(id, role.team_id);
                     }
                 }
             }
@@ -269,6 +332,9 @@ impl MapFillerState {
 
         let mut sorted_maps: Vec<i32> = grinding_maps.into_iter().collect();
         sorted_maps.sort_unstable();
+        for &map_id in &sorted_maps {
+            let _ = world.playable_mask(map_id);
+        }
         for map_id in sorted_maps {
             if world.map_rules.is_restricted_for_filler(map_id) {
                 continue;
@@ -277,8 +343,7 @@ impl MapFillerState {
                 continue;
             };
             let real_count = real_by_map.get(&map_id).copied().unwrap_or(0);
-            let other_bots = other_bots_by_map.get(&map_id).copied().unwrap_or(0);
-            let desired = desired_fillers(target_y, real_count, other_bots);
+            let desired = desired_fillers(target_n, real_count);
             self.map_grace.remove(&map_id);
 
             let current_ids: Vec<u32> = self
@@ -288,7 +353,11 @@ impl MapFillerState {
                 .map(|b| b.bot_id)
                 .collect();
             if current_ids.len() < desired {
-                let add = (desired - current_ids.len()).min(MAX_SPAWN_PER_SWEEP);
+                let deficit = desired - current_ids.len();
+                let add = deficit.min(MAX_SPAWN_PER_SWEEP);
+                if add < deficit {
+                    self.needs_fast_fill = true;
+                }
                 let avoid = avoid_points.entry(map_id).or_default();
                 for _ in 0..add {
                     self.seed_counter = self.seed_counter.wrapping_add(1);
@@ -391,6 +460,7 @@ impl MapFillerState {
                     last_idle_chat: None,
                     last_event_chat: None,
                     pending_event_chat: None,
+                    stuck: StuckTracker::new(spot, world.frames.load(std::sync::atomic::Ordering::Relaxed)),
                 },
                 role,
             ));
@@ -472,7 +542,12 @@ impl MapFillerState {
     }
 
     fn plan_tick(&mut self, world: &World, now: u64) -> (Vec<PlannedFillerCmd>, Vec<(String, i32)>) {
-        if now == 0 || now.saturating_sub(self.last_reconcile_tick) >= RECONCILE_INTERVAL_TICKS {
+        let interval = if self.needs_fast_fill {
+            FAST_RECONCILE_INTERVAL_TICKS
+        } else {
+            RECONCILE_INTERVAL_TICKS
+        };
+        if now == 0 || now.saturating_sub(self.last_reconcile_tick) >= interval {
             self.last_reconcile_tick = now;
             self.reconcile(world, now);
         }
@@ -480,6 +555,17 @@ impl MapFillerState {
             return (Vec::new(), Vec::new());
         }
         self.ensure_prepared(world);
+
+        let active_maps: Vec<i32> = self
+            .bots
+            .iter()
+            .map(|b| b.home_world)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        for map_id in active_maps {
+            let _ = world.playable_mask(map_id);
+        }
 
         let mut cmds = Vec::new();
         let mut fallback_warps: Vec<(String, i32)> = Vec::new();
@@ -636,6 +722,7 @@ impl MapFillerState {
                     bot.town_since = None;
                     bot.talisman_fallback_armed = false;
                     bot.last_pvp_attacker = None;
+                    bot.stuck.reset((role.x, role.y), now);
                     self.life.travel.stop(bot.bot_id);
                     if now >= since + DEAD_WAIT_TICKS {
                         cmds.push(PlannedFillerCmd {
@@ -657,6 +744,7 @@ impl MapFillerState {
                 }
                 let off_home = role.world != bot.home_world || role.stats.fight_state == 0;
                 if off_home {
+                    bot.stuck.reset((role.x, role.y), now);
                     if bot.dead_since.take().is_some() {
                         top_up_potions(role, world);
                         bot.town_since = Some(now);
@@ -739,11 +827,48 @@ impl MapFillerState {
                 if bot.town_since.is_some() {
                     self.life.travel.stop(bot.bot_id);
                     bot.home_spot = (role.x, role.y);
+                    bot.stuck.reset((role.x, role.y), now);
                     bot.pending_event_chat = Some(MapFillerChatKind::ReturnMap);
                 }
                 bot.dead_since = None;
                 bot.town_since = None;
                 bot.talisman_fallback_armed = false;
+
+                // 2b. Anti-stuck 15s watchdog: relocate wedged bots to a verified walkable spot.
+                let near_party_leader = role.team_id != 0
+                    && leaders
+                        .get(&bot.account)
+                        .and_then(|lk| positions.get(lk))
+                        .is_some_and(|&(lw, lx, ly)| {
+                            lw == role.world && scene_dist(role.x, role.y, lx, ly) <= 280.0
+                        });
+                if bot.stuck.observe((role.x, role.y), false, near_party_leader, now) {
+                    self.life.forget(bot.bot_id);
+                    let leader_spot = (role.team_id != 0)
+                        .then(|| leaders.get(&bot.account).and_then(|lk| positions.get(lk)).copied())
+                        .flatten()
+                        .filter(|&(lw, lx, ly)| {
+                            lw == bot.home_world && is_roomy_open(world, bot.home_world, lx, ly)
+                        })
+                        .map(|(_, lx, ly)| (lx, ly));
+                    let spot = leader_spot.unwrap_or_else(|| {
+                        pick_spawn_spot(
+                            world,
+                            bot.home_world,
+                            &npcs,
+                            &[(role.x, role.y)],
+                            mix64(now ^ u64::from(bot.bot_id) ^ 0x5354_5543),
+                        )
+                    });
+                    super::map_filler_build::relocate_after_talisman(
+                        world,
+                        role,
+                        (bot.home_world, spot.0, spot.1),
+                    );
+                    bot.home_spot = spot;
+                    bot.stuck.reset(spot, now);
+                    continue;
+                }
 
                 // 3. Conservative auto-potions (HP < 65%, MP < 30%) so mobs rarely kill fillers.
                 if now >= bot.next_drink {
@@ -860,8 +985,10 @@ impl MapFillerState {
                     continue;
                 }
 
-                // 8. Grinding combat + buffs/auras + gentle patrol around `home_spot`.
-                if let Act::Cmd(cmd) = self.life.hunt_map_filler(&scene, &mut me, bot.home_spot) {
+                // 8. Grinding combat + buffs/auras + roaming across monster clusters.
+                if let Act::Cmd(cmd) =
+                    self.life.hunt_map_filler(&scene, &mut me, &mut bot.home_spot)
+                {
                     cmds.push(PlannedFillerCmd {
                         bot_id: bot.bot_id,
                         account: bot.account.clone(),
@@ -880,8 +1007,12 @@ impl MapFillerState {
 
     fn apply_replies(&mut self, done: &[(PlannedFillerCmd, Reply)], now: u64) {
         for (cmd, reply) in done {
+            let failed = reply.failure().is_some();
             if let Some(failure) = reply.failure() {
                 self.life.refused(cmd.bot_id, &cmd.cmd, failure, now);
+            }
+            if let Some(bot) = self.bots.iter_mut().find(|b| b.bot_id == cmd.bot_id) {
+                bot.stuck.record_cmd_result(&cmd.cmd, failed, now);
             }
         }
     }
@@ -938,6 +1069,32 @@ fn is_in_safe_zone(world: &World, map_id: i32, x: i32, y: i32) -> bool {
     safe.contains(&(x.div_euclid(32), y.div_euclid(32)))
 }
 
+/// True when `(x, y)` on `map_id` is outside safe zones, walkable on eager or late-loaded
+/// obstacle maps, inside the main connected playable mask (when available), and has at least
+/// 3 walkable cardinal neighbor cells so bots never spawn in 1-cell pockets.
+pub fn is_roomy_open(world: &World, map_id: i32, x: i32, y: i32) -> bool {
+    use crate::late_maps::Lookup;
+    if is_in_safe_zone(world, map_id, x, y) {
+        return false;
+    }
+    if world.obstacles.is_empty() {
+        return true;
+    }
+    if !is_open(world, map_id, x, y) {
+        return false;
+    }
+    if let Some(Some(mask)) = world.playable_cache.lock().expect("playable_cache").get(&map_id) {
+        if !mask.is_empty() && !mask.contains(x.div_euclid(32), y.div_euclid(32)) {
+            return false;
+        }
+    }
+    let open_neighbors = [(32, 0), (-32, 0), (0, 32), (0, -32)]
+        .into_iter()
+        .filter(|&(dx, dy)| is_open(world, map_id, x + dx, y + dy))
+        .count();
+    open_neighbors >= 3
+}
+
 /// Choose a walkable monster-adjacent tile on `map_id` outside safe zones, preferring spots spread away from `avoid`.
 fn pick_spawn_spot(
     world: &World,
@@ -946,20 +1103,14 @@ fn pick_spawn_spot(
     avoid: &[(i32, i32)],
     seed: u64,
 ) -> (i32, i32) {
-    let has_obstacles = world.obstacles.ready.keys().any(|k| k.0 == map_id);
+    use crate::late_maps::Lookup;
+    let has_obstacles = !world.obstacles.is_empty();
     let mut mobs: Vec<(i32, i32)> = npcs
         .iter()
         .filter(|n| n.world == map_id && n.kind == 0 && n.level > 0 && n.hp_max > 0)
         .filter(|n| !is_in_safe_zone(world, map_id, n.spawn_x, n.spawn_y))
         .map(|n| (n.spawn_x, n.spawn_y))
         .collect();
-    if mobs.is_empty() {
-        return world
-            .loaded_worlds
-            .get(&map_id)
-            .copied()
-            .unwrap_or((world.spawn_x, world.spawn_y));
-    }
 
     let min_dist = |p: (i32, i32)| -> f64 {
         avoid
@@ -967,25 +1118,47 @@ fn pick_spawn_spot(
             .map(|&(ax, ay)| scene_dist(p.0, p.1, ax, ay))
             .fold(f64::INFINITY, f64::min)
     };
+    let target_spread = (PREFERRED_SPREAD_DIST / (1.0 + (avoid.len() as f64) * 0.12)).max(64.0);
 
-    // Deterministic shuffle sample of candidate monster positions.
+    // Deterministic shuffle of candidate monster positions.
     mobs.sort_by_key(|&(x, y)| mix64(seed ^ ((x as u64) << 32) ^ (y as u32 as u64)));
-    let sample = mobs.iter().copied().take(24);
-    let mut best_open: Option<(bool, f64, (i32, i32))> = None;
-    let offsets = [(0, 0), (48, 0), (-48, 0), (0, 48), (0, -48), (64, 64), (-64, -64)];
+    let offsets = [
+        (0, 0),
+        (48, 0),
+        (-48, 0),
+        (0, 48),
+        (0, -48),
+        (64, 64),
+        (-64, -64),
+        (64, -64),
+        (-64, 64),
+        (96, 0),
+        (-96, 0),
+        (0, 96),
+        (0, -96),
+        (128, 64),
+        (-128, -64),
+        (64, 128),
+        (-64, -128),
+        (160, 0),
+        (-160, 0),
+        (0, 160),
+        (0, -160),
+    ];
 
-    for (mx, my) in sample {
+    let mut best_open: Option<(bool, f64, (i32, i32))> = None;
+    for (idx, &(mx, my)) in mobs.iter().enumerate() {
         let spot = if has_obstacles {
             offsets
                 .iter()
                 .map(|&(dx, dy)| (mx + dx, my + dy))
-                .find(|&(x, y)| is_open(world, map_id, x, y) && !is_in_safe_zone(world, map_id, x, y))
+                .find(|&(x, y)| is_roomy_open(world, map_id, x, y))
         } else {
             Some((mx, my))
         };
         let Some(p) = spot else { continue };
         let d = min_dist(p);
-        let spread_ok = d >= PREFERRED_SPREAD_DIST;
+        let spread_ok = d >= target_spread;
         let better = match best_open {
             None => true,
             Some((prev_ok, prev_d, _)) => (spread_ok, d) > (prev_ok, prev_d),
@@ -996,17 +1169,67 @@ fn pick_spawn_spot(
                 break;
             }
         }
+        if idx >= 31 && best_open.is_some() {
+            break;
+        }
+    }
+    if let Some((_, _, p)) = best_open {
+        return p;
     }
 
-    best_open.map(|(_, _, p)| p).unwrap_or(mobs[0])
+    // Fallback: spiral around real-player `avoid` positions or map spawn to guarantee an open tile.
+    let anchors: Vec<(i32, i32)> = avoid
+        .iter()
+        .copied()
+        .chain(world.loaded_worlds.get(&map_id).copied())
+        .chain(std::iter::once((world.spawn_x, world.spawn_y)))
+        .collect();
+    for (ax, ay) in anchors {
+        if !has_obstacles || is_roomy_open(world, map_id, ax, ay) {
+            return (ax, ay);
+        }
+        for r in 1..=12 {
+            let step = r * 32;
+            for (dx, dy) in [
+                (step, 0),
+                (-step, 0),
+                (0, step),
+                (0, -step),
+                (step, step),
+                (-step, -step),
+                (step, -step),
+                (-step, step),
+            ] {
+                let (cx, cy) = (ax + dx, ay + dy);
+                if is_roomy_open(world, map_id, cx, cy) {
+                    return (cx, cy);
+                }
+            }
+        }
+    }
+    if let Some(Some(mask)) = world.playable_cache.lock().expect("playable_cache").get(&map_id) {
+        if let Some(p) = mask.nearest_cell(
+            world.spawn_x.div_euclid(32),
+            world.spawn_y.div_euclid(32),
+            &world.traps,
+            map_id,
+        ) {
+            return p;
+        }
+    }
+    world
+        .loaded_worlds
+        .get(&map_id)
+        .copied()
+        .unwrap_or((world.spawn_x, world.spawn_y))
 }
 
-/// Update live target `Y` (`0..=MAX_MAP_FILLER_TARGET`), reconcile immediately, and return `(Y, active)`.
+/// Update live exact per-map bot count `N` (unbounded, `0` disables), reconcile immediately, and return `(N, active)`.
 pub fn set_target_per_map(world: &World, target: usize) -> (usize, usize) {
-    let clamped = target.min(MAX_MAP_FILLER_TARGET);
     let now = world.frames.load(std::sync::atomic::Ordering::Relaxed);
     let mut state = super::lock_map_filler(world);
-    state.config.target_per_map = clamped;
+    state.config.target_per_map = target;
+    state.last_reconcile_tick = now;
     state.reconcile(world, now);
     (state.config.target_per_map, state.active_count())
 }
@@ -1071,13 +1294,37 @@ mod tests {
     use jx_role::starter_role_data;
 
     #[test]
-    fn desired_fillers_computes_exact_headcount() {
-        assert_eq!(desired_fillers(0, 1, 0), 0);
-        assert_eq!(desired_fillers(6, 0, 0), 0);
-        assert_eq!(desired_fillers(6, 1, 0), 5);
-        assert_eq!(desired_fillers(6, 2, 1), 3);
-        assert_eq!(desired_fillers(6, 6, 0), 0);
-        assert_eq!(desired_fillers(6, 4, 4), 0);
+    fn desired_fillers_returns_exact_unlimited_n_without_y_subtraction() {
+        assert_eq!(desired_fillers(0, 1), 0);
+        assert_eq!(desired_fillers(6, 0), 0);
+        assert_eq!(desired_fillers(6, 1), 6);
+        assert_eq!(desired_fillers(6, 6), 6);
+        assert_eq!(desired_fillers(150, 4), 150);
+    }
+
+    #[test]
+    fn stuck_tracker_triggers_after_15s_or_move_failures_and_respects_exemptions() {
+        let mut st = StuckTracker::new((1000, 1000), 10);
+        // Exempt (e.g. next to party leader or resting in town) never triggers even after 30s.
+        assert!(!st.observe((1000, 1000), false, true, 10 + 30 * SECOND));
+
+        // Before 15s without movement (< 48 px): not stuck yet.
+        assert!(!st.observe((1020, 1010), false, false, 10 + 30 * SECOND + 14 * SECOND));
+        // At 15s without >= 48 px displacement or combat: triggers relocation!
+        assert!(st.observe((1020, 1010), false, false, 10 + 30 * SECOND + 15 * SECOND));
+
+        // Reset after relocation; moving >= 48 px refreshes progress timer.
+        st.reset((2000, 2000), 1000);
+        assert!(!st.observe((2060, 2000), false, false, 1000 + 14 * SECOND));
+        assert!(!st.observe((2060, 2000), false, false, 1000 + 20 * SECOND));
+
+        // 4 consecutive refused `move` commands trigger immediate relocation without waiting 15s.
+        for _ in 0..3 {
+            st.record_cmd_result("move 2100 2000 run 0", true, 1400);
+            assert!(!st.observe((2060, 2000), false, false, 1401));
+        }
+        st.record_cmd_result("move 2100 2000 run 0", true, 1402);
+        assert!(st.observe((2060, 2000), false, false, 1403));
     }
 
     #[test]
@@ -1160,12 +1407,11 @@ mod tests {
             );
         }
 
-        // Target Y = 4 -> wants 3 map-filler bots (staggered max 2 per sweep).
-        let (y, count1) = set_target_per_map(&world, 4);
-        assert_eq!(y, 4);
-        assert_eq!(count1, 2);
-        tick(&world, RECONCILE_INTERVAL_TICKS);
-        assert_eq!(status(&world), (4, 3));
+        // Exact N = 4 -> spawns all 4 map-filler bots immediately (no Y - 1 subtraction).
+        let (n, count1) = set_target_per_map(&world, 4);
+        assert_eq!(n, 4);
+        assert_eq!(count1, 4);
+        assert_eq!(status(&world), (4, 4));
 
         // Verify bots are isolated from persistent `SimbotHost.snapshot.bots`.
         assert!(super::super::lock_host(&world).as_ref().unwrap().snapshot.bots.is_empty());
@@ -1226,7 +1472,7 @@ mod tests {
         tick(&world, leave_tick);
         assert_eq!(
             super::super::lock_map_filler(&world).active_on_map(70),
-            3,
+            4,
             "bots remain during grace window"
         );
 
@@ -1238,16 +1484,179 @@ mod tests {
             "despawned filler account must be removed from world.accounts"
         );
 
-        // Explicit Y = 0 immediately wipes bots without waiting for grace period.
+        // Unlimited N > 30 (e.g. 38) fills cleanly across fast-fill sweeps, and N = 0 wipes immediately.
         {
             let mut accounts = world.accounts.lock().unwrap();
             let hero = accounts.get_mut("real_hero").unwrap().role.as_mut().unwrap();
             hero.world = 70;
             hero.stats.set_fight_state(1);
         }
-        let (_, spawned) = set_target_per_map(&world, 4);
-        assert_eq!(spawned, 2);
-        let (y0, after_zero) = set_target_per_map(&world, 0);
-        assert_eq!((y0, after_zero), (0, 0));
+        let mut fill_tick = expire_tick + 1;
+        world.frames.store(fill_tick, std::sync::atomic::Ordering::Relaxed);
+        let (n38, first_batch) = set_target_per_map(&world, 38);
+        assert_eq!(n38, 38);
+        assert_eq!(first_batch, MAX_SPAWN_PER_SWEEP);
+        for _ in 0..18 {
+            fill_tick += 1;
+            world.frames.store(fill_tick, std::sync::atomic::Ordering::Relaxed);
+            tick(&world, fill_tick);
+        }
+        assert_eq!(status(&world), (38, 38), "unlimited N > 30 must fill all 38 bots");
+        let (n0, after_zero) = set_target_per_map(&world, 0);
+        assert_eq!((n0, after_zero), (0, 0));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn late_maps_spawn_55_walkable_bots_and_relocate_wedged_bot() {
+        use std::sync::Arc;
+        use crate::late_maps::{ByMap, LateMaps};
+        use crate::listen::world_data::GateSeeds;
+
+        let host = super::super::SimbotHost::from_config_path(
+            std::env::temp_dir().join("jx-map-filler-latemaps-no-config.json"),
+        );
+        let mut world = crate::listen::new_real_test_world(host, &[53, 70]);
+
+        // Replace eager `obstacles.ready` with pure `LateMaps` (simulating `solo` mode!).
+        let late_root = jx_data::DataRoot::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
+        )
+        .expect("data/server");
+        let slots = crate::world::load_worlds(&late_root);
+        let late = Arc::new(LateMaps::new(
+            late_root,
+            slots,
+            GateSeeds::default(),
+            world.map_rules.clone(),
+        ));
+        world.obstacles = ByMap::new(HashMap::new(), Some(&late), LateMaps::obstacles);
+        world.late_maps = Some(Arc::clone(&late));
+        world.playable_cache.lock().unwrap().clear();
+        assert!(world.obstacles.ready.is_empty(), "must test pure LateMaps path");
+
+        // Find one genuinely walkable spot for the real player and one blocked spot on map 70.
+        let (open_x, open_y, blocked_x, blocked_y) = {
+            let npcs = world.npcs.lock().unwrap();
+            let (mx, my) = npcs
+                .iter()
+                .find(|n| n.world == 70 && n.kind == 0 && n.level > 0 && n.hp_max > 0)
+                .map(|n| (n.spawn_x, n.spawn_y))
+                .expect("map 70 mob");
+            drop(npcs);
+            let _ = world.playable_mask(70);
+            let mut found_open = (mx, my);
+            for r in 0..20 {
+                let (cx, cy) = (mx + r * 32, my);
+                if is_roomy_open(&world, 70, cx, cy) {
+                    found_open = (cx, cy);
+                    break;
+                }
+            }
+            let mut found_blocked = None;
+            'scan: for dx in -80..=80 {
+                for dy in -80..=80 {
+                    let (bx, by) = (found_open.0 + dx * 32, found_open.1 + dy * 32);
+                    if !is_open(&world, 70, bx, by) {
+                        found_blocked = Some((bx, by));
+                        break 'scan;
+                    }
+                }
+            }
+            let (bx, by) = found_blocked.expect("map 70 must contain blocked obstacle cells");
+            (found_open.0, found_open.1, bx, by)
+        };
+
+        // Add a real player on map 70.
+        {
+            let data = starter_role_data("late_hero", "LateHero", 0, 0, 70);
+            let mut role = Role::from_role_data(
+                &data,
+                &world.player_tables,
+                &world.item_catalog,
+                &world.obstacles,
+                (70, open_x, open_y),
+            );
+            role.stats.set_fight_state(1);
+            world.accounts.lock().unwrap().insert(
+                "late_hero".into(),
+                Account {
+                    password: String::new(),
+                    role: Some(role),
+                    active_session: Some(1),
+                },
+            );
+        }
+
+        // Fill N = 55 bots on pure LateMaps -> every bot must land on `is_roomy_open`.
+        let mut t = 1u64;
+        world.frames.store(t, std::sync::atomic::Ordering::Relaxed);
+        let _ = set_target_per_map(&world, 55);
+        for _ in 0..30 {
+            t += 1;
+            world.frames.store(t, std::sync::atomic::Ordering::Relaxed);
+            tick(&world, t);
+            if status(&world).1 == 55 {
+                break;
+            }
+        }
+        assert_eq!(status(&world), (55, 55));
+        let bot_accts: Vec<String> = super::super::lock_map_filler(&world)
+            .bots
+            .iter()
+            .map(|b| b.account.clone())
+            .collect();
+        {
+            let accounts = world.accounts.lock().unwrap();
+            for acct in &bot_accts {
+                let r = accounts[acct].role.as_ref().unwrap();
+                assert!(
+                    is_roomy_open(&world, 70, r.x, r.y),
+                    "bot {acct} spawned on non-roomy/blocked LateMaps tile ({}, {})",
+                    r.x,
+                    r.y
+                );
+            }
+        }
+
+        // Wedge one bot at a blocked coordinate far from all monsters so it can neither move nor fight.
+        let wedged_acct = bot_accts[0].clone();
+        let far_blocked = (blocked_x, blocked_y);
+        {
+            let mut st = super::super::lock_map_filler(&world);
+            st.bots[0].stuck.reset(far_blocked, t);
+        }
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let r = accounts.get_mut(&wedged_acct).unwrap().role.as_mut().unwrap();
+            r.x = far_blocked.0;
+            r.y = far_blocked.1;
+        }
+        // Advance up to 16 seconds -> watchdog must relocate the wedged bot onto an open walkable tile!
+        for _ in 0..(16 * SECOND) {
+            t += 1;
+            world.frames.store(t, std::sync::atomic::Ordering::Relaxed);
+            tick(&world, t);
+            let escaped = world
+                .accounts
+                .lock()
+                .unwrap()
+                .get(&wedged_acct)
+                .and_then(|a| a.role.as_ref())
+                .is_some_and(|r| (r.x, r.y) != far_blocked && is_roomy_open(&world, 70, r.x, r.y));
+            if escaped {
+                break;
+            }
+        }
+        let (rx, ry) = {
+            let accounts = world.accounts.lock().unwrap();
+            let r = accounts[&wedged_acct].role.as_ref().unwrap();
+            (r.x, r.y)
+        };
+        assert_ne!((rx, ry), far_blocked, "wedged bot must relocate within 15s");
+        assert!(
+            is_roomy_open(&world, 70, rx, ry),
+            "relocated bot must land on roomy open tile, got ({rx}, {ry})"
+        );
     }
 }

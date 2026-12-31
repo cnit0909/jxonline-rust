@@ -1,8 +1,9 @@
 //! End-to-end headless scenario verification for ephemeral map-filler bots (#948, #950).
 //!
-//! Covers dynamic X/Y spawning, Admin Panel `test_tool map_bots` & non-admin guard,
+//! Covers exact-`N` unlimited spawning (including `N > 30`, no `Y` headcount subtraction),
+//! Admin Panel `test_tool map_bots <N>` & non-admin guard, 15s anti-stuck terrain recovery,
 //! player PT auto-accept, Đồ sát PK retaliation + zero-drop death + revive & `Thần Hành Phù`
-//! return, trade refusal, rate-limited Vietnamese `say near` chatter, and immediate `Y = 0` wipe.
+//! return, trade refusal, rate-limited Vietnamese `say near` chatter, and immediate `N = 0` wipe.
 
 use super::*;
 use crate::module::simbot::map_filler;
@@ -14,7 +15,7 @@ fn map_filler_end_to_end_interactions_admin_pk_pt_chat_and_despawn() {
         return;
     };
     let mut report = ScenarioReport::new(
-        "Bot luyện công động: X/Y, Admin Y, PT, đánh trả PK, không rơi đồ, phù lên lại, chặn trade & chat gần (#950)",
+        "Bot luyện công động: sinh đúng N không giới hạn, chống kẹt 15s, PT, đánh trả PK, không rơi đồ, phù lên lại, chặn trade & chat gần (#948, #950)",
     );
 
     // Ensure map 70 has >= 6 training mobs and map 53 is available as revive town.
@@ -59,8 +60,8 @@ fn map_filler_end_to_end_interactions_admin_pk_pt_chat_and_despawn() {
         ..PlayerCfg::new("normal_user", "NormalUser")
     });
 
-    // 1. Non-admin rejected; Admin sets Y = 6 -> 2 real players + 4 bots = 6.
-    let denied = sc.exec("normal_user", "test_tool map_bots 6");
+    // 1. Non-admin rejected; Admin sets N = 5 -> spawns exact 5 bots (not 5 - 2 = 3).
+    let denied = sc.exec("normal_user", "test_tool map_bots 5");
     report.record(
         "Chặn non-admin",
         "fail admin_card_denied",
@@ -69,26 +70,87 @@ fn map_filler_end_to_end_interactions_admin_pk_pt_chat_and_despawn() {
         &denied,
     );
 
-    let set_ok = sc.exec("gm_hero", "test_tool map_bots 6");
-    // Advance 3 seconds so staggered spawn (2/sec) fills all 4 map-filler slots.
-    for t in 1..=60u64 {
-        sc.world.frames.store(t, std::sync::atomic::Ordering::Relaxed);
-        map_filler::tick(&sc.world, t);
-    }
-    let (y_now, active_now) = map_filler::status(&sc.world);
+    let set_5 = sc.exec("gm_hero", "test_tool map_bots 5");
+    let (n5, active5) = map_filler::status(&sc.world);
     report.record(
-        "Admin đặt Y=6 (2 player + 4 bot)",
-        "Y=6, active=4",
-        format!("Y={y_now}, active={active_now}"),
-        set_ok.contains("ok test_tool map_bots 6") && y_now == 6 && active_now == 4,
-        &set_ok,
+        "Admin đặt N=5 -> sinh đúng 5 bot (không trừ player)",
+        "N=5, active=5",
+        format!("N={n5}, active={active5}"),
+        set_5.contains("ok test_tool map_bots 5") && n5 == 5 && active5 == 5,
+        &set_5,
     );
 
-    // Pick first map-filler bot and place near gm_hero for interaction tests.
+    // 1b. Unlimited N > 30: Admin sets N = 45 -> fast-fill reaches 45 bots without 30 cap.
+    let set_45 = sc.exec("gm_hero", "test_tool map_bots 45");
+    let mut t = 0u64;
+    for _ in 0..30 {
+        t += 1;
+        sc.world.frames.store(t, std::sync::atomic::Ordering::Relaxed);
+        map_filler::tick(&sc.world, t);
+        if map_filler::status(&sc.world).1 == 45 {
+            break;
+        }
+    }
+    let (n45, active45) = map_filler::status(&sc.world);
+    report.record(
+        "Admin đặt N=45 (vượt trần 30 cũ) -> đủ 45 bot",
+        "N=45, active=45",
+        format!("N={n45}, active={active45}"),
+        set_45.contains("ok test_tool map_bots 45") && n45 == 45 && active45 == 45,
+        &set_45,
+    );
+
+    // Trim back down to N = 5 for focused interaction & anti-stuck checks.
+    let _ = sc.exec("gm_hero", "test_tool map_bots 5");
+    assert_eq!(map_filler::status(&sc.world), (5, 5));
+
+    // 1c. Anti-stuck 15s watchdog: wedge a bot far from all monsters with 0 progress -> auto-relocates.
     let bot_acct = {
         let st = crate::module::simbot::lock_map_filler(&sc.world);
         st.bots[0].account.clone()
     };
+    let wedged_pos = (-50_000, -50_000);
+    {
+        let mut st = crate::module::simbot::lock_map_filler(&sc.world);
+        st.bots[0].home_spot = wedged_pos;
+        st.bots[0].stuck.reset(wedged_pos, t);
+    }
+    sc.with_role_mut(&bot_acct, |r| {
+        r.world = 70;
+        r.x = wedged_pos.0;
+        r.y = wedged_pos.1;
+        r.stats.set_fight_state(1);
+    });
+    for _ in 0..(16 * 18) {
+        t += 1;
+        sc.world.frames.store(t, std::sync::atomic::Ordering::Relaxed);
+        map_filler::tick(&sc.world, t);
+        let escaped = sc
+            .world
+            .accounts
+            .lock()
+            .unwrap()
+            .get(&bot_acct)
+            .and_then(|a| a.role.as_ref())
+            .is_some_and(|r| (r.x, r.y) != wedged_pos && r.x > 0 && r.y > 0);
+        if escaped {
+            break;
+        }
+    }
+    let after_wedge = {
+        let acc = sc.world.accounts.lock().unwrap();
+        let r = acc[&bot_acct].role.as_ref().unwrap();
+        (r.x, r.y)
+    };
+    report.record(
+        "Bot bị kẹt địa hình -> tự thoát kẹt trong <= 15s",
+        "tọa độ > (0, 0) gần bãi quái",
+        format!("{after_wedge:?}"),
+        after_wedge != wedged_pos && after_wedge.0 > 0 && after_wedge.1 > 0,
+        "",
+    );
+
+    // Place bot near gm_hero for interaction tests.
     let bot_hash = crate::team::fnv1a(&bot_acct);
     sc.with_role_mut(&bot_acct, |r| {
         r.world = 70;
@@ -109,7 +171,6 @@ fn map_filler_end_to_end_interactions_admin_pk_pt_chat_and_despawn() {
 
     // 3. Player invites map-filler bot to PT -> bot accepts via `team_reply` and joins party.
     let inv_rep = sc.exec("gm_hero", &format!("team_invite {bot_hash}"));
-    let mut t = 60u64;
     let mut saw_near_chat = false;
     let mut sample_chat = String::new();
     for _ in 0..20 {
@@ -241,13 +302,13 @@ fn map_filler_end_to_end_interactions_admin_pk_pt_chat_and_despawn() {
         "",
     );
 
-    // 6. Admin sets Y = 0 -> immediate clean wipe.
+    // 6. Admin sets N = 0 -> immediate clean wipe.
     let zero_rep = sc.exec("gm_hero", "test_tool map_bots 0");
     let wiped = zero_rep.contains("ok test_tool map_bots 0 active=0")
         && map_filler::status(&sc.world) == (0, 0);
     report.record(
-        "Admin đặt Y=0 -> tắt sạch ngay",
-        "Y=0, active=0",
+        "Admin đặt N=0 -> tắt sạch ngay",
+        "N=0, active=0",
         format!("{:?}", map_filler::status(&sc.world)),
         wiped,
         &zero_rep,

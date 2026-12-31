@@ -39,7 +39,6 @@ pub use config::{
     ActivitiesConfig, ArchetypeConfig, BlockedOptionRule, ConfigError, DaTauConfig, EconomyConfig,
     GoldenBossConfig, LlmChatConfig, MapFillerConfig, PldConfig, QuestsConfig, SimbotConfig,
     StallAnchor, StallCatalogItem, StallsConfig, TongKimConfig, TrainMapBand,
-    MAX_MAP_FILLER_TARGET,
 };
 pub use llm_chat::{
     build_shxt_prompt, sanitize_llm_line, ChatProvider, ChatProviderStats, LlmChatProvider,

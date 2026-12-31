@@ -1168,15 +1168,15 @@ fn handle_test_tool(world: &World, call: &Call) -> String {
             return "fail admin_card_denied\n".to_string();
         }
         if action == "map_bots_status" {
-            let (y, active) = crate::module::simbot::map_filler::status(world);
-            return format!("ok test_tool map_bots {y} active={active}\n");
+            let (n, active) = crate::module::simbot::map_filler::status(world);
+            return format!("ok test_tool map_bots {n} active={active}\n");
         }
         let Some(target) = arg_usize(1) else {
             return "fail test_tool_map_bots\n".to_string();
         };
-        let (y, active) = crate::module::simbot::map_filler::set_target_per_map(world, target);
+        let (n, active) = crate::module::simbot::map_filler::set_target_per_map(world, target);
         return format!(
-            "msg Đã đặt mục tiêu bot luyện công: Y={y} (đang hoạt động: {active}).\nok test_tool map_bots {y} active={active}\n"
+            "msg Đã đặt số bot luyện công mỗi bản đồ: {n} (đang hoạt động: {active}).\nok test_tool map_bots {n} active={active}\n"
         );
     }
 
