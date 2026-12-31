@@ -5,13 +5,19 @@ use serde::Deserialize;
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     pub faction: String,
+    #[serde(default = "default_task")]
+    pub task: i32,
     pub steps: Vec<Rule>,
+}
+
+fn default_task() -> i32 {
+    3
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
-    /// Exact task 3 value, or null for a character without a faction.
+    /// Exact quest task value, or null for a character without a faction.
     pub state: Option<i32>,
     pub min_level: u16,
     pub subtask: Option<i32>,
@@ -117,6 +123,10 @@ impl Plan {
                 && r.lacks.iter().all(|&(id, n)| count(id) < i32::from(n))
         })
     }
+}
+
+pub fn kunlun() -> Result<Plan, String> {
+    Plan::parse(include_str!("../quests/kunlun-10-40.json"))
 }
 
 pub fn tianwang() -> Result<Plan, String> {
