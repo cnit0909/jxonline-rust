@@ -82,7 +82,8 @@ fn map_filler_end_to_end_interactions_admin_pk_pt_chat_and_despawn() {
 
     // 1b. Unlimited N > 30: Admin sets N = 45 -> fast-fill reaches 45 bots without 30 cap.
     let set_45 = sc.exec("gm_hero", "test_tool map_bots 45");
-    let mut t = 0u64;
+    // Continue from the harness clock: going back in time would stall the reconcile interval.
+    let mut t = sc.world.frames.load(std::sync::atomic::Ordering::Relaxed);
     for _ in 0..30 {
         t += 1;
         sc.world.frames.store(t, std::sync::atomic::Ordering::Relaxed);
@@ -106,14 +107,24 @@ fn map_filler_end_to_end_interactions_admin_pk_pt_chat_and_despawn() {
 
     // 1c. Anti-stuck 15s watchdog: wedge a bot far from all monsters with 0 progress -> auto-relocates.
     let bot_acct = {
-        let st = crate::module::simbot::lock_map_filler(&sc.world);
-        st.bots[0].account.clone()
+        // Same-camp players cannot attack each other, so the PK step needs a bot of another camp.
+        let accts: Vec<String> = {
+            let st = crate::module::simbot::lock_map_filler(&sc.world);
+            st.bots.iter().map(|b| b.account.clone()).collect()
+        };
+        let acc = sc.world.accounts.lock().unwrap();
+        let gm_camp = acc["gm_hero"].role.as_ref().unwrap().stats.camp;
+        accts
+            .into_iter()
+            .find(|a| acc[a].role.as_ref().unwrap().stats.camp != gm_camp)
+            .expect("a filler bot of another camp")
     };
     let wedged_pos = (-50_000, -50_000);
     {
         let mut st = crate::module::simbot::lock_map_filler(&sc.world);
-        st.bots[0].home_spot = wedged_pos;
-        st.bots[0].stuck.reset(wedged_pos, t);
+        let bot = st.bots.iter_mut().find(|b| b.account == bot_acct).unwrap();
+        bot.home_spot = wedged_pos;
+        bot.stuck.reset(wedged_pos, t);
     }
     sc.with_role_mut(&bot_acct, |r| {
         r.world = 70;
