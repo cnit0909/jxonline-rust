@@ -2206,6 +2206,12 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                             npcs.iter()
                                 .any(|n| n.id == *id && cell_of(n.x as f64, n.y as f64) == turn)
                         });
+                        m.hit_players.retain(|acct| {
+                            accounts
+                                .get(acct)
+                                .and_then(|a| a.role.as_ref())
+                                .is_some_and(|r| cell_of(r.x as f64, r.y as f64) == turn)
+                        });
                     }
                     m.x += m.vx;
                     m.y += m.vy;
