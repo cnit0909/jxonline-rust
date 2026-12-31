@@ -274,55 +274,50 @@ pub fn apply_npc_skill_hit_to_player_with_team(
     }
     let eb = role.stats.compute_equip_bonuses();
     let (rphy, rcold, rlight, rfire, rpois) = role.stats.resistances(player_tables);
-    let series_delta = if eval.series_damage_p > 0
-        && crate::player::series_counters(
-            if eval.series >= 0 { eval.series } else { npc_series },
-            role.stats.series as i32,
-        )
-    {
-        -eval.series_damage_p
-    } else {
-        0
-    };
-    let ch = damage_channels(eval);
-    let total_non_poison = ch[0].saturating_add(ch[1]).saturating_add(ch[2]).saturating_add(ch[3]);
-    let mitigate = |amount: i32, elem: Option<crate::player::SkillElement>| -> i32 {
-        if amount <= 0 {
-            return 0;
-        }
-        let amount = if elem == Some(crate::player::SkillElement::Poison) {
-            amount
-        } else {
-            apply_dynamic_magic_shield(amount, eb.dynamic_magic_shield, total_non_poison)
-        };
-        let (base_res, armor) = match elem {
-            None => (rphy, eb.physics_armor_v),
-            Some(crate::player::SkillElement::Cold) => (rcold, eb.cold_armor_v),
-            Some(crate::player::SkillElement::Light) => (rlight, eb.light_armor_v),
-            Some(crate::player::SkillElement::Fire) => (rfire, eb.fire_armor_v),
-            Some(crate::player::SkillElement::Poison) => (rpois, eb.poison_armor_v),
-        };
-        let res_delta = role.status.curse_res_delta(now, elem);
-        let after_res = mitigate_channel(
-            amount,
-            base_res,
-            res_delta,
-            series_delta,
-            MIN_RESIST_FLOOR,
-            MAX_RESIST_CAP,
-        );
-        apply_elemental_armor(after_res, armor).0
-    };
-    let phys = apply_deadly_strike(mitigate(ch[0], None), eval.deadly_pct, seed ^ 0xC817);
-    let m_cold = mitigate(ch[1], Some(crate::player::SkillElement::Cold));
-    let m_fire = mitigate(ch[2], Some(crate::player::SkillElement::Fire));
-    let m_light = mitigate(ch[3], Some(crate::player::SkillElement::Light));
-    let m_poison = mitigate(ch[4], Some(crate::player::SkillElement::Poison));
-    let channels = [phys, m_cold, m_fire, m_light, m_poison];
-    let total = (phys + m_cold + m_fire + m_light + m_poison)
-        .max(if ch.iter().any(|&v| v > 0) { 1 } else { 0 });
+    let res_pairs = [
+        (rphy, MAX_RESIST_CAP),
+        (rcold, MAX_RESIST_CAP),
+        (rlight, MAX_RESIST_CAP),
+        (rfire, MAX_RESIST_CAP),
+        (rpois, MAX_RESIST_CAP),
+    ];
+    let res_deltas = [
+        role.status.curse_res_delta(now, None),
+        role.status.curse_res_delta(now, Some(crate::player::SkillElement::Cold)),
+        role.status.curse_res_delta(now, Some(crate::player::SkillElement::Fire)),
+        role.status.curse_res_delta(now, Some(crate::player::SkillElement::Light)),
+        role.status.curse_res_delta(now, Some(crate::player::SkillElement::Poison)),
+    ];
+    let armors = [
+        eb.physics_armor_v,
+        eb.cold_armor_v,
+        eb.fire_armor_v,
+        eb.light_armor_v,
+        eb.poison_armor_v,
+    ];
+    let resolved = resolve_five_channel_hit(FiveChannelHitInput {
+        eval,
+        attacker_phys_dmg_p: 0,
+        attacker_series: if eval.series >= 0 { eval.series } else { npc_series },
+        defender_series: role.stats.series as i32,
+        defender_hp: role.stats.life,
+        res_pairs,
+        res_deltas,
+        armors,
+        min_res_floor: MIN_RESIST_FLOOR,
+        dynamic_magic_shield: eb.dynamic_magic_shield,
+        deadly_pct: eval.deadly_pct,
+        fatally_strike_pct: 0,
+        fatally_strike_res: 0,
+        crit_seed: seed ^ 0xC817,
+        fatal_seed: seed ^ 0xFA7A,
+    });
+    let channels = resolved.channels;
+    let [phys, m_cold, m_fire, m_light, m_poison] = channels;
+    let series_delta = resolved.series_delta;
+    let total = resolved.total.max(if resolved.has_raw_dmg { 1 } else { 0 });
 
-    apply_hit_element_effects(
+    apply_hit_element_effects_with_series_delta(
         &mut role.status,
         now,
         target_acct,
@@ -334,6 +329,7 @@ pub fn apply_npc_skill_hit_to_player_with_team(
         eb.poison_reduce,
         eb.poison_dmg_reduce,
         eval.eq_poison,
+        series_delta,
         1,
         1,
         0,
@@ -733,7 +729,7 @@ pub fn tick_npcs_with_skill_casts(
             if let Some(ref acct) = credit_acct {
                 if let Some(role) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) {
                     role.pending_events
-                        .push(format!("hit {} {} {} {}", npc.id, pdmg, npc.hp, npc.hp_max));
+                        .push(format!("hit {} {} {} {} elem=poison", npc.id, pdmg, npc.hp, npc.hp_max));
                 }
             }
             if npc.hp <= 0 {
@@ -3188,6 +3184,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             elem: HitResult::elem_token(Some(crate::player::SkillElement::Fire)),
             crit: false,
             fatal: false,
+            channels: [0, 0, 120, 0, 0],
         };
         assert_eq!(normal.tokens(), "elem=fire");
 
@@ -3196,6 +3193,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             elem: HitResult::elem_token(None),
             crit: true,
             fatal: false,
+            channels: [240, 0, 0, 0, 0],
         };
         assert_eq!(crit_only.tokens(), "elem=phys crit");
 
@@ -3204,8 +3202,25 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             elem: HitResult::elem_token(Some(crate::player::SkillElement::Cold)),
             crit: true,
             fatal: true,
+            channels: [0, 480, 0, 0, 0],
         };
         assert_eq!(both.tokens(), "elem=cold crit fatal");
+
+        let multi = HitResult {
+            dmg: 185,
+            elem: HitResult::dominant_elem(
+                Some(crate::player::SkillElement::Fire),
+                [120, 20, 45, 0, 0],
+            ),
+            crit: true,
+            fatal: false,
+            channels: [120, 20, 45, 0, 0],
+        };
+        assert_eq!(multi.tokens(), "elem=fire phys=120 cold=20 fire=45 crit");
+
+        let scaled = HitResult::scale_channels_for_display([120, 20, 45, 0, 0], 37);
+        assert_eq!(scaled.iter().sum::<i32>(), 37);
+        assert!(scaled[0] > scaled[2] && scaled[2] > scaled[1] && scaled[1] > 0);
     }
 
     #[test]

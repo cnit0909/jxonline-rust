@@ -738,6 +738,8 @@ struct HitStyle {
     elem: DmgElem,
     crit: bool,
     fatal: bool,
+    /// Optional post-mitigation breakdown `[phys, cold, fire, light, poison]` when >= 2 channels hit.
+    channels: [i32; 5],
 }
 
 fn parse_hit_style(parts: &[&str]) -> HitStyle {
@@ -751,20 +753,36 @@ fn parse_hit_style(parts: &[&str]) -> HitStyle {
             "elem=phys" => style.elem = DmgElem::Phys,
             "crit" => style.crit = true,
             "fatal" => style.fatal = true,
-            _ => {}
+            _ => {
+                if let Some(v) = tok.strip_prefix("phys=").and_then(|s| s.parse::<i32>().ok()) {
+                    style.channels[0] = v.max(0);
+                } else if let Some(v) = tok.strip_prefix("cold=").and_then(|s| s.parse::<i32>().ok()) {
+                    style.channels[1] = v.max(0);
+                } else if let Some(v) = tok.strip_prefix("fire=").and_then(|s| s.parse::<i32>().ok()) {
+                    style.channels[2] = v.max(0);
+                } else if let Some(v) = tok.strip_prefix("light=").and_then(|s| s.parse::<i32>().ok()) {
+                    style.channels[3] = v.max(0);
+                } else if let Some(v) = tok.strip_prefix("poison=").and_then(|s| s.parse::<i32>().ok()) {
+                    style.channels[4] = v.max(0);
+                }
+            }
         }
     }
     style
 }
 
-fn format_hit_float(dmg: i32, style: HitStyle) -> (String, Color, u32) {
-    let col = match style.elem {
+fn elem_float_color(elem: DmgElem) -> Color {
+    match elem {
         DmgElem::Phys => Color::srgb_u8(0xFF, 0xF2, 0xB2),
         DmgElem::Fire => Color::srgb_u8(0xFF, 0x8C, 0x32),
         DmgElem::Cold => Color::srgb_u8(0x66, 0xD9, 0xFF),
         DmgElem::Light => Color::srgb_u8(0xFF, 0xE6, 0x4D),
         DmgElem::Poison => Color::srgb_u8(0x66, 0xE6, 0x66),
-    };
+    }
+}
+
+fn format_hit_float(dmg: i32, style: HitStyle) -> (String, Color, u32) {
+    let col = elem_float_color(style.elem);
     let (msg, px) = match (style.fatal, style.crit) {
         (false, false) => (format!("-{dmg}"), 14),
         (false, true) => (format!("-{dmg}!"), 16),
@@ -774,13 +792,55 @@ fn format_hit_float(dmg: i32, style: HitStyle) -> (String, Color, u32) {
     (msg, col, px)
 }
 
+/// Formats one or more stacked floating damage numbers for a hit.
+/// When the server supplies >= 2 non-zero channel values (`phys/cold/fire/light/poison`),
+/// each active channel renders in its own element color; `crit` applies to `Phys`.
+fn format_hit_floats(dmg: i32, style: HitStyle) -> Vec<(String, Color, u32)> {
+    const ELEMS: [DmgElem; 5] = [
+        DmgElem::Phys,
+        DmgElem::Cold,
+        DmgElem::Fire,
+        DmgElem::Light,
+        DmgElem::Poison,
+    ];
+    let active_count = style.channels.iter().filter(|&&v| v > 0).count();
+    if active_count < 2 {
+        return vec![format_hit_float(dmg, style)];
+    }
+    let mut out = Vec::with_capacity(active_count + usize::from(style.fatal));
+    let mut channel_sum = 0i32;
+    for (idx, (&val, &elem)) in style.channels.iter().zip(&ELEMS).enumerate() {
+        if val <= 0 {
+            continue;
+        }
+        channel_sum += val;
+        let is_phys_crit = idx == 0 && style.crit;
+        let (msg, px) = if is_phys_crit {
+            (format!("-{val}!"), 16)
+        } else {
+            (format!("-{val}"), 14)
+        };
+        out.push((msg, elem_float_color(elem), px));
+    }
+    if style.fatal {
+        let fatal_extra = dmg - channel_sum;
+        if fatal_extra > 0 {
+            out.push((format!("Chí tử -{fatal_extra}"), Color::srgb_u8(0xFF, 0x55, 0x55), 17));
+        } else if let Some(first) = out.first_mut() {
+            first.0 = format!("Chí tử {}", first.0);
+            first.2 = 17;
+        }
+    }
+    out
+}
+
 #[derive(Clone, Debug)]
 enum CombatEvent {
     /// `srv`: the missile that hit draws the effect itself.
     Hit { id: u32, dmg: i32, style: HitStyle, srv: bool },
     Miss { id: u32 },
     Kill { id: u32, exp: i32, levels: i32 },
-    PlayerHit { npc_id: u32, dmg: i32 },
+    PlayerHit { npc_id: u32, dmg: i32, poison_dot: bool },
     PlayerMiss { npc_id: u32 },
 }
 
@@ -2135,6 +2195,7 @@ fn network(
             sync.combat_events.push(CombatEvent::PlayerHit {
                 npc_id: parts[1].parse::<u32>().unwrap_or(0),
                 dmg: n(2),
+                poison_dot: parts[3..].contains(&"elem=poison"),
             });
             continue;
         }
@@ -5591,16 +5652,20 @@ fn show_npcs(
         match ev {
             CombatEvent::Hit { id, dmg, style, srv } => {
                 if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
-                    if let Some(res) = tables.res_type(tpl) {
-                        audio.play_npc_action(res, NpcAction::Hurt);
+                    let is_poison_dot = style.elem == DmgElem::Poison && !srv;
+                    if !is_poison_dot {
+                        if let Some(res) = tables.res_type(tpl) {
+                            audio.play_npc_action(res, NpcAction::Hurt);
+                        }
                     }
                     if !srv {
                         actions
                             .pending_hit_impacts
                             .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
                     }
-                    let (msg, col, px) = format_hit_float(dmg, style);
-                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, msg, col, px);
+                    for (idx, (msg, col, px)) in format_hit_floats(dmg, style).into_iter().enumerate() {
+                        spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0 + idx as f32 * 16.0, msg, col, px);
+                    }
                 } else if dmg > 0 {
                     if let Some(&rpos) = remote.render_positions.get(&id).or_else(|| remote.positions.get(&id)) {
                         if !srv {
@@ -5608,8 +5673,9 @@ fn show_npcs(
                                 .pending_hit_impacts
                                 .push((last_attack_skill, rpos));
                         }
-                        let (msg, col, px) = format_hit_float(dmg, style);
-                        spawn_float(rpos.x, -rpos.y * 0.5 + 68.0, msg, col, px);
+                        for (idx, (msg, col, px)) in format_hit_floats(dmg, style).into_iter().enumerate() {
+                            spawn_float(rpos.x, -rpos.y * 0.5 + 68.0 + idx as f32 * 16.0, msg, col, px);
+                        }
                     }
                 }
             }
@@ -5643,18 +5709,22 @@ fn show_npcs(
                     spawn_float(player_pos.x, player_wy + 108.0, "THĂNG CẤP!".into(), Color::srgb(1.0, 0.88, 0.2), 16);
                 }
             }
-            CombatEvent::PlayerHit { npc_id, dmg } => {
-                if let Ok(mut p) = player_q.single_mut() {
-                    p.hurt_flash_t = 0.22;
-                    p.sitting = false;
+            CombatEvent::PlayerHit { npc_id, dmg, poison_dot } => {
+                if !poison_dot {
+                    if let Ok(mut p) = player_q.single_mut() {
+                        p.hurt_flash_t = 0.22;
+                        p.sitting = false;
+                    }
+                    audio.play_player_oneshot(PlayerAction::Hurt);
                 }
-                audio.play_player_oneshot(PlayerAction::Hurt);
-                if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
-                    if let Some(res) = tables.res_type(tpl) {
-                        audio.play_npc_action(res, NpcAction::Attack);
+                if !poison_dot {
+                    if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
+                        if let Some(res) = tables.res_type(tpl) {
+                            audio.play_npc_action(res, NpcAction::Attack);
+                        }
                     }
                 }
-                if dmg > 0 && state_by_id.contains_key(&npc_id) {
+                if dmg > 0 && (poison_dot || state_by_id.contains_key(&npc_id)) {
                     spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 14);
                 }
             }
@@ -7431,7 +7501,7 @@ mod tests {
     fn hit_style_parses_tokens_and_formats_without_400_threshold() {
         assert_eq!(parse_hit_style(&["500", "1000"]), HitStyle::default());
         let style = parse_hit_style(&["0", "1000", "elem=fire", "crit", "fatal", "srv"]);
-        assert_eq!(style, HitStyle { elem: DmgElem::Fire, crit: true, fatal: true });
+        assert_eq!(style, HitStyle { elem: DmgElem::Fire, crit: true, fatal: true, channels: [0; 5] });
 
         // No hard-coded 400 threshold: 100 and 800 physical hits render identically (except value).
         let (_, c1, px1) = format_hit_float(100, HitStyle::default());
@@ -7440,7 +7510,10 @@ mod tests {
         assert_eq!(m2, "-800");
         assert_eq!(px1, 14);
 
-        let (m_crit, c_fire, px_crit) = format_hit_float(320, HitStyle { elem: DmgElem::Fire, crit: true, fatal: false });
+        let (m_crit, c_fire, px_crit) = format_hit_float(
+            320,
+            HitStyle { elem: DmgElem::Fire, crit: true, fatal: false, channels: [0; 5] },
+        );
         assert_eq!(m_crit, "-320!");
         assert_eq!(px_crit, 16);
         assert_ne!(c_fire, c1);
@@ -7448,6 +7521,33 @@ mod tests {
         let (m_fatal, _, px_fatal) = format_hit_float(650, style);
         assert_eq!(m_fatal, "Chí tử -650!");
         assert_eq!(px_fatal, 17);
+
+        // Multi-channel breakdown: outer fire + cold spear splits into 3 distinct colored floats,
+        // with `crit` applied only to the physical channel.
+        let multi = parse_hit_style(&[
+            "815",
+            "1000",
+            "elem=fire",
+            "phys=120",
+            "cold=20",
+            "fire=45",
+            "crit",
+            "srv",
+        ]);
+        assert_eq!(multi.channels, [120, 20, 45, 0, 0]);
+        let floats = format_hit_floats(185, multi);
+        assert_eq!(floats.len(), 3);
+        assert_eq!(floats[0], ("-120!".to_string(), elem_float_color(DmgElem::Phys), 16));
+        assert_eq!(floats[1], ("-20".to_string(), elem_float_color(DmgElem::Cold), 14));
+        assert_eq!(floats[2], ("-45".to_string(), elem_float_color(DmgElem::Fire), 14));
+
+        // Multi-channel + fatal extra appends a dedicated "Chí tử" line.
+        let multi_fatal = parse_hit_style(&["500", "1000", "elem=poison", "phys=80", "poison=33", "fatal"]);
+        let floats_f = format_hit_floats(363, multi_fatal);
+        assert_eq!(floats_f.len(), 3);
+        assert_eq!(floats_f[0].0, "-80");
+        assert_eq!(floats_f[1], ("-33".to_string(), elem_float_color(DmgElem::Poison), 14));
+        assert_eq!(floats_f[2].0, "Chí tử -250");
     }
 
     #[test]

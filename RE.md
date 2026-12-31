@@ -300,6 +300,14 @@ void KNpcAttribModify::MixPoisonDamage(KMagicAttrib *pDes, KMagicAttrib *pSrc) {
 - `poisonenhance_p` cộng vào `pNpc->m_CurrentPoisonEnhance` để rút ngắn chu kỳ `interval` giữa các nhịp nhảy độc (tối thiểu `1` frame).
 - `MixPoisonDamage` giống hệt giữa bản **6.0 Bạch Kim (`jx_linux_y`)** và bản 8 (`server_start`): chu kỳ mới bằng trung bình cộng `(c1 + c2) / 2`, sát thương mỗi nhịp là trung bình cộng sau khi quy đổi theo chu kỳ mới (**cộng dồn DPS**), và tổng thời gian là trung bình có trọng số theo `dmg * interval_kia`.
 
+**Các hàm bổ sung đã đối chiếu (`jx_linux_y`, issue #966):**
+| Hàm C++ gốc | Địa chỉ | Ghi chú & đối chiếu Rust |
+|---|---|---|
+| `KNpc::CalcPoisonAttribDamage` | `0x08092a90` | Thứ tự bắt buộc: (1) nạp `poisondamage_v` gốc và rút ngắn `c1 = max(1, v3 * (100 - m_CurrentPoisonEnhance) / 100)` (`0x08092b86`); (2) nhân `synergy_pct` (`addskilldamage`) chỉ lên `poisondamage_v` gốc **trước** khi trộn (`0x08092bba`); (3) nội công (`bIsPhysical == 0`, khi `poisondamage_v > 0`) gộp `m_MagicPoisonDamage.v0` (`addpoisonmagic_v` + `in_poison_dmg`) + `KPlayer::GetEngergyDamage()` (`0x080bf2a0`, `KNpc` trả `0` tại `0x080927e0`) với `t2 = 60, c2 = 10` rồi gọi `MixPoisonDamage` **1 lần duy nhất**; (4) ngoại công (`bIsPhysical != 0`) gộp `m_CurrentPoisonDamage.v0` (`addpoisondamage_v` + `poison_dmg`) với `t2 = 60, c2 = 10` rồi gọi `MixPoisonDamage` **1 lần duy nhất**. Rust: `EvaluatedSkillDamage::recompute_poison` (`crates/jx-player/src/lib.rs`). |
+| `KNpc::ReceiveDamage` (độc) | `0x080a1ff3..0x080a2018` | Gọi `CalcDamage(..., iVar15, iVar15, damage_poison, ...)` ngay lúc trúng đòn cho cả nội công lẫn ngoại công (`elem_channels[4] = poison_dmg`). Áp `m_CurrentPoisonTimeReducePercent` (cap 75% `>> 2`) **chỉ lên `t2` của đòn mới** trước khi gọi `AddPoisonState`. Khi khắc hệ (`local_30 = -seriesdamage_p != 0`), nhân `iVar15 = iVar15 * (100 - local_30) / 100` trước khi đưa vào `AddPoisonState`. Rust: `CombatStatus::apply_poison_mix` & `apply_hit_element_effects_with_series_delta` (`crates/jx-combat/src/lib.rs`). |
+| `KNpc::AddPoisonState` | `0x08091c10` | Trộn sát thương độc mới `(iVar15, iVar10, interval)` vào `m_PoisonState` đang chạy bằng công thức `MixPoisonDamage` (`0x080b07f0`). |
+| `KNpc::ProcessState` (nhịp độc) | `0x0809fab7..0x0809fb4f` | Trừ máu theo `m_PoisonState` mỗi chu kỳ `interval` (DoT độc). Phía server Rust phát `elem=poison` ở cả 4 điểm (`combat.rs` PvE DoT, `listen/mod.rs` PvP DoT, `aura.rs` Vô Hình Độc PvE/PvP) để client tô xanh lá đúng kênh độc. |
+
 ---
 
 ### Feature 3: `KMissle` & `KSkills` — `ĐÃ RE`

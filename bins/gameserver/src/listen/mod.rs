@@ -1279,12 +1279,12 @@ pub(crate) fn game_tick(world: &World, fx: &mut NpcFx) -> u64 {
                     role.stats.life = (role.stats.life - pdmg).max(min_hp);
                     role.stat_dirty = true;
                     role.pending_events
-                        .push(format!("phit {caster_hash} {pdmg}"));
+                        .push(format!("phit {caster_hash} {pdmg} elem=poison"));
                     if !caster.is_empty() && caster != *acct {
                         dot_caster_hits.push((
                             caster.clone(),
                             format!(
-                                "hit {} {pdmg} {} {}",
+                                "hit {} {pdmg} {} {} elem=poison",
                                 crate::team::fnv1a(acct),
                                 role.stats.life,
                                 role.stats.life_max
