@@ -1,6 +1,6 @@
 {
   "enabled": false,
-  "data_dir": "data/simbot",
+  "data_dir": "config/simbot",
   "target_online": 150,
   "online_min": 40,
   "online_max": 300,

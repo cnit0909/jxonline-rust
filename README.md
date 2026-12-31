@@ -15,13 +15,25 @@ Bản viết lại **Võ Lâm Truyền Kỳ (JX Online)** bằng Rust (gồm `go
 
 ## Chạy nhanh
 
-1. Khởi động cụm server (`goddess` + `bishop` + `gameserver`):
+1. Tải dữ liệu `data/` từ repo `jxonline-data` (hai repo độc lập, không dùng submodule):
+
+```bash
+git clone https://github.com/huynq55-v3/jxonline-data.git data
+```
+
+Khi cần cập nhật dữ liệu mới:
+
+```bash
+git -C data pull
+```
+
+2. Khởi động cụm server (`goddess` + `bishop` + `gameserver`):
 
 ```bash
 JX_ADMIN_CARD_ACCOUNTS=ten_account_admin ./start.sh
 ```
 
-2. Khởi động client:
+3. Khởi động client:
 
 ```bash
 cargo run -p client -- data/client
@@ -29,7 +41,7 @@ cargo run -p client -- data/client
 
 ## Bot simbot
 
-Chép `data/simbot/config.example.json` thành `data/simbot/config.json` rồi đặt `enabled` là `true`. Bot chỉ gửi lệnh như người chơi: luyện cấp, đi tiệm và làm nhiệm vụ thật.
+Chép `config/simbot/config.example.json` thành `config/simbot/config.json` rồi đặt `enabled` là `true`. Bot chỉ gửi lệnh như người chơi: luyện cấp, đi tiệm và làm nhiệm vụ thật.
 
 - `pk_ai_enabled`: bật AI PK trong vùng chiến đấu. Mặc định tắt. Khi bật, bot có thể chuyển sang chế độ PK và tấn công người chơi có quan hệ thù địch theo luật server.
 - `quests`: nhiệm vụ của bot. `max_concurrent` là số bot làm cùng lúc, `stuck_minutes` là số phút không có tiến độ thì báo kẹt, `wait_hours` là số giờ chờ trước khi thử lại.
