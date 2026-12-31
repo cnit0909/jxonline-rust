@@ -1,7 +1,8 @@
 //! In-game admin `Công cụ thử` (Test Tool) panel extending SHXT dev/testing workflows.
 //!
-//! Toggle with `` ` `` (`KeyCode::Backquote`). Access is gated on both sides:
-//! - Client only opens the panel after the server sends `admin_access 1`.
+//! Toggle with `Alt + P` or the red gear button to the left of the top HUD healthbar (next to `Cấp`).
+//! Access is gated on both sides:
+//! - Client only opens the panel and shows the gear button after the server sends `admin_access 1`.
 //! - Server validates `JX_ADMIN_CARD_ACCOUNTS` (`is_admin`) on every `test_tool` command.
 //!
 //! SHXT scope: strictly capped at skill 90 (no 120/150+).
@@ -33,6 +34,7 @@ pub const TEST_TOOL_FOCUS_KEY: &str = "test_tool";
 pub const TEST_TOOL_SIZE: Vec2 = Vec2::new(468.0, 490.0);
 /// Left portion of the header bar reserved for dragging (leaves room for the 4 tabs + `[X]`).
 pub const HEADER_DRAG_MAX_X: f32 = 210.0;
+pub const GEAR_BTN_SIZE: f32 = 22.0;
 
 const SERIES_NAMES: [&str; 5] = ["Kim", "Mộc", "Thủy", "Hỏa", "Thổ"];
 
@@ -649,6 +651,71 @@ fn opt_range(opt: &MagicOpt) -> (i32, i32) {
 #[derive(Component)]
 pub struct TestToolRoot;
 
+/// Marker on the red gear button next to `Cấp` on the top HUD healthbar.
+#[derive(Component)]
+pub struct TestToolHudBtn;
+
+/// Procedurally builds a crisp RGBA red gear icon for [`TestToolHudBtn`].
+pub fn build_red_gear_icon(size: u32) -> Image {
+    let s = size.max(12);
+    let mut data = vec![0u8; (s * s * 4) as usize];
+    let c = (s as f32 - 1.0) * 0.5;
+    let r_max = s as f32 * 0.46;
+    let r_root = s as f32 * 0.34;
+    let r_inner = s as f32 * 0.145;
+    let teeth = 8.0_f32;
+    for y in 0..s {
+        for x in 0..s {
+            let dx = x as f32 - c;
+            let dy = y as f32 - c;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let ang = dy.atan2(dx);
+            // Smooth square-ish tooth wave for crisp 8-tooth gear silhouette.
+            let wave = (ang * teeth).cos();
+            let r_outer = if wave > 0.25 {
+                r_max
+            } else if wave < -0.25 {
+                r_root
+            } else {
+                r_root + (r_max - r_root) * ((wave + 0.25) / 0.5)
+            };
+            let idx = ((y * s + x) * 4) as usize;
+            if dist <= r_outer && dist >= r_inner {
+                let border = (r_outer - dist) < 1.1 || (dist - r_inner) < 1.0;
+                if border {
+                    data[idx] = 120;
+                    data[idx + 1] = 16;
+                    data[idx + 2] = 16;
+                    data[idx + 3] = 255;
+                } else {
+                    let shade = (1.0 - (dy / r_max) * 0.22).clamp(0.72, 1.15);
+                    data[idx] = (232.0 * shade).clamp(0.0, 255.0) as u8;
+                    data[idx + 1] = (46.0 * shade).clamp(0.0, 255.0) as u8;
+                    data[idx + 2] = (46.0 * shade).clamp(0.0, 255.0) as u8;
+                    data[idx + 3] = 255;
+                }
+            }
+        }
+    }
+    Image::new(
+        bevy::render::render_resource::Extent3d {
+            width: s,
+            height: s,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        data,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        default(),
+    )
+}
+
+pub fn is_toggle_hotkey_pressed(keys: &ButtonInput<KeyCode>) -> bool {
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    alt && !ctrl && keys.just_pressed(KeyCode::KeyP)
+}
+
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropdownBtn {
     Close,
@@ -726,6 +793,7 @@ pub fn plugin(app: &mut App) {
             handle_test_tool_input
                 .in_set(ClientSet::Input)
                 .before(crate::ui_manager::handle_escape_key),
+            sync_test_tool_hud_btn.in_set(ClientSet::Draw),
             rebuild_test_tool_ui
                 .in_set(ClientSet::Draw)
                 .before(crate::ui_kit::sync_ui_windows),
@@ -927,6 +995,7 @@ fn handle_test_tool_input(
     net: Option<Res<Net>>,
     mut state: ResMut<TestToolState>,
     mut win_closed: MessageReader<UiWindowClosed>,
+    hud_btn_q: Query<(&ComputedNode, &UiGlobalTransform), With<TestToolHudBtn>>,
     dd_btn_q: Query<(&DropdownBtn, &ComputedNode, &UiGlobalTransform)>,
     btn_q: Query<(&TestToolBtn, &ComputedNode, &UiGlobalTransform)>,
 ) {
@@ -1026,11 +1095,29 @@ fn handle_test_tool_input(
     } else {
         kb_events.clear();
         let kb_busy = focus.as_deref().is_some_and(|f| f.is_blocked());
-        if !kb_busy && state.admin_access && keys.just_pressed(KeyCode::Backquote) {
+        if !kb_busy && state.admin_access && is_toggle_hotkey_pressed(&keys) {
             state.toggle();
             if state.open {
                 let tab = state.tab;
                 ensure_tab_loaded(tab, &mut state, net.as_deref());
+            }
+        }
+    }
+
+    // Handle click on the red gear HUD button next to `Cấp` (visible only to admins).
+    if state.admin_access
+        && mouse.just_released(MouseButton::Left)
+        && pointer.allows_left(UiSurfaceKind::TopHud)
+    {
+        for (cn, tf) in &hud_btn_q {
+            if hit_test_opt(pointer.cursor_phys, cn, tf) {
+                pointer.consume_left();
+                state.toggle();
+                if state.open {
+                    let tab = state.tab;
+                    ensure_tab_loaded(tab, &mut state, net.as_deref());
+                }
+                return;
             }
         }
     }
@@ -1474,6 +1561,29 @@ fn spawn_row(parent: &mut ChildSpawnerCommands, label: &str, build: impl FnOnce(
             })
             .with_children(build);
         });
+}
+
+fn sync_test_tool_hud_btn(
+    form: Res<Form>,
+    state: Res<TestToolState>,
+    mut q: Query<(&mut Node, &mut BorderColor, &mut BackgroundColor), With<TestToolHudBtn>>,
+) {
+    let show = form.in_game && state.admin_access;
+    for (mut node, mut border, mut bg) in &mut q {
+        let target_display = if show { Display::Flex } else { Display::None };
+        if node.display != target_display {
+            node.display = target_display;
+        }
+        if show {
+            if state.open {
+                *border = BorderColor::all(Color::srgb_u8(255, 110, 110));
+                *bg = BackgroundColor(Color::srgba_u8(78, 18, 18, 240));
+            } else {
+                *border = BorderColor::all(Color::srgb_u8(190, 50, 50));
+                *bg = BackgroundColor(Color::srgba_u8(28, 12, 12, 225));
+            }
+        }
+    }
 }
 
 fn rebuild_test_tool_ui(
@@ -2301,5 +2411,46 @@ mod tests {
             build_custom_create_cmd(&s),
             Some("test_tool item_create_custom 0 1 10 2 126:10:50".into())
         );
+    }
+
+    #[test]
+    fn test_tool_hotkey_is_alt_p_and_gear_icon_is_red() {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::Backquote);
+        assert!(!is_toggle_hotkey_pressed(&keys), "backquote must no longer toggle");
+
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::KeyP);
+        assert!(!is_toggle_hotkey_pressed(&keys), "bare P is Team hotkey");
+
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyP);
+        assert!(!is_toggle_hotkey_pressed(&keys), "Ctrl+P is Tong hotkey");
+
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::AltLeft);
+        keys.press(KeyCode::KeyP);
+        assert!(is_toggle_hotkey_pressed(&keys), "Alt+P must toggle test tool");
+
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::AltRight);
+        keys.press(KeyCode::KeyP);
+        assert!(is_toggle_hotkey_pressed(&keys), "Right Alt+P must toggle test tool");
+
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::AltLeft);
+        keys.press(KeyCode::KeyP);
+        assert!(!is_toggle_hotkey_pressed(&keys), "Ctrl+Alt+P must not toggle test tool");
+
+        let img = build_red_gear_icon(GEAR_BTN_SIZE as u32);
+        let bytes = img.data.expect("rgba data");
+        assert_eq!(bytes.len(), (GEAR_BTN_SIZE as usize) * (GEAR_BTN_SIZE as usize) * 4);
+        // Center hole is transparent; gear ring contains bright red pixels.
+        let center_idx = (11 * 22 + 11) * 4;
+        assert_eq!(bytes[center_idx + 3], 0, "gear center should be transparent");
+        let has_red = bytes.chunks_exact(4).any(|px| px[3] == 255 && px[0] > 180 && px[1] < 80);
+        assert!(has_red, "gear icon should contain bright red pixels");
     }
 }

@@ -2125,6 +2125,41 @@ pub fn spawn_in_game_ui(
                     }
                 });
 
+                // Red gear button to the left of the healthbar (next to `Cấp`) for `Công cụ thử`.
+                // Shown only when the server grants `admin_access 1`.
+                let gear_sz = crate::test_tool_ui::GEAR_BTN_SIZE;
+                let gear_img = images.add(crate::test_tool_ui::build_red_gear_icon(gear_sz as u32));
+                frame
+                    .spawn((
+                        crate::test_tool_ui::TestToolHudBtn,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px((main.rect().x - gear_sz - 4.0).max(0.0)),
+                            top: Val::Px(((TOP_BAR_H - gear_sz) * 0.5).max(0.0)),
+                            width: Val::Px(gear_sz),
+                            height: Val::Px(gear_sz),
+                            display: Display::None,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(4.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba_u8(28, 12, 12, 225)),
+                        BorderColor::all(Color::srgb_u8(190, 50, 50)),
+                        UiSurface::new(UiSurfaceKind::TopHud, UiLayer::HUD_BASE),
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn((
+                            ImageNode::new(gear_img),
+                            Node {
+                                width: Val::Px(gear_sz - 4.0),
+                                height: Val::Px(gear_sz - 4.0),
+                                ..default()
+                            },
+                        ));
+                    });
+
                 // Active Effects Strip (Buffs & Debuffs) below the Stamina bar. Three fit beside
                 // the target plate, which starts 290 px from the left of the frame.
                 frame.spawn((
