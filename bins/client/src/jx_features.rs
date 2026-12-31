@@ -142,6 +142,9 @@ pub struct MissleDef {
     pub z_acc: i32,
     pub life_time: i32,
     pub loop_play: bool,
+    pub sub_loop: bool,
+    pub sub_start: usize,
+    pub sub_stop: usize,
     #[allow(dead_code)]
     pub multi_show: bool,
     #[allow(dead_code)]
@@ -158,9 +161,11 @@ pub struct MissleDef {
     pub start_info: AnimInfo,
     pub start_snd: String,
     pub fly_spr: String,
+    pub fly_b_spr: String,
     pub fly_info: AnimInfo,
     pub fly_snd: String,
     pub vanish_spr: String,
+    pub vanish_b_spr: String,
     pub vanish_info: AnimInfo,
     pub vanish_snd: String,
     pub collide_spr: String,
@@ -196,13 +201,18 @@ impl MissleCatalog {
         let c_zacc = col("Zacc");
         let c_lt = col("LifeTime");
         let c_loop = col("LoopPlay");
+        let c_sub_loop = col("SubLoop");
+        let c_sub_start = col("SubStart");
+        let c_sub_stop = col("SubStop");
         let c_a1 = col("AnimFile1");
         let c_i1 = col("AnimFileInfo1");
         let c_s1 = col("SndFile1");
         let c_a2 = col("AnimFile2");
+        let c_ab2 = col("AnimFileB2");
         let c_i2 = col("AnimFileInfo2");
         let c_s2 = col("SndFile2");
         let c_a3 = col("AnimFile3");
+        let c_ab3 = col("AnimFileB3");
         let c_i3 = col("AnimFileInfo3");
         let c_s3 = col("SndFile3");
         let c_a4 = col("AnimFile4");
@@ -244,6 +254,9 @@ impl MissleCatalog {
                     z_acc: cell_i32(&cells, c_zacc),
                     life_time: cell_i32(&cells, c_lt),
                     loop_play: cell_i32(&cells, c_loop) != 0,
+                    sub_loop: cell_i32(&cells, c_sub_loop) != 0,
+                    sub_start: cell_i32(&cells, c_sub_start).max(0) as usize,
+                    sub_stop: cell_i32(&cells, c_sub_stop).max(0) as usize,
                     multi_show: cell_i32(&cells, c_multi_show) != 0,
                     col_follow_target: cell_i32(&cells, c_col_follow) != 0,
                     red_lum: cell_i32(&cells, c_red_lum).clamp(0, 255) as u8,
@@ -254,9 +267,11 @@ impl MissleCatalog {
                     start_info: AnimInfo::parse(&cell_str(&cells, c_i1)),
                     start_snd: clean_asset_path(&cell_str(&cells, c_s1)),
                     fly_spr: clean_asset_path(&cell_str(&cells, c_a2)),
+                    fly_b_spr: clean_asset_path(&cell_str(&cells, c_ab2)),
                     fly_info: AnimInfo::parse(&cell_str(&cells, c_i2)),
                     fly_snd: clean_asset_path(&cell_str(&cells, c_s2)),
                     vanish_spr: clean_asset_path(&cell_str(&cells, c_a3)),
+                    vanish_b_spr: clean_asset_path(&cell_str(&cells, c_ab3)),
                     vanish_info: AnimInfo::parse(&cell_str(&cells, c_i3)),
                     vanish_snd: clean_asset_path(&cell_str(&cells, c_s3)),
                     collide_spr: clean_asset_path(&cell_str(&cells, c_a4)),
