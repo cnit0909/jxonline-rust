@@ -1176,7 +1176,7 @@ pub(crate) struct World {
 }
 
 impl World {
-    pub(super) fn playable_mask(&self, world_id: i32) -> Option<Arc<PlayableMask>> {
+    pub(crate) fn playable_mask(&self, world_id: i32) -> Option<Arc<PlayableMask>> {
         if let Some(cached) = self.playable_cache.lock().expect("playable_cache").get(&world_id) {
             return cached.clone();
         }

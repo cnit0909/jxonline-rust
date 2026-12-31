@@ -531,6 +531,10 @@ fn command<'a>(
             let Some(target) = find_player_hash(&accounts, target_hash) else {
                 return ("fail no_target\n".to_string(), Vec::new());
             };
+            #[cfg(feature = "simbot")]
+            if crate::module::simbot::map_filler_build::is_map_filler_account(&target) {
+                return ("fail trade_refused\n".to_string(), Vec::new());
+            }
             if let Some(sess) = trades.sessions.iter().find(|s| {
                 side_of(s, name).is_some() && side_of(s, &target).is_some() && !s.accepted
             }) {
