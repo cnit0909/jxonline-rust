@@ -1647,7 +1647,13 @@ fn handle_test_tool(world: &World, call: &Call) -> String {
             let Some(key) = call.args.get(1).copied() else {
                 return "fail test_tool_item_add\n".to_string();
             };
-            let (msg, ch) = tt_item_add(role, world, key);
+            let qty = call
+                .args
+                .get(2)
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(1)
+                .clamp(1, 99);
+            let (msg, ch) = tt_item_add(role, world, key, qty);
             changed = ch;
             msg
         }
@@ -1994,27 +2000,119 @@ fn tt_make_item_by_key(world: &World, key: &str, series: u8) -> Option<ItemInsta
             let particular = parts.next()?.parse::<u16>().ok()?;
             catalog.make_lua_item(genre, detail, particular, 1, series.min(4), uid)
         }
+        "ore" => {
+            let detail = parts.next()?.parse::<u16>().ok()?;
+            let particular = parts.next()?.parse::<u16>().ok()?;
+            let level = parts.next()?.parse::<i32>().ok()?.clamp(1, 10);
+            catalog.make_ore(detail, particular, level, series.min(4), 0, uid)
+        }
         _ => None,
     }
 }
 
-fn tt_item_add(role: &mut Role, world: &World, key: &str) -> (String, bool) {
-    let Some(item) = tt_make_item_by_key(world, key, role.stats.series) else {
-        return ("msg Không tìm thấy vật phẩm tương ứng.\nfail item_not_found\n".into(), false);
-    };
-    let name = item.name.clone();
-    match role.stats.add_to_bag(item) {
-        Ok((tab, _, _)) => (
-            format!(
-                "msg Đã thêm [{}] vào hành trang (trang {}).\n{}ok test_tool item_add\n",
-                name,
-                tab + 1,
-                role.stats.inv_lines()
-            ),
-            true,
-        ),
-        Err(_) => ("msg Hành trang không đủ chỗ trống!\nfail bag_full\n".into(), false),
+fn tt_key_stack_limit(world: &World, key: &str) -> Option<u16> {
+    let mut parts = key.split(':');
+    match parts.next()? {
+        "pt" => Some(crate::item::POTION_MAX_STACK),
+        "si" => {
+            let genre = parts.next()?.parse::<u8>().ok()?;
+            let detail = parts.next()?.parse::<u16>().ok()?;
+            let particular = parts.next()?.parse::<u16>().ok()?;
+            let tpl = world.item_catalog.find_simple_item(genre, detail, particular)?;
+            if tpl.stackable && genre != crate::item::ITEM_GENRE_QUEST {
+                Some(50)
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
+}
+
+fn tt_item_add(role: &mut Role, world: &World, key: &str, qty: u16) -> (String, bool) {
+    let want = qty.clamp(1, 99);
+    let series = role.stats.series;
+    let stack_cap = tt_key_stack_limit(world, key);
+
+    if let Some(cap) = stack_cap {
+        let mut remaining = want;
+        let mut added_total: u16 = 0;
+        let mut last_tab = 0u8;
+        let mut item_name = String::new();
+        while remaining > 0 {
+            let chunk = remaining.min(cap);
+            let Some(mut item) = tt_make_item_by_key(world, key, series) else {
+                return ("msg Không tìm thấy vật phẩm tương ứng.\nfail item_not_found\n".into(), false);
+            };
+            if item.is_ore() {
+                break;
+            }
+            item.count = chunk;
+            if item_name.is_empty() {
+                item_name = item.name.clone();
+            }
+            match role.stats.add_to_bag(item) {
+                Ok((tab, _, _)) => {
+                    last_tab = tab;
+                    added_total = added_total.saturating_add(chunk);
+                    remaining = remaining.saturating_sub(chunk);
+                }
+                Err(_) => break,
+            }
+        }
+        if added_total > 0 {
+            return (
+                format!(
+                    "msg Đã thêm {added_total} × [{item_name}] vào hành trang (trang {}).\n{}ok test_tool item_add\n",
+                    last_tab + 1,
+                    role.stats.inv_lines()
+                ),
+                true,
+            );
+        }
+        if remaining == want && !item_name.is_empty() {
+            return ("msg Hành trang không đủ chỗ trống!\nfail bag_full\n".into(), false);
+        }
+    }
+
+    let repeat = want.min(20);
+    let mut added = 0u16;
+    let mut last_tab = 0u8;
+    let mut item_name = String::new();
+    for _ in 0..repeat {
+        let Some(item) = tt_make_item_by_key(world, key, series) else {
+            if added == 0 {
+                return ("msg Không tìm thấy vật phẩm tương ứng.\nfail item_not_found\n".into(), false);
+            }
+            break;
+        };
+        if item_name.is_empty() {
+            item_name = item.name.clone();
+        }
+        match role.stats.add_to_bag(item) {
+            Ok((tab, _, _)) => {
+                last_tab = tab;
+                added += 1;
+            }
+            Err(_) => break,
+        }
+    }
+    if added == 0 {
+        return ("msg Hành trang không đủ chỗ trống!\nfail bag_full\n".into(), false);
+    }
+    let label = if added > 1 {
+        format!("{added} × [{item_name}]")
+    } else {
+        format!("[{item_name}]")
+    };
+    (
+        format!(
+            "msg Đã thêm {label} vào hành trang (trang {}).\n{}ok test_tool item_add\n",
+            last_tab + 1,
+            role.stats.inv_lines()
+        ),
+        true,
+    )
 }
 
 fn tt_item_magic_opts(world: &World, detail: i32, slot: usize, series: u8) -> String {

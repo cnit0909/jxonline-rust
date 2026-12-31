@@ -389,7 +389,57 @@ fn test_tool_dev_flags_faction_skills_and_mob_controls() {
         rnd_out,
     );
 
-    // 13. Clear bag removes all items in bag.
+    // 13. Add stackable potion with qty=10 & ore key (`ore:1:147:5`).
+    let add_pt_out = sc.exec("admin", "test_tool item_add pt:0:1 10");
+    let pt_count = sc
+        .world
+        .accounts
+        .lock()
+        .unwrap()
+        .get("admin")
+        .unwrap()
+        .role
+        .as_ref()
+        .unwrap()
+        .stats
+        .bag
+        .iter()
+        .filter(|it| it.genre == 1 && it.detail == 0 && it.level == 1)
+        .map(|it| it.count)
+        .sum::<u16>();
+    report.record(
+        "Item add stackable qty=10",
+        "potion count == 10",
+        format!("pt_count={pt_count}"),
+        pt_count == 10 && add_pt_out.contains("ok test_tool item_add"),
+        add_pt_out,
+    );
+
+    let add_ore_out = sc.exec("admin", "test_tool item_add ore:1:147:5 2");
+    let ore_count = sc
+        .world
+        .accounts
+        .lock()
+        .unwrap()
+        .get("admin")
+        .unwrap()
+        .role
+        .as_ref()
+        .unwrap()
+        .stats
+        .bag
+        .iter()
+        .filter(|it| it.genre == 6 && it.detail == 1 && it.particular == 147 && it.level == 5)
+        .count();
+    report.record(
+        "Item add ore qty=2",
+        "2 distinct Huyền Tinh lv5 in bag",
+        format!("ore_count={ore_count}"),
+        ore_count == 2 && add_ore_out.contains("ok test_tool item_add"),
+        add_ore_out,
+    );
+
+    // 14. Clear bag removes all items in bag.
     let bc_out = sc.exec("admin", "test_tool bag_clear");
     let bag_len_after = sc
         .world

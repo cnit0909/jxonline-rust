@@ -21,6 +21,7 @@ mod esc_menu;
 mod follow;
 mod menu_state_ui;
 mod team_ui;
+mod test_tool_catalog;
 mod test_tool_ui;
 mod tong_ui;
 mod view_equip_ui;

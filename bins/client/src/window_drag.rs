@@ -195,7 +195,10 @@ impl MovableWindow {
             Self::AutoSettings => return p0_ui::auto_is_bare_at(p_logical),
             Self::DaTau => return p0_ui::datau_is_bare_at(p_logical),
             Self::Companion => return companion_ui::is_bare_at(p_logical),
-            Self::TestTool => return p_logical.y <= 28.0 && p_logical.x <= test_tool_ui::HEADER_DRAG_MAX_X,
+            Self::TestTool => {
+                return p_logical.y <= test_tool_ui::HEADER_DRAG_MAX_Y
+                    && p_logical.x <= test_tool_ui::HEADER_DRAG_MAX_X;
+            }
             _ => {}
         }
         let p = p_logical / SCALE;
@@ -741,8 +744,11 @@ mod tests {
     fn test_tool_tabs_are_not_stolen_by_header_drag() {
         let c = Client::new();
         assert!(MovableWindow::TestTool.is_bare_at(Vec2::new(60.0, 12.0), None));
-        assert!(!MovableWindow::TestTool.is_bare_at(Vec2::new(300.0, 12.0), None));
-        assert!(!MovableWindow::TestTool.is_bare_at(Vec2::new(test_tool_ui::TEST_TOOL_SIZE.x - 10.0, 12.0), None));
+        assert!(MovableWindow::TestTool.is_bare_at(Vec2::new(260.0, 44.0), None));
+        // Close button `[X]` at top-right of crimson title bar must remain clickable.
+        assert!(!MovableWindow::TestTool.is_bare_at(Vec2::new(test_tool_ui::TEST_TOOL_SIZE.x - 16.0, 44.0), None));
+        // Main 4-tab row at `y = 66..90` must remain clickable.
+        assert!(!MovableWindow::TestTool.is_bare_at(Vec2::new(100.0, 74.0), None));
         let _ = c;
     }
 
