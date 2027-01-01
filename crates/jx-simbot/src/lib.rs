@@ -30,12 +30,15 @@ pub use activities::{
 pub use auto_preset::{
     default_preset_for_faction, resolve_archetype_preset, select_next_skill, FactionAutoPreset,
 };
-pub use chat::{ChatContext, ChatVars, ChatVarsOwned, TemplateChatEngine};
+pub use chat::{
+    pick_map_filler_line, ChatContext, ChatVars, ChatVarsOwned, MapFillerChatKind,
+    TemplateChatEngine,
+};
 pub use chatter::{ChatEventsConfig, EventChat, News};
 pub use config::{
     ActivitiesConfig, ArchetypeConfig, BlockedOptionRule, ConfigError, DaTauConfig, EconomyConfig,
-    GoldenBossConfig, LlmChatConfig, PldConfig, QuestsConfig, SimbotConfig, StallAnchor,
-    StallCatalogItem, StallsConfig, TongKimConfig, TrainMapBand,
+    GoldenBossConfig, LlmChatConfig, MapFillerConfig, PldConfig, QuestsConfig, SimbotConfig,
+    StallAnchor, StallCatalogItem, StallsConfig, TongKimConfig, TrainMapBand,
 };
 pub use llm_chat::{
     build_shxt_prompt, sanitize_llm_line, ChatProvider, ChatProviderStats, LlmChatProvider,

@@ -75,7 +75,7 @@ jobs:
           # The gameserver reads packs/jx at start.
           cp -R packs bundle/packs
           # Simbot config for a VPS that has none yet, with the bots on.
-          jq '.enabled = true' data/simbot/config.example.json > bundle/simbot-config.json
+          jq '.enabled = true' config/simbot/config.example.json > bundle/simbot-config.json
           tar -C bundle -czf jx-server-linux-x86_64.tar.gz bin packs simbot-config.json
 
       - name: Upload server bundle
@@ -142,9 +142,9 @@ jobs:
           tar -xzf "$DEPLOY_DIR/staging/jx-server-linux-x86_64.tar.gz" -C "$DEPLOY_DIR/staging/extract"
           chmod 755 "$DEPLOY_DIR/staging/extract/bin/"*
           # First deploy with bots only: a config that is already on the VPS is never changed.
-          SIMBOT_CONFIG="$DEPLOY_DIR/data/simbot/config.json"
+          SIMBOT_CONFIG="$DEPLOY_DIR/config/simbot/config.json"
           if [ ! -e "$SIMBOT_CONFIG" ]; then
-            mkdir -p "$DEPLOY_DIR/data/simbot"
+            mkdir -p "$DEPLOY_DIR/config/simbot"
             cp "$DEPLOY_DIR/staging/extract/simbot-config.json" "$SIMBOT_CONFIG"
             echo "Đã tạo $SIMBOT_CONFIG với bot được bật."
           fi

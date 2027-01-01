@@ -45,3 +45,94 @@ fn scenario_tangmen_shxt_skills_325() {
     println!("{}", report.to_markdown());
     report.assert_all_passed();
 }
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_pvp_tangmen_341_rollback_hits_player_both_ways() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new(
+        "Đường Môn 341 Tán Hoa Tiêu (MOVE_ROLL_BACK) trúng người chơi cả chiều đi lẫn chiều về",
+    );
+
+    sc.spawn_player(PlayerCfg {
+        faction: "唐门",
+        series: 1,
+        camp: 1,
+        pk_mode: 2,
+        fight_state: 1,
+        level: 80,
+        x: 1000,
+        y: 1000,
+        life: 10_000,
+        mana: 10_000,
+        skills: vec![(341, 20)],
+        ..PlayerCfg::new("tm341", "DuongMon341")
+    });
+    // Cầm phi tiêu (detail=1, particular=0 -> weapon_code=100, EqtLimit=100).
+    sc.with_role_mut("tm341", |r| {
+        r.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 341_001,
+            detail: 1,
+            particular: 0,
+            min_dmg: 60,
+            max_dmg: 90,
+            ..Default::default()
+        });
+    });
+    sc.spawn_player(PlayerCfg {
+        faction: "天忍教",
+        series: 3,
+        camp: 2,
+        pk_mode: 2,
+        fight_state: 1,
+        level: 80,
+        x: 1180,
+        y: 1000,
+        life: 10_000,
+        mana: 10_000,
+        ..PlayerCfg::new("victim341", "MucTieu341")
+    });
+    sc.with_role_mut("victim341", |r| {
+        r.stats.life_max = 10_000;
+        r.stats.life = 10_000;
+    });
+
+    let out = sc.exec("tm341", "cast 341 1180 1000");
+    let mut hp_prev = sc.role_snapshot("victim341").0;
+    let mut hit_count = 0usize;
+    let mut rolled_back_seen = false;
+    let mut hit_after_rollback = false;
+    for _ in 0..45 {
+        sc.tick(1);
+        let any_rb = sc
+            .world
+            .missiles
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.skill_id == 341 && m.rolled_back);
+        if any_rb {
+            rolled_back_seen = true;
+        }
+        let hp_now = sc.role_snapshot("victim341").0;
+        if hp_now < hp_prev {
+            hit_count += 1;
+            if rolled_back_seen {
+                hit_after_rollback = true;
+            }
+            hp_prev = hp_now;
+        }
+    }
+    report.record(
+        "341 Tán Hoa Tiêu quay đầu và trúng người chơi cả chiều đi lẫn chiều về",
+        "rolled_back=true, hit_count>=2, hit_after_rollback=true",
+        format!("rolled_back={rolled_back_seen}, hit_count={hit_count}, hit_after_rollback={hit_after_rollback}, hp_end={hp_prev}"),
+        !out.contains("fail ") && rolled_back_seen && hit_count >= 2 && hit_after_rollback,
+        out,
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}

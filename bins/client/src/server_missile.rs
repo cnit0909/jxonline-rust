@@ -85,35 +85,35 @@ impl NewMissile {
     }
 
     /// Scene position and tangent heading for a `MOVE_CIRCLE` (`MoveKind = 3`) missile
-    /// (`KMissle::OnFly` / `KMissle::GetRelativePos` `0x0808c030`, e.g. Ngũ Độc 384).
-    /// Positive `arg` encodes `orbit_radius` tracking the caster's live position (`RelativePosType == 2`);
-    /// negative `arg` encodes `-orbit_radius` orbiting around a fixed center.
+    /// (`KMissle::OnFly` `KMissle.c:1233-1267` / `KMissle::GetRelativePos` `0x0808c030`,
+    /// e.g. Ngũ Độc 384 `M190` and Côn Lôn 386 `M192`).
+    /// Advances at a fixed `2π / 64` rad/tick integrating `(cos(θ) - cos(θ₀)) * r` from start
+    /// (so `AtFirer` sweeps an arc starting at the caster rather than jumping `r` away).
+    /// Positive `arg` tracks the caster's live position (`RelativePosType == 2`);
+    /// negative `arg` uses a fixed anchor at `self.start`.
     fn orbit(&self, ticks: f32, caster_pos: Option<Vec2>) -> (Vec2, Vec2) {
         let flown = self.flown(ticks);
         let speed = self.vel.length();
         let orbit_r = if self.arg != 0 {
             self.arg.unsigned_abs() as f32
         } else {
-            speed.max(16.0)
+            speed + 50.0
         };
         let init_angle = if speed > 1e-4 {
             self.vel.y.atan2(self.vel.x)
         } else {
             0.0
         };
-        let center = if self.arg > 0 {
+        let anchor = if self.arg > 0 {
             caster_pos.unwrap_or(self.start)
         } else {
-            self.start - Vec2::new(init_angle.cos(), init_angle.sin()) * orbit_r
+            self.start
         };
-        let angular = if orbit_r > 1.0 {
-            (speed.max(1.0) / orbit_r).min(0.45)
-        } else {
-            0.20
-        };
-        let angle = init_angle + angular * flown;
+        let step = std::f32::consts::TAU / 64.0;
+        let angle = init_angle + step * flown;
+        let (sa0, ca0) = init_angle.sin_cos();
         let (sa, ca) = angle.sin_cos();
-        let at = center + Vec2::new(ca, sa) * orbit_r;
+        let at = anchor + Vec2::new(ca - ca0, sa - sa0) * orbit_r;
         let heading = Vec2::new(-sa, ca) * speed.max(1.0);
         (at, heading)
     }
@@ -654,22 +654,24 @@ mod tests {
 
     #[test]
     fn a_circle_missile_orbits_live_caster_and_fixed_center() {
-        // Ngũ Độc 384 (MoveKind=3, RelativePosType=2): arg = +16 tracks caster's live position.
-        let m = new("mnew 21 555 384 20 1000 1000 16.00 0.00 3 5 36 16");
-        assert_eq!((m.caster, m.move_kind, m.arg), (555, MOVE_CIRCLE, 16));
+        // Ngũ Độc 384 (MoveKind=3, RelativePosType=2, M190 Speed=20 -> r=70):
+        // fixed step = 2π/64 rad/tick, starts right at caster/anchor (no jump by r).
+        let m = new("mnew 21 555 384 20 1000 1000 20.00 0.00 3 5 24 70");
+        assert_eq!((m.caster, m.move_kind, m.arg), (555, MOVE_CIRCLE, 70));
         let (p0, _) = m.orbit(5.0, Some(Vec2::new(1000.0, 1000.0)));
-        assert!((p0 - Vec2::new(1016.0, 1000.0)).length() < 1e-3);
-        // Caster moves to (1200, 1100); after 4 ticks, missile must orbit around the new caster pos at r=16.
+        assert!((p0 - Vec2::new(1000.0, 1000.0)).length() < 1e-3, "starts at caster: {p0}");
+        // Caster moves to (1200, 1100); after 16 ticks (1/4 turn = 90°), offset = (-70, +70).
         let moved = Vec2::new(1200.0, 1100.0);
-        let (p4, h4) = m.orbit(9.0, Some(moved));
-        assert!(((p4 - moved).length() - 16.0).abs() < 1e-3, "must stay on r=16 circle around live caster: {p4}");
-        assert!(p4.y > moved.y, "angle advances counter-clockwise");
-        assert!(h4.length() > 1.0);
+        let (p16, h16) = m.orbit(21.0, Some(moved));
+        assert!((p16 - (moved + Vec2::new(-70.0, 70.0))).length() < 1e-2, "1/4 turn arc from live caster: {p16}");
+        assert!(h16.length() > 1.0);
 
-        // Fixed-center circle (arg < 0): stays around initial center regardless of caster movement.
-        let fixed = new("mnew 22 555 384 20 1048 1000 16.00 0.00 3 0 36 -48");
-        let (pf, _) = fixed.orbit(3.0, Some(Vec2::new(9999.0, 9999.0)));
-        assert!(((pf - Vec2::new(1000.0, 1000.0)).length() - 48.0).abs() < 1e-3);
+        // Fixed-center circle (arg < 0): stays anchored at self.start regardless of caster movement.
+        let fixed = new("mnew 22 555 384 20 1048 1000 20.00 0.00 3 0 24 -70");
+        let (pf0, _) = fixed.orbit(0.0, Some(Vec2::new(9999.0, 9999.0)));
+        assert!((pf0 - Vec2::new(1048.0, 1000.0)).length() < 1e-3);
+        let (pf16, _) = fixed.orbit(16.0, Some(Vec2::new(9999.0, 9999.0)));
+        assert!((pf16 - Vec2::new(978.0, 1070.0)).length() < 1e-2, "fixed anchor ignores caster move: {pf16}");
     }
 
     #[test]

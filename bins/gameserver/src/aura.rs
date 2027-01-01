@@ -196,7 +196,8 @@ pub fn tick_auras(
                     trole.stats.life,
                     trole.stats.life_max
                 ));
-                trole.pending_events.push(format!("phit {caster_hash} {imm_dmg}"));
+                trole.pending_events
+                    .push(format!("phit {caster_hash} {imm_dmg} elem=poison"));
                 if trole.stats.life > 0 {
                     let poison_reduce = trole.stats.compute_equip_bonuses().poison_reduce;
                     trole.status.apply_poison_mix(

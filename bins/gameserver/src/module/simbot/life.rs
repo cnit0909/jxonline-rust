@@ -298,6 +298,47 @@ impl Life {
 
     pub fn heard(&mut self, _bot: u32, _lines: &[ServerLine]) {}
 
+    /// Simplified grinding step for ephemeral map-filler bots on their assigned training map.
+    /// Reuses combat, buffs/auras, dialog cleanup, and roams to a new monster cluster whenever
+    /// local monsters around `home_spot` clear out or `PathNotFound` occurs.
+    pub(super) fn hunt_map_filler(
+        &mut self,
+        scene: &Scene,
+        me: &mut Me,
+        home_spot: &mut (i32, i32),
+    ) -> Act {
+        let close = self.close_menus(scene, me);
+        if close != Act::Pass {
+            return close;
+        }
+        let hunted = self.hunt(scene, me);
+        if hunted != Act::Pass {
+            return hunted;
+        }
+        let reach = me.reach(scene.now);
+        let dist = scene_dist(me.role.x, me.role.y, home_spot.0, home_spot.1);
+        let mut need_roam = dist <= 160.0 && me.every(scene.now, 4);
+        if dist > 160.0 {
+            match self.walker.step(scene.world, me.bot.bot_id, me.at(), *home_spot, reach) {
+                WalkStep::Move { x, y, dir } => return Act::Cmd(run_to(x, y, dir)),
+                WalkStep::Searching => return Act::Wait,
+                WalkStep::Arrived => need_roam = true,
+                WalkStep::PathNotFound => need_roam = true,
+            }
+        }
+        if need_roam {
+            if let Some(next_spot) = pick_roam_cluster(scene, me, *home_spot) {
+                *home_spot = next_spot;
+                match self.walker.step(scene.world, me.bot.bot_id, me.at(), *home_spot, reach) {
+                    WalkStep::Move { x, y, dir } => return Act::Cmd(run_to(x, y, dir)),
+                    WalkStep::Searching => return Act::Wait,
+                    WalkStep::Arrived | WalkStep::PathNotFound => {}
+                }
+            }
+        }
+        stand_line(me.role).map_or(Act::Wait, Act::Cmd)
+    }
+
     /// The next command of a bot.
     pub fn decide(&mut self, scene: &Scene, me: &mut Me) -> Act {
         match self.next_act(scene, me) {
@@ -1197,6 +1238,42 @@ fn uses_mana(scene: &Scene, me: &Me) -> bool {
 
 fn near_enough(me: &Me, foe: &NpcInstance, range: f64) -> bool {
     scene_dist(me.role.x, me.role.y, foe.x, foe.y) <= range
+}
+
+/// Pick another walkable monster cluster on the bot's map when local monsters around `current_spot`
+/// have cleared out or become unreachable.
+fn pick_roam_cluster(scene: &Scene, me: &Me, current_spot: (i32, i32)) -> Option<(i32, i32)> {
+    let map = me.role.world;
+    let salt = scene
+        .now
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(u64::from(me.bot.bot_id).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+    let mut candidates: Vec<(bool, u64, (i32, i32))> = scene
+        .npcs
+        .iter()
+        .filter(|n| n.world == map && n.kind == 0 && n.level > 0 && n.hp_max > 0)
+        .map(|n| {
+            let pos = if is_alive(n) { (n.x, n.y) } else { (n.spawn_x, n.spawn_y) };
+            let far_enough = scene_dist(pos.0, pos.1, current_spot.0, current_spot.1) >= 240.0;
+            let h = super::map_filler_build::mix64(
+                salt ^ ((pos.0 as u64) << 32) ^ (pos.1 as u32 as u64),
+            );
+            (far_enough, h, pos)
+        })
+        .collect();
+    // Prefer alive/distant clusters first, shuffled deterministically.
+    candidates.sort_by_key(|&(far, h, _)| (!far, h));
+    let offsets = [(0, 0), (48, 0), (-48, 0), (0, 48), (0, -48), (64, 64), (-64, -64)];
+    for (_, _, (mx, my)) in candidates.into_iter().take(16) {
+        if let Some(p) = offsets
+            .into_iter()
+            .map(|(dx, dy)| (mx + dx, my + dy))
+            .find(|&(x, y)| super::map_filler::is_roomy_open(scene.world, map, x, y))
+        {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// A free place `step` away from `foe`, straight back or to a side.

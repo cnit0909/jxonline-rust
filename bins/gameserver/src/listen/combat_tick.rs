@@ -2089,8 +2089,14 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
 
             // `KMissle::GetRelativePos` (`0x0808c030`): `RelativePosType == 2` tracks launcher's live position.
             if m.relative_pos_type == 2 {
+                let dcx = role_x as f64 - m.center_x;
+                let dcy = role_y as f64 - m.center_y;
                 m.center_x = role_x as f64;
                 m.center_y = role_y as f64;
+                if m.move_kind == 3 {
+                    m.x += dcx;
+                    m.y += dcy;
+                }
             }
 
             // `WaitTime` / `StartLifeTime`: wait before activating movement & collision.
@@ -2127,17 +2133,16 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             match m.move_kind {
                 // 0: Stand (stationary zone/pillar/trap)
                 0 => {}
-                // 3: Circle orbit around `(center_x, center_y)`
+                // 3: `MISSLE_MMK_Circle` (`KMissle::OnFly`, `KMissle.c:1233-1267`):
+                // fixed angular step of `2π / 64` per tick, radius `Speed + 50`, delta integrated
+                // from spawn position so `AtFirer` skills (e.g. Ngũ Độc 384) sweep a 135° arc from caster.
                 3 => {
-                    let angular = if m.orbit_radius > 1.0 {
-                        (m.speed.max(1.0) / m.orbit_radius).min(0.45)
-                    } else {
-                        0.20
-                    };
-                    m.angle += angular;
+                    let step = std::f64::consts::TAU / 64.0;
+                    let (prev_sa, prev_ca) = m.angle.sin_cos();
+                    m.angle += step;
                     let (sa, ca) = m.angle.sin_cos();
-                    m.x = m.center_x + ca * m.orbit_radius;
-                    m.y = m.center_y + sa * m.orbit_radius;
+                    m.x += (ca - prev_ca) * m.orbit_radius;
+                    m.y += (sa - prev_sa) * m.orbit_radius;
                 }
                 // 4: Helix — expanding spiral around `(center_x, center_y)` (`StepFly` `0x0808cbd0`).
                 4 => {
@@ -2200,6 +2205,12 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         m.hit_ids.retain(|id| {
                             npcs.iter()
                                 .any(|n| n.id == *id && cell_of(n.x as f64, n.y as f64) == turn)
+                        });
+                        m.hit_players.retain(|acct| {
+                            accounts
+                                .get(acct)
+                                .and_then(|a| a.role.as_ref())
+                                .is_some_and(|r| cell_of(r.x as f64, r.y as f64) == turn)
                         });
                     }
                     m.x += m.vx;
