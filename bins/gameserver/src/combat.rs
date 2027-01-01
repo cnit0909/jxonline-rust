@@ -336,6 +336,14 @@ pub fn apply_npc_skill_hit_to_player_with_team(
         seed,
     );
 
+    if role.dev_flags.god {
+        role.stats.life = role.stats.life_max;
+        if role.stats.move_state == crate::player::MoveState::Sit {
+            role.stats.move_state = crate::player::MoveState::Stand;
+        }
+        role.pending_events.push(format!("phit {npc_id} 0"));
+        return None;
+    }
     let (dmg, new_mana) = apply_mana_shield(total, role.stats.mana, eb.mana_shield_pct);
     role.stats.mana = new_mana;
     role.stats.life = (role.stats.life - dmg).max(0);
@@ -1573,6 +1581,7 @@ mod tests {
             last_quest_hash: 0,
             team_id: 0,
             is_simbot: false,
+            dev_flags: crate::listen::DevFlags::default(),
         };
 
         let mut accounts = HashMap::new();
@@ -2729,6 +2738,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
+            dev_flags: crate::listen::DevFlags::default(),
             }
         };
         let mline = |attr: u16, val: i32| MagicLine { attr_id: attr, val, param3: 0 };
@@ -2883,6 +2893,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
+            dev_flags: crate::listen::DevFlags::default(),
             };
             accounts.insert(
                 "hero".to_string(),
@@ -3441,6 +3452,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
+            dev_flags: crate::listen::DevFlags::default(),
             }
         };
         let mut ground = Vec::new();
@@ -3585,6 +3597,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             last_quest_hash: 0,
             team_id: 0,
             is_simbot: false,
+            dev_flags: crate::listen::DevFlags::default(),
         };
         let mut accounts = HashMap::new();
         accounts.insert(
@@ -3754,6 +3767,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             last_quest_hash: 0,
                 team_id: 0,
                 is_simbot: false,
+            dev_flags: crate::listen::DevFlags::default(),
             };
             let mut accounts = HashMap::new();
             accounts.insert(

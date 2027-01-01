@@ -21,6 +21,7 @@ mod esc_menu;
 mod follow;
 mod menu_state_ui;
 mod team_ui;
+mod test_tool_catalog;
 mod test_tool_ui;
 mod tong_ui;
 mod view_equip_ui;
@@ -1470,6 +1471,9 @@ fn spawn_net_reader(
                         || l.starts_with("companion_")
                         || l == "quests_end"
                         || l.starts_with("act_")
+                        || l.starts_with("admin_flag ")
+                        || l.starts_with("admin_access ")
+                        || l.starts_with("tt_")
                         || l.starts_with("ladder")
                         || l.starts_with("hit ")
                         || l.starts_with("miss ")
@@ -3036,6 +3040,7 @@ struct NavParams<'w, 's> {
     cursor: ResMut<'w, cursor::GameCursor>,
     files: Res<'w, Files>,
     vres: Res<'w, virtual_res::VirtualRes>,
+    test_tool: Option<Res<'w, test_tool_ui::TestToolState>>,
     skill_tip_cache: Local<'s, skill_tooltip::SkillLevelCache>,
 }
 
@@ -4229,32 +4234,51 @@ fn walk(
             }
             if !picked_entity {
                 if let Some(sc) = cursor_screen {
-                    f.hold_walking = true;
-                    p.pickup_target = None;
-                    p.attack_target = None;
-                    p.pvp_target = None;
-                    p.talk_target = None;
-                    p.obj_target = None;
-                    p.path_retries = 0;
-                    let goal = Vec2::new(sc.x, sc.y * 2.0);
-                    let goal_cell = pathfind::scene_to_cell(goal);
-                    let screen_delta = Vec2::new(sc.x - p.pos.x, sc.y - p.pos.y * 0.5);
-                    if screen_delta.length() < 6.0 {
+                    if nav.test_tool.as_ref().is_some_and(|t| t.is_admin && t.click_tp) {
+                        let goal = Vec2::new(sc.x, sc.y * 2.0);
+                        let _ = net.tx.send(format!(
+                            "test_tool tp_px {} {}",
+                            goal.x as i32, goal.y as i32
+                        ));
+                        p.pickup_target = None;
+                        p.attack_target = None;
+                        p.pvp_target = None;
+                        p.talk_target = None;
+                        p.obj_target = None;
                         p.target = None;
                         p.path.clear();
                         p.path_goal = None;
                         p.last_click_cell = None;
+                        f.hold_walking = false;
+                        f.mouse_armed = false;
                     } else {
-                        p.sitting = false;
-                        p.last_click_cell = Some(goal_cell);
-                        p.hold_replan_cd = 0.15;
-                        nav.path_grid.cancel_path_task();
-                        if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                        f.hold_walking = true;
+                        p.pickup_target = None;
+                        p.attack_target = None;
+                        p.pvp_target = None;
+                        p.talk_target = None;
+                        p.obj_target = None;
+                        p.path_retries = 0;
+                        let goal = Vec2::new(sc.x, sc.y * 2.0);
+                        let goal_cell = pathfind::scene_to_cell(goal);
+                        let screen_delta = Vec2::new(sc.x - p.pos.x, sc.y - p.pos.y * 0.5);
+                        if screen_delta.length() < 6.0 {
+                            p.target = None;
                             p.path.clear();
-                            p.path_goal = Some(goal);
-                            p.target = Some(goal);
+                            p.path_goal = None;
+                            p.last_click_cell = None;
                         } else {
-                            plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, true);
+                            p.sitting = false;
+                            p.last_click_cell = Some(goal_cell);
+                            p.hold_replan_cd = 0.15;
+                            nav.path_grid.cancel_path_task();
+                            if nav.path_grid.map.scene_line_clear(p.pos, goal, Some(&view.obstacles)) {
+                                p.path.clear();
+                                p.path_goal = Some(goal);
+                                p.target = Some(goal);
+                            } else {
+                                plan_path_to(&mut p, goal, &nav.path_grid, &view, &mut nav.chat, true);
+                            }
                         }
                     }
                 }
@@ -4307,11 +4331,16 @@ fn walk(
         if keys.pressed(KeyCode::ArrowRight) { d.x += 1.0 }
     }
 
-    p.attack_cd = (p.attack_cd - dt).max(0.0);
-    p.skill_cds.retain(|_, cd| {
-        *cd -= dt;
-        *cd > 0.0
-    });
+    if nav.test_tool.as_ref().is_some_and(|t| t.is_admin && t.flags.no_cd) {
+        p.attack_cd = 0.0;
+        p.skill_cds.clear();
+    } else {
+        p.attack_cd = (p.attack_cd - dt).max(0.0);
+        p.skill_cds.retain(|_, cd| {
+            *cd -= dt;
+            *cd > 0.0
+        });
+    }
     if p.melee_combo_left > 0 {
         p.melee_combo_timer -= dt;
         if p.melee_combo_timer <= 0.0 {
@@ -6443,6 +6472,9 @@ fn return_to_login(world: &mut World) {
     world.insert_resource(char_ui::CharSelectState::default());
     if let Some(mut nh) = world.get_resource_mut::<hud_ui::NetHealth>() {
         nh.reset();
+    }
+    if let Some(mut tt) = world.get_resource_mut::<test_tool_ui::TestToolState>() {
+        tt.reset_session();
     }
 
     {

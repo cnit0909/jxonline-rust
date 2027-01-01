@@ -138,7 +138,7 @@ pub fn equip_slots_for_detail(detail: u16) -> &'static [usize] {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 #[allow(dead_code)]
 pub struct ItemTemplate {
     pub name: String,
@@ -1401,6 +1401,128 @@ impl ItemCatalog {
         (!magic.is_empty()).then(|| Self::build_equip_instance(tpl, series, magic, uid))
     }
 
+    /// Valid `magicattrib.txt` rows for a blue equipment slot (`slot_idx` in `0..=5`):
+    /// - Even slots (`0, 2, 4` -> lines 1, 3, 5) allow prefix (`is_prefix == true`).
+    /// - Odd slots (`1, 3, 5` -> lines 2, 4, 6 — hidden) allow suffix (`is_prefix == false`) matching `series`.
+    /// - Requires `drop_rates[detail] > 0` for `detail in 0..=9`.
+    pub fn valid_magic_rows_for_slot(&self, detail: u8, slot_idx: usize, series: u8) -> Vec<&MagicAttrRow> {
+        if detail > 9 || slot_idx > 5 {
+            return Vec::new();
+        }
+        let detail_idx = detail as usize;
+        let want_prefix = (slot_idx & 1) == 0;
+        let series = series.min(4);
+        let mut rows: Vec<&MagicAttrRow> = self
+            .magic_rows
+            .iter()
+            .filter(|m| {
+                m.is_prefix == want_prefix
+                    && m.drop_rates[detail_idx] > 0
+                    && (m.series_req.is_none() || m.series_req == Some(series))
+            })
+            .collect();
+        rows.sort_by_key(|m| (m.attr_id, m.req_level));
+        rows
+    }
+
+    /// Build a custom blue equipment item with up to 6 caller-chosen magic lines
+    /// `(attr_id, req_level, val)`. Enforces prefix/suffix parity, series constraint,
+    /// no duplicate `attr_id`, fixed template series (when present), and `[min, max]` clamping.
+    pub fn build_custom_blue_equip(
+        &self,
+        detail: u8,
+        particular: u8,
+        level: i32,
+        series: u8,
+        lines: &[(u16, i32, i32)],
+        uid: u32,
+    ) -> Result<ItemInstance, &'static str> {
+        if detail > 9 {
+            return Err("invalid_detail");
+        }
+        let tpl = self
+            .find_equip_template(u16::from(detail), u16::from(particular), level)
+            .ok_or("template_not_found")?;
+        let eff_series = tpl.req_series.unwrap_or(series).min(4);
+        let mut magic = Vec::with_capacity(lines.len().min(6));
+        for (slot_idx, &(attr_id, req_level, val)) in lines.iter().take(6).enumerate() {
+            if magic.iter().any(|m: &MagicLine| m.attr_id == attr_id) {
+                return Err("duplicate_attr");
+            }
+            let valid = self.valid_magic_rows_for_slot(detail, slot_idx, eff_series);
+            let row = valid
+                .into_iter()
+                .find(|r| r.attr_id == attr_id && r.req_level == req_level)
+                .ok_or("invalid_magic_line")?;
+            let (lo, hi) = (row.min_val.min(row.max_val), row.min_val.max(row.max_val));
+            let (p3_lo, p3_hi) = (row.min_val3.min(row.max_val3), row.min_val3.max(row.max_val3));
+            let clamped_val = val.clamp(lo, hi);
+            let param3 = p3_hi.max(p3_lo);
+            magic.push(MagicLine {
+                attr_id,
+                val: clamped_val,
+                param3,
+            });
+        }
+        Ok(Self::build_equip_instance(tpl, eff_series, magic, uid))
+    }
+
+    /// Roll a custom blue equipment item with up to 6 random valid attributes
+    /// (prefix on even slots 0/2/4, series-matched suffix on odd slots 1/3/5, no duplicates),
+    /// each taking the **highest `req_level` tier** and **maximum value** (`max(min, max)`).
+    pub fn roll_random_blue_max_6(
+        &self,
+        detail: u8,
+        particular: u8,
+        level: i32,
+        series: u8,
+        uid: u32,
+        seed: u64,
+    ) -> Result<ItemInstance, &'static str> {
+        if detail > 9 {
+            return Err("invalid_detail");
+        }
+        let tpl = self
+            .find_equip_template(u16::from(detail), u16::from(particular), level)
+            .ok_or("template_not_found")?;
+        let eff_series = tpl.req_series.unwrap_or(series).min(4);
+        let mut magic: Vec<MagicLine> = Vec::with_capacity(6);
+        for slot_idx in 0..6 {
+            let candidates = self.valid_magic_rows_for_slot(detail, slot_idx, eff_series);
+            let mut attr_ids: Vec<u16> = Vec::new();
+            for row in &candidates {
+                if !magic.iter().any(|m| m.attr_id == row.attr_id) && !attr_ids.contains(&row.attr_id) {
+                    attr_ids.push(row.attr_id);
+                }
+            }
+            if attr_ids.is_empty() {
+                break;
+            }
+            let pick_idx =
+                (splitmix(seed ^ (slot_idx as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)) as usize)
+                    % attr_ids.len();
+            let chosen_attr = attr_ids[pick_idx];
+            let Some(best_row) = candidates
+                .into_iter()
+                .filter(|r| r.attr_id == chosen_attr)
+                .max_by_key(|r| r.req_level)
+            else {
+                break;
+            };
+            let val = best_row.min_val.max(best_row.max_val);
+            let param3 = best_row.min_val3.max(best_row.max_val3);
+            magic.push(MagicLine {
+                attr_id: best_row.attr_id,
+                val,
+                param3,
+            });
+        }
+        if magic.is_empty() {
+            return Err("no_magic_rows");
+        }
+        Ok(Self::build_equip_instance(tpl, eff_series, magic, uid))
+    }
+
     /// The line of one row of `magicattriblevel.txt`, and the level of that row.
     fn roll_enchase_line(&self, lv: i16, slot: usize, seed: u64) -> Option<(MagicLine, i32)> {
         let row = self.enchase_rows.get(usize::try_from(lv).ok()?.checked_sub(1)?)?;
@@ -2340,6 +2462,112 @@ mod tests {
         grid_ensure_all_placed(&mut bag, BAG_TABS, BAG_GRID_W, BAG_GRID_H);
         assert_eq!((bag[0].grid_tab, bag[0].grid_x, bag[0].grid_y), (0, 0, 0));
         assert_eq!((bag[1].grid_tab, bag[1].grid_x, bag[1].grid_y), (1, 4, 7));
+    }
+
+    #[test]
+    fn custom_blue_equip_enforces_parity_series_duplicates_and_clamp() {
+        let mut drop_rates = [0i32; 10];
+        drop_rates[0] = 100;
+        let catalog = ItemCatalog {
+            templates: vec![ItemTemplate {
+                name: "Kiếm Thử".into(),
+                detail: 0,
+                particular: 1,
+                level: 10,
+                req_level: 10,
+                width: 1,
+                height: 3,
+                req_series: Some(2),
+                ..Default::default()
+            }],
+            magic_rows: vec![
+                MagicAttrRow {
+                    is_prefix: true,
+                    series_req: None,
+                    req_level: 10,
+                    attr_id: 126,
+                    min_val: 10,
+                    max_val: 50,
+                    min_val2: 0,
+                    max_val2: 0,
+                    min_val3: 0,
+                    max_val3: 0,
+                    drop_rates,
+                },
+                MagicAttrRow {
+                    is_prefix: false,
+                    series_req: Some(2),
+                    req_level: 10,
+                    attr_id: 101,
+                    min_val: 5,
+                    max_val: 25,
+                    min_val2: 0,
+                    max_val2: 0,
+                    min_val3: 0,
+                    max_val3: 0,
+                    drop_rates,
+                },
+                MagicAttrRow {
+                    is_prefix: false,
+                    series_req: Some(3),
+                    req_level: 10,
+                    attr_id: 102,
+                    min_val: 5,
+                    max_val: 25,
+                    min_val2: 0,
+                    max_val2: 0,
+                    min_val3: 0,
+                    max_val3: 0,
+                    drop_rates,
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Even slot = prefix only; odd slot = suffix matching series only.
+        assert_eq!(
+            catalog.valid_magic_rows_for_slot(0, 0, 2).iter().map(|r| r.attr_id).collect::<Vec<_>>(),
+            vec![126]
+        );
+        assert_eq!(
+            catalog.valid_magic_rows_for_slot(0, 1, 2).iter().map(|r| r.attr_id).collect::<Vec<_>>(),
+            vec![101]
+        );
+        assert_eq!(
+            catalog.valid_magic_rows_for_slot(0, 1, 3).iter().map(|r| r.attr_id).collect::<Vec<_>>(),
+            vec![102]
+        );
+
+        // Fixed template series (2) wins over caller series (0); values are clamped.
+        let built = catalog
+            .build_custom_blue_equip(0, 1, 10, 0, &[(126, 10, 999), (101, 10, -5)], 77)
+            .expect("valid custom blue equip");
+        assert_eq!(built.quality, 1);
+        assert_eq!(built.series, 2);
+        assert_eq!(built.magic.len(), 2);
+        assert_eq!((built.magic[0].attr_id, built.magic[0].val), (126, 50));
+        assert_eq!((built.magic[1].attr_id, built.magic[1].val), (101, 5));
+
+        // Wrong series suffix rejected.
+        assert_eq!(
+            catalog.build_custom_blue_equip(0, 1, 10, 2, &[(126, 10, 20), (102, 10, 10)], 78).unwrap_err(),
+            "invalid_magic_line"
+        );
+        // Duplicate attr_id rejected.
+        assert_eq!(
+            catalog.build_custom_blue_equip(0, 1, 10, 2, &[(126, 10, 20), (101, 10, 10), (126, 10, 30)], 79).unwrap_err(),
+            "duplicate_attr"
+        );
+
+        // Random max-option roll picks valid parity/series lines at max values.
+        let rolled = catalog
+            .roll_random_blue_max_6(0, 1, 10, 0, 80, 0x1234)
+            .expect("random max blue equip");
+        assert_eq!(rolled.quality, 1);
+        assert_eq!(rolled.series, 2);
+        assert_eq!(rolled.magic.len(), 2);
+        assert_eq!((rolled.magic[0].attr_id, rolled.magic[0].val), (126, 50));
+        assert_eq!((rolled.magic[1].attr_id, rolled.magic[1].val), (101, 25));
     }
 
 }

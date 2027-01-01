@@ -25,6 +25,7 @@ use crate::store_box_layout::{self, BoxBtn, Rect4};
 use crate::store_box_ui::StoreBoxPanelRoot;
 use crate::team_ui::panel::{self as team_panel, TeamPanelRoot};
 use crate::team_ui::TeamState;
+use crate::test_tool_ui::{self, TestToolRoot, TestToolState};
 use crate::trade_ui::{self, TradeRoot};
 use crate::ui::parse_ini;
 use crate::ui_manager::{
@@ -55,10 +56,11 @@ pub enum MovableWindow {
     Ktc,
     KtcCart,
     Companion,
+    TestTool,
 }
 
 impl MovableWindow {
-    pub const COUNT: usize = 16;
+    pub const COUNT: usize = 17;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Status,
         Self::Bag,
@@ -76,6 +78,7 @@ impl MovableWindow {
         Self::Ktc,
         Self::KtcCart,
         Self::Companion,
+        Self::TestTool,
     ];
 
     fn config_key(self) -> &'static str {
@@ -96,6 +99,7 @@ impl MovableWindow {
             Self::Ktc => "Ktc",
             Self::KtcCart => "KtcCart",
             Self::Companion => "Companion",
+            Self::TestTool => "TestTool",
         }
     }
 
@@ -117,6 +121,7 @@ impl MovableWindow {
             Self::Ktc => UiSurfaceKind::KtcPanel,
             Self::KtcCart => UiSurfaceKind::KtcCart,
             Self::Companion => UiSurfaceKind::CompanionPanel,
+            Self::TestTool => UiSurfaceKind::TestToolPanel,
         }
     }
 
@@ -138,6 +143,7 @@ impl MovableWindow {
             Self::Ktc => Vec2::new(ktc_ui::MAIN.2, ktc_ui::MAIN.3) * SCALE,
             Self::KtcCart => Vec2::new(ktc_ui::CART.2, ktc_ui::CART.3) * SCALE,
             Self::Companion => Vec2::new(companion_ui::PANEL_W, companion_ui::PANEL_H),
+            Self::TestTool => test_tool_ui::TEST_TOOL_SIZE,
         }
     }
 
@@ -164,6 +170,7 @@ impl MovableWindow {
             Self::Ktc => return Vec2::new(ktc_ui::MAIN.0, ktc_ui::MAIN.1) * SCALE,
             Self::KtcCart => return Vec2::new(ktc_ui::CART.0, ktc_ui::CART.1) * SCALE,
             Self::Companion => return Vec2::new((m.win_w - 14.0 - companion_ui::PANEL_W).max(0.0), 190.0),
+            Self::TestTool => return Vec2::new(24.0, 44.0),
             // The place of the ini, but never under the bag.
             Self::Enchase => {
                 let room = m.win_w - m.right_dock_right - INV_PANEL_W - self.size().x;
@@ -188,6 +195,10 @@ impl MovableWindow {
             Self::AutoSettings => return p0_ui::auto_is_bare_at(p_logical),
             Self::DaTau => return p0_ui::datau_is_bare_at(p_logical),
             Self::Companion => return companion_ui::is_bare_at(p_logical),
+            Self::TestTool => {
+                return p_logical.y <= test_tool_ui::HEADER_DRAG_MAX_Y
+                    && p_logical.x <= test_tool_ui::HEADER_DRAG_MAX_X;
+            }
             _ => {}
         }
         let p = p_logical / SCALE;
@@ -224,7 +235,7 @@ impl MovableWindow {
                     || SkillBtn::ALL.into_iter().any(|b| on_btn(b.spec()))
                     || (0..skill_layout::CELLS).any(|i| inside(skill_layout::cell_rect(i)) || inside(skill_layout::plus_rect(i)))
             }
-            Self::Quest | Self::Team | Self::Rank | Self::Activity | Self::AutoSettings | Self::DaTau | Self::Companion => unreachable!(),
+            Self::Quest | Self::Team | Self::Rank | Self::Activity | Self::AutoSettings | Self::DaTau | Self::Companion | Self::TestTool => unreachable!(),
         };
         !on_child
     }
@@ -353,7 +364,7 @@ impl MovedWindows {
         self.open[w as usize] = open;
     }
 
-    fn layer(&self, w: MovableWindow) -> i32 {
+    pub fn layer(&self, w: MovableWindow) -> i32 {
         self.order.iter().position(|o| *o == w).map_or(UiLayer::DOCK_LEFT, |i| UiLayer::DOCK_LEFT + i as i32)
     }
 
@@ -384,6 +395,7 @@ pub struct DragWindowsState<'w> {
     activity: Option<Res<'w, ActivityUiState>>,
     chat: Res<'w, ChatState>,
     companion: Option<Res<'w, CompanionState>>,
+    test_tool: Option<Res<'w, TestToolState>>,
     rank_layout: Option<Res<'w, RankLayout>>,
 }
 
@@ -417,6 +429,7 @@ pub fn drag_windows(
             MovableWindow::Ktc => state.shop.ktc_open(),
             MovableWindow::KtcCart => state.shop.ktc_open() && state.p0.ktc.cart_open,
             MovableWindow::Companion => state.companion.as_ref().is_some_and(|c| c.open),
+            MovableWindow::TestTool => state.test_tool.as_ref().is_some_and(|t| t.open),
         };
         // The chest comes after the bag that it opens, so it is over it.
         windows.set_open(w, f.in_game && open);
@@ -475,6 +488,7 @@ pub fn place_windows(
                 With<KtcRoot>,
                 With<KtcCartRoot>,
                 With<CompanionRoot>,
+                With<TestToolRoot>,
             )>,
         )>,
     >,
@@ -530,6 +544,10 @@ mod tests {
             let mut companion = CompanionState::default();
             companion.open = true;
             world.insert_resource(companion);
+            let mut test_tool = TestToolState::default();
+            test_tool.is_admin = true;
+            test_tool.open = true;
+            world.insert_resource(test_tool);
             world.init_resource::<InventoryState>();
             world.insert_resource(ShopState { open: true, shop_id: 1, ..Default::default() });
             world.insert_resource(crate::ui_manager::compute_layout(1280.0, 720.0, true, false, true));
@@ -586,7 +604,7 @@ mod tests {
             let mut c = Client::with(w);
             let others = MovableWindow::ALL.map(|o| (o, c.place(o))).into_iter().filter(|(o, _)| *o != w).collect::<Vec<_>>();
             let (start, by) = (c.place(w), Vec2::new(-200.0, 50.0));
-            let grab = if matches!(w, MovableWindow::Quest | MovableWindow::Team | MovableWindow::Activity | MovableWindow::AutoSettings | MovableWindow::DaTau | MovableWindow::Companion) {
+            let grab = if matches!(w, MovableWindow::Quest | MovableWindow::Team | MovableWindow::Activity | MovableWindow::AutoSettings | MovableWindow::DaTau | MovableWindow::Companion | MovableWindow::TestTool) {
                 Vec2::new(60.0, 12.0)
             } else {
                 TITLE
@@ -720,6 +738,18 @@ mod tests {
         c.frame(Vec2::ZERO, MovableWindow::Bag);
         let m = c.world.resource::<MovedWindows>();
         assert!(m.layer(MovableWindow::Ktc) > m.layer(MovableWindow::Bag));
+    }
+
+    #[test]
+    fn test_tool_tabs_are_not_stolen_by_header_drag() {
+        let c = Client::new();
+        assert!(MovableWindow::TestTool.is_bare_at(Vec2::new(60.0, 12.0), None));
+        assert!(MovableWindow::TestTool.is_bare_at(Vec2::new(260.0, 44.0), None));
+        // Close button `[X]` at top-right of crimson title bar must remain clickable.
+        assert!(!MovableWindow::TestTool.is_bare_at(Vec2::new(test_tool_ui::TEST_TOOL_SIZE.x - 16.0, 44.0), None));
+        // Main 4-tab row at `y = 66..90` must remain clickable.
+        assert!(!MovableWindow::TestTool.is_bare_at(Vec2::new(100.0, 74.0), None));
+        let _ = c;
     }
 
     #[test]

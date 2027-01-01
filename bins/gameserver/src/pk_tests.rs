@@ -51,6 +51,7 @@ pub(crate) fn person(tables: &PlayerTables, name: &str, camp: i32, pk_mode: u8) 
         last_quest_hash: 0,
         team_id: 0,
         is_simbot: false,
+        dev_flags: crate::listen::DevFlags::default(),
     }
 }
 
