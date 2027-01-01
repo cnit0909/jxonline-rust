@@ -1206,12 +1206,11 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         (store_box_ui::update_store_box, ktc_ui::update_ktc).chain(),
                         inv_ui::update_inventory_ui,
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
-                        hud_ui::update_ui_input,
+                        (ui_kit::sync_keyboard_focus, ui_kit::update_spr_buttons, hud_ui::update_ui_input).chain(),
                         minimap::update_minimap_input,
                         (
                             ui_kit::update_modal_prompt,
                             ui_kit::update_context_menu,
-                            ui_kit::update_spr_buttons,
                             ui_kit::update_tab_bars,
                             ui_kit::update_item_slots,
                         )
@@ -1244,7 +1243,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             p0_ui::rebuild_p0_panels,
                             p0_ui::animate_elite_auras,
                         ),
-                        (ui_manager::sync_responsive_dock_layout, window_drag::place_windows),
+                        window_drag::place_windows,
                     )
                         .chain()
                         .in_set(ClientSet::Sync),
@@ -3408,8 +3407,7 @@ fn walk(
         can_move_now && (world_left_click || world_right_click),
         can_move_now && minimap_move,
         can_move_now
-            && !nav.minimap_state.blocks_keyboard()
-            && !nav.p0.blocks_keyboard()
+            && !nav.kb_focus.is_blocked_except(ui_kit::KeyboardFocusOwner::Chat)
             && arrow_pressed,
     );
 
@@ -3418,8 +3416,7 @@ fn walk(
     p.hold_replan_cd = (p.hold_replan_cd - dt).max(0.0);
     p.jump_cd = (p.jump_cd - dt).max(0.0);
 
-    let allow_keys = !nav.chat.typing
-        && !nav.kb_focus.is_blocked()
+    let allow_keys = !nav.kb_focus.is_blocked()
         && ui_pointer.active_modal.is_none();
 
     // Manual world actions take control back from follow mode.
@@ -6183,11 +6180,10 @@ struct OverheadToggleParams<'w> {
 
 fn apply_overhead_toggle_keys(
     keys: &ButtonInput<KeyCode>,
-    typing: bool,
     blocked: bool,
     options: &mut options::Options,
 ) -> (bool, bool) {
-    if typing || blocked {
+    if blocked {
         return (false, false);
     }
     let set = options.shortcut_set;
@@ -6211,7 +6207,7 @@ fn toggle_player_overhead_keys(mut p: OverheadToggleParams) {
         || p.dialog.dead
         || p.options_ui.open
         || p.esc.open;
-    let (tn, tl) = apply_overhead_toggle_keys(&p.keys, p.chat.typing, blocked, &mut p.options);
+    let (tn, tl) = apply_overhead_toggle_keys(&p.keys, blocked, &mut p.options);
     if tn || tl {
         p.options.save();
     }
@@ -7436,32 +7432,32 @@ mod tests {
 
         // Default mode uses F7/F8.
         keys.press(KeyCode::F7);
-        assert_eq!(apply_overhead_toggle_keys(&keys, true, false, &mut opts), (false, false));
+        assert_eq!(apply_overhead_toggle_keys(&keys, true, &mut opts), (false, false));
         assert!(opts.show_player_name);
-        assert_eq!(apply_overhead_toggle_keys(&keys, false, true, &mut opts), (false, false));
+        assert_eq!(apply_overhead_toggle_keys(&keys, true, &mut opts), (false, false));
         assert!(opts.show_player_name);
-        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (true, false));
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, &mut opts), (true, false));
         assert!(!opts.show_player_name);
         keys.clear_just_pressed(KeyCode::F7);
 
         keys.press(KeyCode::F8);
-        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, true));
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, &mut opts), (false, true));
         assert!(!opts.show_player_life);
         keys.clear_just_pressed(KeyCode::F8);
 
         keys.press(KeyCode::ControlLeft);
         keys.press(KeyCode::F7);
-        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, false));
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, &mut opts), (false, false));
         assert!(!opts.show_player_name);
 
         // Mix mode uses L/B.
         let mut keys_mix = ButtonInput::<KeyCode>::default();
         opts.shortcut_set = options::ShortcutSet::Mix;
         keys_mix.press(KeyCode::KeyL);
-        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, false, &mut opts), (true, false));
+        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, &mut opts), (true, false));
         keys_mix.clear_just_pressed(KeyCode::KeyL);
         keys_mix.press(KeyCode::KeyB);
-        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, false, &mut opts), (false, true));
+        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, &mut opts), (false, true));
     }
 
     #[test]
