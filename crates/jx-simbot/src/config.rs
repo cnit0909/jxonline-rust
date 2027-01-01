@@ -41,6 +41,57 @@ impl From<serde_json::Error> for ConfigError {
     }
 }
 
+/// Configuration for ephemeral per-map training filler bots.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct MapFillerConfig {
+    /// Exact number of filler bots spawned per active training map. `0` disables. No upper cap.
+    pub target_per_map: usize,
+    /// Seconds to wait after the last real player leaves a training map before despawning its bots.
+    pub grace_secs: u64,
+    /// Minimum seconds between idle near-chat lines on the same map.
+    pub map_chat_cooldown_secs: u64,
+    /// Minimum seconds between idle near-chat lines from the same bot.
+    pub bot_chat_cooldown_secs: u64,
+    /// Minimum seconds between event-reaction near-chat lines from the same bot.
+    pub event_chat_cooldown_secs: u64,
+}
+
+impl Default for MapFillerConfig {
+    fn default() -> Self {
+        Self {
+            target_per_map: 0,
+            grace_secs: 60,
+            map_chat_cooldown_secs: 60,
+            bot_chat_cooldown_secs: 120,
+            event_chat_cooldown_secs: 30,
+        }
+    }
+}
+
+impl MapFillerConfig {
+    /// Validate invariants for ephemeral map-filler bots (any `usize` bot count is permitted).
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        Ok(())
+    }
+
+    /// Parse and apply an unbounded target count string (ignoring invalid strings).
+    pub fn apply_target_str(mut self, raw: &str) -> Self {
+        if let Ok(val) = raw.trim().parse::<usize>() {
+            self.target_per_map = val;
+        }
+        self
+    }
+
+    /// Apply `JX_MAP_BOTS_TARGET` env override when present.
+    pub fn with_env_override(self) -> Self {
+        match std::env::var("JX_MAP_BOTS_TARGET") {
+            Ok(raw) => self.apply_target_str(&raw),
+            Err(_) => self,
+        }
+    }
+}
+
 /// Top-level `data/simbot/config.json` schema.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -62,6 +113,7 @@ pub struct SimbotConfig {
     pub allow_ks_in_pk: bool,
     /// Enable autonomous PvP in fight zones. Disabled by default.
     pub pk_ai_enabled: bool,
+    pub map_filler: MapFillerConfig,
     pub event_log: EventLogConfig,
     pub chat_events: ChatEventsConfig,
     pub llm: LlmChatConfig,
@@ -77,7 +129,7 @@ impl Default for SimbotConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            data_dir: PathBuf::from("data/simbot"),
+            data_dir: PathBuf::from("config/simbot"),
             target_online: 150,
             online_min: 40,
             online_max: 300,
@@ -88,6 +140,7 @@ impl Default for SimbotConfig {
             overload_ms: 25.0,
             allow_ks_in_pk: false,
             pk_ai_enabled: false,
+            map_filler: MapFillerConfig::default(),
             event_log: EventLogConfig::default(),
             chat_events: ChatEventsConfig::default(),
             llm: LlmChatConfig::default(),
@@ -164,6 +217,7 @@ impl SimbotConfig {
         if self.quests.stuck_minutes == 0 || self.quests.da_tau.types.iter().any(|t| !(1..=6).contains(t)) {
             return Err(ConfigError::Invalid("quests.stuck_minutes must be > 0 and quests.da_tau.types within 1..=6".to_string()));
         }
+        self.map_filler.validate()?;
         self.llm.validate()?;
         self.economy.validate()?;
         for band in &self.train_maps {
@@ -599,7 +653,7 @@ mod tests {
     #[test]
     fn example_config_file_parses_and_validates() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../data/simbot/config.example.json");
+            .join("../../config/simbot/config.example.json");
         let cfg = SimbotConfig::load_from_path(&path).unwrap();
         assert!(!cfg.enabled);
         assert!(!cfg.llm.enabled);
@@ -674,5 +728,15 @@ mod tests {
         assert_eq!(cfg.target_online, 88);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn map_filler_config_accepts_unlimited_target_without_clamping() {
+        let cfg = SimbotConfig::from_json_str(r#"{"map_filler": {"target_per_map": 250}}"#)
+            .expect("unlimited map_filler.target_per_map must validate");
+        assert_eq!(cfg.map_filler.target_per_map, 250);
+
+        let overridden = MapFillerConfig::default().apply_target_str("500");
+        assert_eq!(overridden.target_per_map, 500);
     }
 }

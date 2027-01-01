@@ -2013,7 +2013,12 @@ fn spawn_ini_btn(
         btn.insert((
             BackgroundColor(Color::NONE),
             BorderColor::all(Color::NONE),
-            frames,
+            crate::ui_kit::SprButton::new(
+                "hud_ini", UiSurfaceKind::BottomHud,
+                Some(crate::ui_kit::SprButtonFrames {
+                    up: frames.up, down: frames.down, over: frames.over, disable: None,
+                }),
+            ).with_sound(false),
             HudBtn::new(PanelKind::Always, action),
         ));
     }
@@ -2124,41 +2129,6 @@ pub fn spawn_in_game_ui(
                         bar.spawn((abs_node(sec.rect(), Vec2::ZERO), crate::rank_ui::RankButton(tip)));
                     }
                 });
-
-                // Red gear button to the left of the healthbar (next to `Cấp`) for `Công cụ thử`.
-                // Shown only when the server grants `admin_access 1`.
-                let gear_sz = crate::test_tool_ui::GEAR_BTN_SIZE;
-                let gear_img = images.add(crate::test_tool_ui::build_red_gear_icon(gear_sz as u32));
-                frame
-                    .spawn((
-                        crate::test_tool_ui::TestToolHudBtn,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px((main.rect().x - gear_sz - 4.0).max(0.0)),
-                            top: Val::Px(((TOP_BAR_H - gear_sz) * 0.5).max(0.0)),
-                            width: Val::Px(gear_sz),
-                            height: Val::Px(gear_sz),
-                            display: Display::None,
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::Center,
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgba_u8(28, 12, 12, 225)),
-                        BorderColor::all(Color::srgb_u8(190, 50, 50)),
-                        UiSurface::new(UiSurfaceKind::TopHud, UiLayer::HUD_BASE),
-                    ))
-                    .with_children(|btn| {
-                        btn.spawn((
-                            ImageNode::new(gear_img),
-                            Node {
-                                width: Val::Px(gear_sz - 4.0),
-                                height: Val::Px(gear_sz - 4.0),
-                                ..default()
-                            },
-                        ));
-                    });
 
                 // Active Effects Strip (Buffs & Debuffs) below the Stamina bar. Three fit beside
                 // the target plate, which starts 290 px from the left of the frame.
@@ -2591,7 +2561,6 @@ fn handle_quick_slot_mouse(
 pub struct HudInputCtx<'w> {
     catalog: Res<'w, SkillCatalog>,
     magics: Res<'w, MagicItemCatalog>,
-    minimap: Res<'w, crate::minimap::MinimapState>,
     chat: ResMut<'w, crate::chat_ui::ChatState>,
     dialog: Res<'w, DialogState>,
     audio: Res<'w, Audio>,
@@ -2650,14 +2619,14 @@ pub fn update_ui_input(
             &UiGlobalTransform,
             &mut BackgroundColor,
             &mut BorderColor,
-            Option<(&SprBtnFrames, &mut ImageNode)>,
+            Option<&mut crate::ui_kit::SprButton>,
             Has<crate::status_ui::IniBtnArt>,
         ),
         Without<UiBlocker>,
     >,
 ) {
-    let HudInputCtx { catalog, magics, minimap, mut chat, dialog, audio, options, mut options_ui, mut modal_prompt, kb_focus } = ctx;
-    let kit_blocks_keys = kb_focus.as_deref().is_some_and(|k| k.is_blocked());
+    let HudInputCtx { catalog, magics, mut chat, dialog, audio, options, mut options_ui, mut modal_prompt, kb_focus } = ctx;
+    let keys_blocked = kb_focus.as_deref().is_some_and(|k| k.is_blocked());
     let shortcut_set = crate::hotkeys::active_set(options.as_deref());
     if !f.in_game {
         ui_state.pointer_over_ui = false;
@@ -2672,7 +2641,7 @@ pub fn update_ui_input(
         return;
     }
 
-    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && !kit_blocks_keys && ui_pointer.active_modal.is_none() {
+    if !keys_blocked && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{is_action_pressed, HotkeyAction};
         if is_action_pressed(&keys, shortcut_set, HotkeyAction::OpenOptions)
             && ui_pointer.active_modal.is_none()
@@ -2706,7 +2675,7 @@ pub fn update_ui_input(
     ui_state.pointer_over_ui = phys_cursor.is_some_and(|pt| {
         blockers
             .iter()
-            .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
+            .any(|(cn, tf)| crate::ui_kit::hit_test(cn, tf, pt))
     });
 
     let just_pressed = mouse.just_pressed(MouseButton::Left);
@@ -2723,8 +2692,7 @@ pub fn update_ui_input(
         };
         let hot = panel_visible
             && !btn.disabled
-            && cn.size.x > 0.0
-            && phys_cursor.is_some_and(|pt| cn.contains_point(*tf, pt));
+            && crate::ui_kit::hit_test_opt(phys_cursor, cn, tf);
         if hot && !btn.was_hot {
             audio.play_ui(UiSound::OverOutgameBtn);
         }
@@ -2801,17 +2769,10 @@ pub fn update_ui_input(
             *border = BorderColor::all(Color::NONE);
             continue;
         }
-        if let Some((frames, mut img)) = spr_opt {
-            let want = if btn.active || (hot && pressed) {
-                &frames.down
-            } else if hot {
-                &frames.over
-            } else {
-                &frames.up
-            };
-            if img.image != *want {
-                img.image = want.clone();
-            }
+        if let Some(mut spr) = spr_opt {
+            spr.enabled = !btn.disabled;
+            spr.checkbox = btn.active;
+            spr.checked = btn.active;
             bg.0 = Color::NONE;
             *border = BorderColor::all(Color::NONE);
             continue;
@@ -2868,7 +2829,7 @@ pub fn update_ui_input(
         KeyCode::AltLeft,
         KeyCode::AltRight,
     ]);
-    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && !kit_blocks_keys && ui_pointer.active_modal.is_none() {
+    if !skill_mods && !keys_blocked && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{skill_hotkeys, skill_key_mode, SkillKeyMode};
         for (idx, &(kc, label)) in skill_hotkeys(shortcut_set).iter().enumerate() {
             if !keys.just_pressed(kc) {
@@ -4069,11 +4030,7 @@ pub fn update_datetime_strip(
     let mut hovered = false;
     let cursor = ui_pointer.cursor_phys;
     for (_, node, tf) in &label_q {
-        if let Some(pt) = cursor {
-            if node.size.x > 0.0 && node.contains_point(*tf, pt) {
-                hovered = true;
-            }
-        }
+        hovered |= crate::ui_kit::hit_test_opt(cursor, node, tf);
     }
     if hovered && mouse.just_released(MouseButton::Left) && ui_pointer.allows_left(UiSurfaceKind::TopHud) {
         dt.mode = dt.mode.next();

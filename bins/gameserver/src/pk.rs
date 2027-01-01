@@ -9,8 +9,7 @@ use std::sync::atomic::Ordering;
 use jx_data::{DataRoot, IniFile, TabFile};
 
 use crate::combat::{
-    apply_deadly_strike, apply_dynamic_magic_shield, apply_elemental_armor, apply_fatally_strike,
-    apply_mana_shield, attack_connects, damage_channels, roll_knockback, scene_dist,
+    apply_fatally_strike, apply_mana_shield, attack_connects, roll_knockback, scene_dist,
 };
 use crate::item::{GroundItem, GroundKind, ITEM_GENRE_QUEST};
 use crate::listen::{clear_role_effects_on_death, hit_deadly_pct, Account, Role, World};
@@ -258,6 +257,9 @@ pub fn strike_detailed(
 ) -> Option<crate::combat::HitResult> {
     let Blow { eval, now, seed, .. } = *blow;
     target.last_combat_tick = now;
+    if target.is_simbot && !attacker.is_simbot {
+        target.pending_events.push(format!("bot_pvp_hit {a_acct} {now}"));
+    }
     let eff_def = (target.stats.defense() + target.status.curse_def_add(now)).max(0);
     if !attack_connects(blow.uses_ar, blow.attack_rating, eff_def, eval.ignore_def, seed ^ 0x7711) {
         target.pending_events.push(format!("pmiss {}", fnv1a(a_acct)));
@@ -265,60 +267,47 @@ pub fn strike_detailed(
     }
     let res_pairs = target.stats.resistances_raw_and_max(tables);
     let tb = target.stats.compute_equip_bonuses();
-    // `seriesdamage_p`: the countering element lowers every resistance AND max resistance (`series_delta / 7`).
-    let series_delta = if eval.series_damage_p > 0 && series_counters(eval.series, target.stats.series as i32) {
-        -eval.series_damage_p
-    } else {
-        0
-    };
-    let mut ch = damage_channels(eval);
-    let phys_p = attacker.status.curse_phys_dmg_p(now);
-    if phys_p != 0 && ch[0] > 0 {
-        ch[0] = (ch[0] as i64 * (100 + phys_p as i64).max(0) / 100) as i32;
-    }
-    let total_non_poison = ch[0].saturating_add(ch[1]).saturating_add(ch[2]).saturating_add(ch[3]);
-    let mitigate = |amount: i32, elem: Option<SkillElement>| -> i32 {
-        if amount <= 0 {
-            return 0;
-        }
-        let amount = if elem == Some(SkillElement::Poison) {
-            amount
-        } else {
-            apply_dynamic_magic_shield(amount, tb.dynamic_magic_shield, total_non_poison)
-        };
-        let ((base, max_res), armor) = match elem {
-            None => (res_pairs[0], tb.physics_armor_v),
-            Some(SkillElement::Cold) => (res_pairs[1], tb.cold_armor_v),
-            Some(SkillElement::Light) => (res_pairs[2], tb.light_armor_v),
-            Some(SkillElement::Fire) => (res_pairs[3], tb.fire_armor_v),
-            Some(SkillElement::Poison) => (res_pairs[4], tb.poison_armor_v),
-        };
-        let res_delta = target.status.curse_res_delta(now, elem);
-        let after_res = crate::combat::mitigate_channel(
-            amount,
-            base,
-            res_delta,
-            series_delta,
-            crate::combat::MIN_RESIST_FLOOR,
-            max_res,
-        );
-        apply_elemental_armor(after_res, armor).0
-    };
-    // Deadly strike doubles only the physical part.
-    let m_phys = mitigate(ch[0], None);
     let deadly_pct = (hit_deadly_pct(&attacker.stats, eval) + attacker.status.curse_deadly_strike_p(now)).max(0);
-    let phys = apply_deadly_strike(m_phys, deadly_pct, seed ^ 0xC817);
-    let crit = phys > m_phys;
-    let m_cold = mitigate(ch[1], Some(SkillElement::Cold));
-    let m_fire = mitigate(ch[2], Some(SkillElement::Fire));
-    let m_light = mitigate(ch[3], Some(SkillElement::Light));
-    let m_poison = mitigate(ch[4], Some(SkillElement::Poison));
+    let res_deltas = [
+        target.status.curse_res_delta(now, None),
+        target.status.curse_res_delta(now, Some(SkillElement::Cold)),
+        target.status.curse_res_delta(now, Some(SkillElement::Fire)),
+        target.status.curse_res_delta(now, Some(SkillElement::Light)),
+        target.status.curse_res_delta(now, Some(SkillElement::Poison)),
+    ];
+    let armors = [
+        tb.physics_armor_v,
+        tb.cold_armor_v,
+        tb.fire_armor_v,
+        tb.light_armor_v,
+        tb.poison_armor_v,
+    ];
+    let resolved = crate::combat::resolve_five_channel_hit(crate::combat::FiveChannelHitInput {
+        eval,
+        attacker_phys_dmg_p: attacker.status.curse_phys_dmg_p(now),
+        attacker_series: eval.series,
+        defender_series: target.stats.series as i32,
+        defender_hp: target.stats.life,
+        res_pairs,
+        res_deltas,
+        armors,
+        min_res_floor: crate::combat::MIN_RESIST_FLOOR,
+        dynamic_magic_shield: tb.dynamic_magic_shield,
+        deadly_pct,
+        fatally_strike_pct: 0, // rolled below after mana_shield on remaining life
+        fatally_strike_res: 0,
+        crit_seed: seed ^ 0xC817,
+        fatal_seed: seed ^ 0xFA7A,
+    });
+    let [phys, m_cold, m_fire, m_light, m_poison] = resolved.channels;
+    let crit = resolved.crit;
+    let series_delta = resolved.series_delta;
     let m_skill_elem = m_cold + m_fire + m_light + m_poison;
     let sum = phys + m_skill_elem;
     let full = sum.max(1);
     let scaled_dmg = tables.pk.scale(full);
 
-    crate::combat::apply_hit_element_effects(
+    crate::combat::apply_hit_element_effects_with_series_delta(
         &mut target.status,
         now,
         a_acct,
@@ -330,6 +319,7 @@ pub fn strike_detailed(
         tb.poison_reduce,
         tb.poison_dmg_reduce,
         eval.eq_poison,
+        series_delta,
         1,
         1,
         0,
@@ -403,11 +393,11 @@ pub fn strike_detailed(
         ab.return_res_p,
         tables.pk.rate,
     );
-    if returned_raw > 0 {
+    if returned_raw > 0 && !attacker.dev_flags.god {
         let (returned, new_atk_mana) =
             apply_mana_shield(returned_raw, attacker.stats.mana, ab.mana_shield_pct);
         attacker.stats.mana = new_atk_mana;
-        if returned > 0 && !attacker.dev_flags.god {
+        if returned > 0 {
             attacker.stats.life = (attacker.stats.life - returned).max(0);
             attacker.pending_events.push(format!("phit {} {returned}", fnv1a(t_acct)));
         }

@@ -545,7 +545,7 @@ mod tests {
             companion.open = true;
             world.insert_resource(companion);
             let mut test_tool = TestToolState::default();
-            test_tool.admin_access = true;
+            test_tool.is_admin = true;
             test_tool.open = true;
             world.insert_resource(test_tool);
             world.init_resource::<InventoryState>();

@@ -841,7 +841,7 @@ enum CombatEvent {
     Hit { id: u32, dmg: i32, style: HitStyle, srv: bool },
     Miss { id: u32 },
     Kill { id: u32, exp: i32, levels: i32 },
-    PlayerHit { npc_id: u32, dmg: i32 },
+    PlayerHit { npc_id: u32, dmg: i32, poison_dot: bool },
     PlayerMiss { npc_id: u32 },
 }
 
@@ -1207,12 +1207,11 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         (store_box_ui::update_store_box, ktc_ui::update_ktc).chain(),
                         inv_ui::update_inventory_ui,
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
-                        hud_ui::update_ui_input,
+                        (ui_kit::sync_keyboard_focus, ui_kit::update_spr_buttons, hud_ui::update_ui_input).chain(),
                         minimap::update_minimap_input,
                         (
                             ui_kit::update_modal_prompt,
                             ui_kit::update_context_menu,
-                            ui_kit::update_spr_buttons,
                             ui_kit::update_tab_bars,
                             ui_kit::update_item_slots,
                         )
@@ -1245,7 +1244,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             p0_ui::rebuild_p0_panels,
                             p0_ui::animate_elite_auras,
                         ),
-                        (ui_manager::sync_responsive_dock_layout, window_drag::place_windows),
+                        window_drag::place_windows,
                     )
                         .chain()
                         .in_set(ClientSet::Sync),
@@ -1472,6 +1471,7 @@ fn spawn_net_reader(
                         || l.starts_with("companion_")
                         || l == "quests_end"
                         || l.starts_with("act_")
+                        || l.starts_with("admin_flag ")
                         || l.starts_with("admin_access ")
                         || l.starts_with("tt_")
                         || l.starts_with("ladder")
@@ -1625,7 +1625,7 @@ struct NetExtras<'w> {
     lines: ResMut<'w, module::ModuleLines>,
     modules: Res<'w, module::ModulesOn>,
     net_health: ResMut<'w, hud_ui::NetHealth>,
-    test_tool: Option<ResMut<'w, test_tool_ui::TestToolState>>,
+    test_tool: ResMut<'w, test_tool_ui::TestToolState>,
 }
 
 fn network(
@@ -1701,10 +1701,10 @@ fn network(
         if tong.handle_line(&msg) {
             continue;
         }
-        if test_tool.as_deref_mut().is_some_and(|tt| tt.handle_line(&msg)) {
+        if view_equip.handle_line(&msg) {
             continue;
         }
-        if view_equip.handle_line(&msg) {
+        if test_tool.handle_line(&msg) {
             continue;
         }
         if team.handle_line(&msg) {
@@ -2198,6 +2198,7 @@ fn network(
             sync.combat_events.push(CombatEvent::PlayerHit {
                 npc_id: parts[1].parse::<u32>().unwrap_or(0),
                 dmg: n(2),
+                poison_dot: parts[3..].contains(&"elem=poison"),
             });
             continue;
         }
@@ -3411,8 +3412,7 @@ fn walk(
         can_move_now && (world_left_click || world_right_click),
         can_move_now && minimap_move,
         can_move_now
-            && !nav.minimap_state.blocks_keyboard()
-            && !nav.p0.blocks_keyboard()
+            && !nav.kb_focus.is_blocked_except(ui_kit::KeyboardFocusOwner::Chat)
             && arrow_pressed,
     );
 
@@ -3421,8 +3421,7 @@ fn walk(
     p.hold_replan_cd = (p.hold_replan_cd - dt).max(0.0);
     p.jump_cd = (p.jump_cd - dt).max(0.0);
 
-    let allow_keys = !nav.chat.typing
-        && !nav.kb_focus.is_blocked()
+    let allow_keys = !nav.kb_focus.is_blocked()
         && ui_pointer.active_modal.is_none();
 
     // Manual world actions take control back from follow mode.
@@ -4235,7 +4234,7 @@ fn walk(
             }
             if !picked_entity {
                 if let Some(sc) = cursor_screen {
-                    if nav.test_tool.as_ref().is_some_and(|t| t.admin_access && t.click_tp) {
+                    if nav.test_tool.as_ref().is_some_and(|t| t.is_admin && t.click_tp) {
                         let goal = Vec2::new(sc.x, sc.y * 2.0);
                         let _ = net.tx.send(format!(
                             "test_tool tp_px {} {}",
@@ -4332,7 +4331,7 @@ fn walk(
         if keys.pressed(KeyCode::ArrowRight) { d.x += 1.0 }
     }
 
-    if nav.test_tool.as_ref().is_some_and(|t| t.admin_access && t.flags.no_cd) {
+    if nav.test_tool.as_ref().is_some_and(|t| t.is_admin && t.flags.no_cd) {
         p.attack_cd = 0.0;
         p.skill_cds.clear();
     } else {
@@ -5679,8 +5678,11 @@ fn show_npcs(
         match ev {
             CombatEvent::Hit { id, dmg, style, srv } => {
                 if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
-                    if let Some(res) = tables.res_type(tpl) {
-                        audio.play_npc_action(res, NpcAction::Hurt);
+                    let is_poison_dot = style.elem == DmgElem::Poison && !srv;
+                    if !is_poison_dot {
+                        if let Some(res) = tables.res_type(tpl) {
+                            audio.play_npc_action(res, NpcAction::Hurt);
+                        }
                     }
                     if !srv {
                         actions
@@ -5733,18 +5735,22 @@ fn show_npcs(
                     spawn_float(player_pos.x, player_wy + 108.0, "THĂNG CẤP!".into(), Color::srgb(1.0, 0.88, 0.2), 16);
                 }
             }
-            CombatEvent::PlayerHit { npc_id, dmg } => {
-                if let Ok(mut p) = player_q.single_mut() {
-                    p.hurt_flash_t = 0.22;
-                    p.sitting = false;
+            CombatEvent::PlayerHit { npc_id, dmg, poison_dot } => {
+                if !poison_dot {
+                    if let Ok(mut p) = player_q.single_mut() {
+                        p.hurt_flash_t = 0.22;
+                        p.sitting = false;
+                    }
+                    audio.play_player_oneshot(PlayerAction::Hurt);
                 }
-                audio.play_player_oneshot(PlayerAction::Hurt);
-                if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
-                    if let Some(res) = tables.res_type(tpl) {
-                        audio.play_npc_action(res, NpcAction::Attack);
+                if !poison_dot {
+                    if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
+                        if let Some(res) = tables.res_type(tpl) {
+                            audio.play_npc_action(res, NpcAction::Attack);
+                        }
                     }
                 }
-                if dmg > 0 && state_by_id.contains_key(&npc_id) {
+                if dmg > 0 && (poison_dot || state_by_id.contains_key(&npc_id)) {
                     spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 14);
                 }
             }
@@ -6203,11 +6209,10 @@ struct OverheadToggleParams<'w> {
 
 fn apply_overhead_toggle_keys(
     keys: &ButtonInput<KeyCode>,
-    typing: bool,
     blocked: bool,
     options: &mut options::Options,
 ) -> (bool, bool) {
-    if typing || blocked {
+    if blocked {
         return (false, false);
     }
     let set = options.shortcut_set;
@@ -6231,7 +6236,7 @@ fn toggle_player_overhead_keys(mut p: OverheadToggleParams) {
         || p.dialog.dead
         || p.options_ui.open
         || p.esc.open;
-    let (tn, tl) = apply_overhead_toggle_keys(&p.keys, p.chat.typing, blocked, &mut p.options);
+    let (tn, tl) = apply_overhead_toggle_keys(&p.keys, blocked, &mut p.options);
     if tn || tl {
         p.options.save();
     }
@@ -7459,32 +7464,32 @@ mod tests {
 
         // Default mode uses F7/F8.
         keys.press(KeyCode::F7);
-        assert_eq!(apply_overhead_toggle_keys(&keys, true, false, &mut opts), (false, false));
+        assert_eq!(apply_overhead_toggle_keys(&keys, true, &mut opts), (false, false));
         assert!(opts.show_player_name);
-        assert_eq!(apply_overhead_toggle_keys(&keys, false, true, &mut opts), (false, false));
+        assert_eq!(apply_overhead_toggle_keys(&keys, true, &mut opts), (false, false));
         assert!(opts.show_player_name);
-        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (true, false));
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, &mut opts), (true, false));
         assert!(!opts.show_player_name);
         keys.clear_just_pressed(KeyCode::F7);
 
         keys.press(KeyCode::F8);
-        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, true));
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, &mut opts), (false, true));
         assert!(!opts.show_player_life);
         keys.clear_just_pressed(KeyCode::F8);
 
         keys.press(KeyCode::ControlLeft);
         keys.press(KeyCode::F7);
-        assert_eq!(apply_overhead_toggle_keys(&keys, false, false, &mut opts), (false, false));
+        assert_eq!(apply_overhead_toggle_keys(&keys, false, &mut opts), (false, false));
         assert!(!opts.show_player_name);
 
         // Mix mode uses L/B.
         let mut keys_mix = ButtonInput::<KeyCode>::default();
         opts.shortcut_set = options::ShortcutSet::Mix;
         keys_mix.press(KeyCode::KeyL);
-        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, false, &mut opts), (true, false));
+        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, &mut opts), (true, false));
         keys_mix.clear_just_pressed(KeyCode::KeyL);
         keys_mix.press(KeyCode::KeyB);
-        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, false, &mut opts), (false, true));
+        assert_eq!(apply_overhead_toggle_keys(&keys_mix, false, &mut opts), (false, true));
     }
 
     #[test]

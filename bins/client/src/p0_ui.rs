@@ -303,6 +303,34 @@ impl AutoPlayTab {
     ];
 }
 
+/// Compact HUD quick-bar button and sprite dimensions (`P0BarRoot`).
+pub const HUD_BAR_BTN_PX: f32 = 18.0;
+pub const HUD_BAR_ICON_W: f32 = 14.0;
+pub const HUD_BAR_ICON_H: f32 = 14.0;
+pub const HUD_BAR_CFG_H: f32 = 15.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HudBarSignature {
+    pub auto_enabled: bool,
+    pub auto_settings_open: bool,
+    pub companion_available: bool,
+    pub companion_open: bool,
+    pub admin_visible: bool,
+    pub admin_open: bool,
+}
+
+/// Ordered buttons shown on `P0BarRoot` for the given HUD state.
+pub fn hud_bar_buttons(sig: HudBarSignature) -> Vec<P0Btn> {
+    let mut out = vec![P0Btn::ToggleAuto, P0Btn::OpenAutoSettings];
+    if sig.companion_available {
+        out.push(P0Btn::ToggleCompanion);
+    }
+    if sig.admin_visible {
+        out.push(P0Btn::ToggleAdmin);
+    }
+    out
+}
+
 #[derive(Resource, Default)]
 pub struct P0State {
     pub auto: AutoPlayConfig,
@@ -323,7 +351,7 @@ pub struct P0State {
     pub trade: crate::trade_ui::TradeState,
     pub ktc: crate::ktc_ui::KtcState,
     pub ui_dirty: bool,
-    pub bar_sig: (bool, bool),
+    pub bar_sig: HudBarSignature,
 }
 
 impl P0State {
@@ -574,10 +602,12 @@ pub struct P0PanelRoot;
 #[derive(Component)]
 pub struct SplitModalRoot;
 
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum P0Btn {
     ToggleAuto,
     OpenAutoSettings,
+    ToggleCompanion,
+    ToggleAdmin,
     AutoTab(AutoPlayTab),
     CloseModals,
     // Auto settings
@@ -707,9 +737,12 @@ pub struct AutoBarIcons {
     cfg_frames: Vec<Handle<Image>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn rebuild_p0_bar(
     mut commands: Commands,
     mut p0: ResMut<P0State>,
+    companion: Option<Res<crate::companion_ui::CompanionState>>,
+    test_tool: Option<Res<crate::test_tool_ui::TestToolState>>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
     mut icons: Local<AutoBarIcons>,
@@ -727,7 +760,14 @@ pub fn rebuild_p0_bar(
         icons.cfg_frames = load_spr_frames(&files, &mut images, r"\Spr\Ui3\UiAutoPlay\autopk.spr");
         icons.loaded = true;
     }
-    let sig = (p0.auto.state.enabled, p0.auto.settings_open);
+    let sig = HudBarSignature {
+        auto_enabled: p0.auto.state.enabled,
+        auto_settings_open: p0.auto.settings_open,
+        companion_available: companion.is_some(),
+        companion_open: companion.as_deref().is_some_and(|c| c.open),
+        admin_visible: test_tool.as_deref().is_some_and(|t| t.is_admin),
+        admin_open: test_tool.as_deref().is_some_and(|t| t.open),
+    };
     if !existing.is_empty() && p0.bar_sig == sig && !p0.ui_dirty {
         return;
     }
@@ -736,28 +776,34 @@ pub fn rebuild_p0_bar(
         commands.entity(e).despawn();
     }
 
-    let sword_frame = if p0.auto.state.enabled { 1 } else { 0 };
+    let sword_frame = if sig.auto_enabled { 1 } else { 0 };
     let sword_img = icons
         .sword_frames
         .get(sword_frame)
         .or_else(|| icons.sword_frames.first())
         .cloned();
-    let cfg_frame = if p0.auto.settings_open { 1 } else { 0 };
+    let cfg_frame = if sig.auto_settings_open { 1 } else { 0 };
     let cfg_img = icons
         .cfg_frames
         .get(cfg_frame)
         .or_else(|| icons.cfg_frames.first())
         .cloned();
 
-    let auto_border = if p0.auto.state.enabled {
-        Color::srgb_u8(120, 232, 128)
-    } else {
-        Color::srgba(0.62, 0.48, 0.24, 0.82)
-    };
-    let cfg_border = if p0.auto.settings_open {
-        TEXT_GOLD
-    } else {
-        Color::srgba(0.62, 0.48, 0.24, 0.82)
+    let idle_border = Color::srgba(0.62, 0.48, 0.24, 0.82);
+    let active_green = Color::srgb_u8(120, 232, 128);
+    let auto_border = if sig.auto_enabled { active_green } else { idle_border };
+    let cfg_border = if sig.auto_settings_open { TEXT_GOLD } else { idle_border };
+    let comp_border = if sig.companion_open { active_green } else { idle_border };
+    let admin_border = if sig.admin_open { TEXT_GOLD } else { idle_border };
+
+    let btn_node = || Node {
+        width: Val::Px(HUD_BAR_BTN_PX),
+        height: Val::Px(HUD_BAR_BTN_PX),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        border: UiRect::all(Val::Px(1.0)),
+        border_radius: BorderRadius::all(Val::Px(2.0)),
+        ..default()
     };
 
     commands
@@ -769,72 +815,96 @@ pub fn rebuild_p0_bar(
                 right: Val::Px(crate::ui_manager::MINIMAP_STRIP_W + 4.0),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(3.0),
-                padding: UiRect::axes(Val::Px(3.0), Val::Px(2.0)),
+                column_gap: Val::Px(2.0),
+                padding: UiRect::all(Val::Px(2.0)),
                 border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
                 ..default()
             },
             BackgroundColor(Color::srgba(0.06, 0.05, 0.03, 0.86)),
-            BorderColor::all(Color::srgba(0.62, 0.48, 0.24, 0.82)),
+            BorderColor::all(idle_border),
             GlobalZIndex(UiLayer::HUD_QUICKBAR),
             UiSurface::new(UiSurfaceKind::AutoBar, UiLayer::HUD_QUICKBAR),
         ))
         .with_children(|row| {
-            // Auto ON/OFF toggle icon (Sword20.spr, 20x20)
-            let mut b1 = row.spawn((
-                Node {
-                    width: Val::Px(24.0),
-                    height: Val::Px(24.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(3.0)),
-                    ..default()
-                },
-                BackgroundColor(if p0.auto.state.enabled { BTN_ACTIVE } else { BTN_BG }),
-                BorderColor::all(auto_border),
-                P0Btn::ToggleAuto,
-            ));
-            if let Some(img) = sword_img {
-                b1.with_children(|c| {
-                    c.spawn((
-                        Node { width: Val::Px(20.0), height: Val::Px(20.0), ..default() },
-                        ImageNode::new(img),
-                    ));
-                });
-            } else {
-                b1.with_children(|c| {
-                    c.spawn(BitmapText::label("Z", 11.0, TEXT_MAIN));
-                });
-            }
-
-            // Open Auto Settings icon (autopk.spr, 21x23)
-            let mut b2 = row.spawn((
-                Node {
-                    width: Val::Px(24.0),
-                    height: Val::Px(24.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(3.0)),
-                    ..default()
-                },
-                BackgroundColor(if p0.auto.settings_open { BTN_GOLD } else { BTN_BG }),
-                BorderColor::all(cfg_border),
-                P0Btn::OpenAutoSettings,
-            ));
-            if let Some(img) = cfg_img {
-                b2.with_children(|c| {
-                    c.spawn((
-                        Node { width: Val::Px(21.0), height: Val::Px(23.0), ..default() },
-                        ImageNode::new(img),
-                    ));
-                });
-            } else {
-                b2.with_children(|c| {
-                    c.spawn(BitmapText::label("A", 11.0, TEXT_GOLD));
-                });
+            for btn in hud_bar_buttons(sig) {
+                match btn {
+                    P0Btn::ToggleAuto => {
+                        let mut b = row.spawn((
+                            btn_node(),
+                            BackgroundColor(if sig.auto_enabled { BTN_ACTIVE } else { BTN_BG }),
+                            BorderColor::all(auto_border),
+                            P0Btn::ToggleAuto,
+                        ));
+                        if let Some(img) = sword_img.clone() {
+                            b.with_children(|c| {
+                                c.spawn((
+                                    Node {
+                                        width: Val::Px(HUD_BAR_ICON_W),
+                                        height: Val::Px(HUD_BAR_ICON_H),
+                                        ..default()
+                                    },
+                                    ImageNode::new(img),
+                                ));
+                            });
+                        } else {
+                            b.with_children(|c| {
+                                c.spawn(BitmapText::label("Z", 9.0, TEXT_MAIN));
+                            });
+                        }
+                    }
+                    P0Btn::OpenAutoSettings => {
+                        let mut b = row.spawn((
+                            btn_node(),
+                            BackgroundColor(if sig.auto_settings_open { BTN_GOLD } else { BTN_BG }),
+                            BorderColor::all(cfg_border),
+                            P0Btn::OpenAutoSettings,
+                        ));
+                        if let Some(img) = cfg_img.clone() {
+                            b.with_children(|c| {
+                                c.spawn((
+                                    Node {
+                                        width: Val::Px(HUD_BAR_ICON_W),
+                                        height: Val::Px(HUD_BAR_CFG_H),
+                                        ..default()
+                                    },
+                                    ImageNode::new(img),
+                                ));
+                            });
+                        } else {
+                            b.with_children(|c| {
+                                c.spawn(BitmapText::label("A", 9.0, TEXT_GOLD));
+                            });
+                        }
+                    }
+                    P0Btn::ToggleCompanion => {
+                        row.spawn((
+                            btn_node(),
+                            BackgroundColor(if sig.companion_open { BTN_ACTIVE } else { BTN_BG }),
+                            BorderColor::all(comp_border),
+                            P0Btn::ToggleCompanion,
+                        ))
+                        .with_children(|c| {
+                            c.spawn(BitmapText::label(
+                                "Đ",
+                                9.5,
+                                if sig.companion_open { TEXT_MAIN } else { TEXT_GOLD },
+                            ));
+                        });
+                    }
+                    P0Btn::ToggleAdmin => {
+                        row.spawn((
+                            btn_node(),
+                            BackgroundColor(if sig.admin_open { BTN_GOLD } else { BTN_BG }),
+                            BorderColor::all(admin_border),
+                            P0Btn::ToggleAdmin,
+                        ))
+                        .with_children(|c| {
+                            c.spawn(BitmapText::label("GM", 8.0, TEXT_GOLD));
+                        });
+                    }
+                    _ => {}
+                }
             }
         });
 }
@@ -1127,7 +1197,10 @@ pub fn rebuild_p0_panels(
 
 fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfaceKind> {
     match btn {
-        P0Btn::ToggleAuto | P0Btn::OpenAutoSettings => {
+        P0Btn::ToggleAuto
+        | P0Btn::OpenAutoSettings
+        | P0Btn::ToggleCompanion
+        | P0Btn::ToggleAdmin => {
             // ToggleAuto appears both on AutoBar and inside AutoSettingsPanel.
             if btn == P0Btn::ToggleAuto && top == Some(UiSurfaceKind::AutoSettingsPanel) {
                 Some(UiSurfaceKind::AutoSettingsPanel)
@@ -1243,6 +1316,8 @@ pub fn handle_p0_buttons_and_keys(
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
     mut kb_focus: Option<ResMut<UiKeyboardFocus>>,
+    mut companion: Option<ResMut<crate::companion_ui::CompanionState>>,
+    mut test_tool: Option<ResMut<crate::test_tool_ui::TestToolState>>,
     net: Res<crate::Net>,
     player_q: Query<&crate::Player>,
     btn_q: Query<(&P0Btn, &ComputedNode, &UiGlobalTransform)>,
@@ -1310,8 +1385,8 @@ pub fn handle_p0_buttons_and_keys(
     }
 
     // Hotkeys (disabled while typing in chat or the money box, or when a modal is active)
-    let kit_blocks_keys = kb_focus.as_deref().is_some_and(|k| k.is_blocked());
-    if !chat.typing && !p0.blocks_keyboard() && !kit_blocks_keys && ui_pointer.active_modal.is_none() {
+    let keys_blocked = kb_focus.as_deref().is_some_and(|k| k.is_blocked());
+    if !keys_blocked && ui_pointer.active_modal.is_none() {
         if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleAuto) {
             toggle_auto(&mut p0, player.pos, &mut chat);
         }
@@ -1360,6 +1435,25 @@ pub fn handle_p0_buttons_and_keys(
                     p0.auto.preset_editing = false;
                 }
                 p0.ui_dirty = true;
+            }
+            P0Btn::ToggleCompanion => {
+                if let Some(comp) = companion.as_deref_mut() {
+                    comp.open = !comp.open;
+                    if comp.open {
+                        let _ = net.tx.send("simbot_list".to_string());
+                    } else {
+                        comp.confirm_delete_id = None;
+                    }
+                    p0.ui_dirty = true;
+                }
+            }
+            P0Btn::ToggleAdmin => {
+                if let Some(tool) = test_tool.as_deref_mut() {
+                    if tool.is_admin {
+                        tool.toggle();
+                        p0.ui_dirty = true;
+                    }
+                }
             }
             P0Btn::CloseModals => {
                 if surf == UiSurfaceKind::AutoSettingsPanel {
@@ -2508,5 +2602,48 @@ mod tests {
         assert!(chat_c.sys_text().contains("bị hỏng"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hud_bar_icons_are_compact_and_gate_admin_visibility() {
+        assert_eq!(HUD_BAR_BTN_PX, 18.0);
+        assert!(HUD_BAR_ICON_W < HUD_BAR_BTN_PX && HUD_BAR_CFG_H < HUD_BAR_BTN_PX);
+
+        // Non-admin with companion module: Auto + AutoSettings + Companion (no Admin).
+        let player_sig = HudBarSignature {
+            companion_available: true,
+            admin_visible: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            hud_bar_buttons(player_sig),
+            vec![P0Btn::ToggleAuto, P0Btn::OpenAutoSettings, P0Btn::ToggleCompanion]
+        );
+
+        // Admin with companion module: includes Admin toggle at the end.
+        let admin_sig = HudBarSignature {
+            companion_available: true,
+            admin_visible: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            hud_bar_buttons(admin_sig),
+            vec![
+                P0Btn::ToggleAuto,
+                P0Btn::OpenAutoSettings,
+                P0Btn::ToggleCompanion,
+                P0Btn::ToggleAdmin,
+            ]
+        );
+
+        // Both new buttons route hit-testing to AutoBar.
+        assert_eq!(
+            surface_for_p0_btn(P0Btn::ToggleCompanion, Some(UiSurfaceKind::AutoBar)),
+            Some(UiSurfaceKind::AutoBar)
+        );
+        assert_eq!(
+            surface_for_p0_btn(P0Btn::ToggleAdmin, Some(UiSurfaceKind::AutoBar)),
+            Some(UiSurfaceKind::AutoBar)
+        );
     }
 }

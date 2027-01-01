@@ -3838,7 +3838,6 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                 .unwrap_or_default();
             if let Some(r) = accounts.get_mut(acct_name).and_then(|a| a.role.as_mut()) {
                 r.dev_flags = DevFlags::default();
-                let is_adm = u8::from(crate::module::admin_card::is_admin(&world.modules, acct_name));
                 let no_spawn = u8::from(
                     world
                         .no_spawn_worlds
@@ -3846,7 +3845,6 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                         .expect("no_spawn_worlds")
                         .contains(&r.world),
                 );
-                r.pending_events.push(format!("admin_access {is_adm}"));
                 r.pending_events.push(format!("tt_flags 0 0 0 0 {no_spawn}"));
                 r.pending_events.extend(sync_lines);
                 // Deliver queued offline whispers AFTER `friend_sync_*` so the client already knows
@@ -4167,21 +4165,15 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
         if sdef.is_some_and(|d| d.is_curse()) {
             crate::player::EvaluatedSkillDamage::default()
         } else {
-            let boosted = attacker.stats.skills_with_equip_bonus(&world.player_tables);
-            let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            attacker.stats.eval_skill_hit(
                 &root,
-                Some(&world.player_tables),
-                &boosted,
+                &world.player_tables,
                 sdef,
                 skill_id,
                 raw,
                 skill_lv,
-                attacker.stats.energy,
-                Some(attacker.stats.equipped_weapon_code()),
                 seed ^ 0x5A5A,
-            );
-            attacker.stats.snapshot_equip_elem_damage(&mut ev);
-            ev
+            )
         }
     };
     // Apply curse/debuff BEFORE the damage so res-reduction curses take effect immediately.
@@ -4430,6 +4422,11 @@ pub(super) fn attack_player_target(world: &World, attacker_name: &str, target_ha
     };
     let struck = if is_pure_curse {
         target.last_combat_tick = now;
+        if target.is_simbot && !attacker.is_simbot {
+            target
+                .pending_events
+                .push(format!("bot_pvp_hit {attacker_name} {now}"));
+        }
         Some(crate::combat::HitResult {
             dmg: 0,
             elem: "phys",
@@ -4777,20 +4774,15 @@ fn lay_trap(world: &World, name: &str, skill_id: u16) -> String {
         if !role.can_pay_skill_cost(cost_type, skill_cost) {
             return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
         }
-        let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-        let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+        let ev = role.stats.eval_skill_hit(
             &root,
-            Some(&world.player_tables),
-            &boosted,
+            &world.player_tables,
             Some(sdef),
             skill_id,
             base_dmg,
             lv,
-            role.stats.energy,
-            Some(role.stats.equipped_weapon_code()),
             seed ^ 0x5A5A,
         );
-        role.stats.snapshot_equip_elem_damage(&mut ev);
         (cost_type, skill_cost, sdef.resolved_at_level(&root, lv), ev)
     };
     if !role.try_pay_skill_cost(cost_type, skill_cost) {
@@ -6263,21 +6255,15 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
                 let eval_dmg = {
                     let root = world.root.lock().expect("root");
-                    let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                    role.stats.eval_skill_hit(
                         &root,
-                        Some(&world.player_tables),
-                        &boosted,
+                        &world.player_tables,
                         Some(&resolved),
                         skill_id,
                         base_dmg,
                         lv,
-                        role.stats.energy,
-                        Some(role.stats.equipped_weapon_code()),
                         seed ^ 0x5A5A,
-                    );
-                    role.stats.snapshot_equip_elem_damage(&mut ev);
-                    ev
+                    )
                 };
                 if !role.try_pay_skill_cost(cost_type, skill_cost) {
                     return format!("fail {}\n", CharacterStats::skill_cost_fail_code(cost_type));
@@ -6373,21 +6359,15 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
                 let eval_dmg = {
                     let root = world.root.lock().expect("root");
-                    let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                    role.stats.eval_skill_hit(
                         &root,
-                        Some(&world.player_tables),
-                        &boosted,
+                        &world.player_tables,
                         sdef,
                         skill_id,
                         base_dmg,
                         lv,
-                        role.stats.energy,
-                        Some(role.stats.equipped_weapon_code()),
                         seed ^ 0x5A5A,
-                    );
-                    role.stats.snapshot_equip_elem_damage(&mut ev);
-                    ev
+                    )
                 };
                 let phys_base = eval_dmg.phys_dmg;
                 let elem_base = eval_dmg.elem_dmg;
@@ -6939,21 +6919,15 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let base_dmg = damage_roll(role.stats.damage_min(), role.stats.damage_max(), seed ^ 0xA55A);
                 let eval_dmg = {
                     let root = world.root.lock().expect("root");
-                    let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-                    let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                    role.stats.eval_skill_hit(
                         &root,
-                        Some(&world.player_tables),
-                        &boosted,
+                        &world.player_tables,
                         sdef,
                         skill_id,
                         base_dmg,
                         skill_lv,
-                        role.stats.energy,
-                        Some(role.stats.equipped_weapon_code()),
                         seed ^ 0x5A5A,
-                    );
-                    role.stats.snapshot_equip_elem_damage(&mut ev);
-                    ev
+                    )
                 };
                 let attack_rating = role.stats.attack_rating_snapshot();
                 let player_ar = attack_rating.with_skill(eval_dmg.ar_pct);

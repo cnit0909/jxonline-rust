@@ -752,7 +752,7 @@ fn load_potions_and_portals(files: &Files, out: &mut Vec<CatalogEntry>) {
         }
     }
 
-    if let Some(text) = files.text("settings/item/TownPortal.txt") {
+    if let Some(text) = files.text("settings/item/townportal.txt") {
         let mut lines = text.lines();
         if let Some(hdr_line) = lines.next() {
             let head: Vec<&str> = hdr_line.split('\t').collect();

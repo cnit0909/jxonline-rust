@@ -124,16 +124,29 @@ fn whole(grid: &ObstacleMap, p: Vec2) -> (i32, i32) {
 
 impl Walker {
     fn grid(&mut self, world: &World, map: i32) -> Arc<ObstacleMap> {
-        let grid = self.grids.entry(map).or_insert_with(|| {
-            let mut grid = ObstacleMap::default();
-            for ((id, rx, ry), cells) in &world.obstacles.ready {
-                if *id == map {
-                    grid.regions.insert((*rx, *ry), cells.clone());
+        if let Some(existing) = self.grids.get(&map) {
+            if !existing.regions.is_empty() {
+                return Arc::clone(existing);
+            }
+        }
+        let mut grid = ObstacleMap::default();
+        for ((id, rx, ry), cells) in &world.obstacles.ready {
+            if *id == map {
+                grid.regions.insert((*rx, *ry), cells.clone());
+            }
+        }
+        if grid.regions.is_empty() {
+            if let Some(loaded) = world.late_maps.as_ref().and_then(|late| late.map(map)) {
+                for (&(rx, ry), cells) in &loaded.obstacles {
+                    grid.regions.insert((rx, ry), cells.clone());
                 }
             }
-            Arc::new(grid)
-        });
-        Arc::clone(grid)
+        }
+        let arc = Arc::new(grid);
+        if !arc.regions.is_empty() {
+            self.grids.insert(map, Arc::clone(&arc));
+        }
+        arc
     }
 
     /// Wait for the searches that run now. A test plays faster than the clock.

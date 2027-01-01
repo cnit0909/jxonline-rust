@@ -1427,6 +1427,8 @@ mod five_sects;
 mod kunlun_curses;
 mod kunlun_zones;
 mod late_maps;
+#[cfg(feature = "simbot")]
+mod map_filler;
 mod pack_scripts;
 mod pvp;
 mod shaolin;

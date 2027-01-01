@@ -1889,7 +1889,10 @@ mod tests {
 
         let mut outer = EvaluatedSkillDamage { is_outer: true, ..Default::default() };
         stats.snapshot_equip_elem_damage(&mut outer);
-        assert_eq!((outer.eq_fire, outer.eq_cold, outer.eq_light, outer.eq_poison), (11, 12, 13, 14));
+        // `KNpc::CalcPoisonAttribDamage` (`0x08092a90`): outer `poison_dmg` (attr 125) is mixed
+        // directly into `poison_dmg` / `elem_channels[4]`, leaving `eq_poison == 0`.
+        assert_eq!((outer.eq_fire, outer.eq_cold, outer.eq_light, outer.eq_poison), (11, 12, 13, 0));
+        assert_eq!((outer.poison_dmg, outer.elem_channels[4]), (14, 14));
 
         let mut inner = EvaluatedSkillDamage::default();
         stats.snapshot_equip_elem_damage(&mut inner);
@@ -1964,7 +1967,21 @@ mod tests {
         assert_eq!(run(Some(SkillElement::Cold), false), 102);
         assert_eq!(run(Some(SkillElement::Fire), false), 103);
         assert_eq!(run(Some(SkillElement::Light), false), 104);
-        assert_eq!(run(Some(SkillElement::Poison), false), 105);
+        // `KNpc::CalcPoisonAttribDamage` (`0x08092a90`): inner poison bonus (attr 172) only mixes
+        // when the skill itself has `poisondamage_v > 0` (`poison_base.0 > 0`).
+        assert_eq!(run(Some(SkillElement::Poison), false), 100);
+        let mut inner_poison = EvaluatedSkillDamage {
+            elem_dmg: 100,
+            elem: Some(SkillElement::Poison),
+            poison_base: (100, 60, 10),
+            poison_dmg: 100,
+            poison_ticks: 6,
+            poison_interval: 10,
+            elem_channels: [0, 0, 0, 0, 100],
+            ..Default::default()
+        };
+        stats.snapshot_equip_elem_damage(&mut inner_poison);
+        assert_eq!((inner_poison.poison_dmg, inner_poison.elem_channels[4], inner_poison.elem_dmg), (105, 105, 105));
         assert_eq!(run(Some(SkillElement::Cold), true), 100, "outer skills never take inner lines");
     }
 
