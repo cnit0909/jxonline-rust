@@ -63,6 +63,7 @@ mod tianwang_90;
 mod tianwang_disciple;
 mod tianwang_journey;
 mod wudu_30_50;
+mod wudu_disciple;
 mod wudu_enrollment;
 
 fn gwc4_fixture() -> (DataRoot, PlayerTables, CharacterStats) {
