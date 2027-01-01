@@ -457,8 +457,9 @@ impl CombatStatus {
         ids
     }
 
-    /// Unified `KNpc::ReceiveDamage` poison mixing (`KNpc.cpp:2413-2435`).
+    /// Unified `KNpc::ReceiveDamage` (`0x080a1ff3..0x080a2010`) + `KNpc::AddPoisonState` (`0x08091c10`).
     /// `extra_reduce_pct` is the player's equipment `poison_reduce` (0 for NPCs).
+    /// Applies poison time reduce ONLY to `t2` of the incoming hit before mixing into `(d1, t1, c1)`.
     pub fn apply_poison_mix(
         &mut self,
         now: u64,
@@ -472,8 +473,12 @@ impl CombatStatus {
             return;
         }
         let iv = interval.max(1);
-        let t2 = (ticks as u64).saturating_mul(iv).max(iv);
-        let (final_d, raw_t, final_c) = if self.poison_ticks > 0 && self.poison_dmg > 0 {
+        let raw_t2 = (ticks as u64).saturating_mul(iv).max(iv);
+        // `KNpc::ReceiveDamage` (`0x080a1dd0`): curse and equipment/buff reduction sum into ONE stat,
+        // applied ONLY to the incoming hit's `t2` before `AddPoisonState` mixes it.
+        let total_reduce = self.poison_time_reduce_p(now) + extra_reduce_pct;
+        let t2 = apply_poison_or_stun_time_reduce(raw_t2, total_reduce).max(1);
+        let (final_d, final_t, final_c) = if self.poison_ticks > 0 && self.poison_dmg > 0 {
             let d1 = self.poison_dmg as u64;
             let c1 = (if self.poison_interval > 0 { self.poison_interval } else { iv }).clamp(1, 120);
             let t1 = (self.poison_ticks as u64).saturating_mul(c1).max(c1);
@@ -487,9 +492,6 @@ impl CombatStatus {
         } else {
             (dmg as u64, t2, iv)
         };
-        // `KNpc::ReceiveDamage` (`0x080a1dd0`): curse and equipment/buff reduction sum into ONE stat.
-        let total_reduce = self.poison_time_reduce_p(now) + extra_reduce_pct;
-        let final_t = apply_poison_or_stun_time_reduce(raw_t, total_reduce).max(1);
         self.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
         self.poison_ticks = final_t.div_ceil(final_c).clamp(1, 2000) as u16;
         self.poison_interval = final_c;
@@ -654,6 +656,47 @@ pub fn apply_hit_element_effects(
     default_light_stun_frames: u64,
     seed: u64,
 ) {
+    apply_hit_element_effects_with_series_delta(
+        status,
+        now,
+        caster_acct,
+        eval,
+        elem,
+        skill_lv,
+        freeze_reduce_pct,
+        stun_reduce_pct,
+        poison_reduce_pct,
+        poison_dmg_reduce,
+        eq_poison_dmg,
+        0,
+        default_poison_ticks,
+        default_poison_interval,
+        default_light_stun_frames,
+        seed,
+    );
+}
+
+/// Same as `apply_hit_element_effects`, plus `series_delta` (`-seriesdamage_p` when countering)
+/// scaled onto poison DoT before `AddPoisonState` (`KNpc::ReceiveDamage`, `0x080a2018`).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_hit_element_effects_with_series_delta(
+    status: &mut CombatStatus,
+    now: u64,
+    caster_acct: &str,
+    eval: &jx_player::EvaluatedSkillDamage,
+    elem: Option<jx_player::SkillElement>,
+    skill_lv: i32,
+    freeze_reduce_pct: i32,
+    stun_reduce_pct: i32,
+    poison_reduce_pct: i32,
+    poison_dmg_reduce: i32,
+    eq_poison_dmg: i32,
+    series_delta: i32,
+    default_poison_ticks: u16,
+    default_poison_interval: u64,
+    default_light_stun_frames: u64,
+    seed: u64,
+) {
     // Cold slow: do not refresh while already slowed (`7hc7`, `0x08092810` / `0x080ae930`).
     if eval.slow_frames > 0 && now >= status.slow_until {
         let total_freeze_reduce = status.freeze_time_reduce_p(now) + freeze_reduce_pct;
@@ -666,6 +709,13 @@ pub fn apply_hit_element_effects(
     // Skill poison: only apply when the skill/hit actually carries `eval.poison_dmg > 0`.
     // Do not synthesize fallback poison damage from `skill_lv` when effect attributes are missing.
     let _ = (elem, skill_lv);
+    let scale_series = |d: i32| -> i32 {
+        if series_delta != 0 {
+            ((d as i64) * (100 - series_delta as i64) / 100).max(1) as i32
+        } else {
+            d
+        }
+    };
     if eval.poison_dmg > 0 {
         let ticks = if eval.poison_ticks > 0 {
             eval.poison_ticks as u16
@@ -677,12 +727,26 @@ pub fn apply_hit_element_effects(
         } else {
             default_poison_interval.max(1)
         };
-        status.apply_poison_mix(now, caster_acct, eval.poison_dmg, ticks, interval, poison_reduce_pct);
+        status.apply_poison_mix(
+            now,
+            caster_acct,
+            scale_series(eval.poison_dmg),
+            ticks,
+            interval,
+            poison_reduce_pct,
+        );
     }
     if eq_poison_dmg > 0 {
         let c2 = (10u64 * (100 - eval.poison_enh.clamp(0, 99)) as u64 / 100).max(1);
         let ticks = 60u64.div_ceil(c2).clamp(1, 2000) as u16;
-        status.apply_poison_mix(now, caster_acct, eq_poison_dmg, ticks, c2, poison_reduce_pct);
+        status.apply_poison_mix(
+            now,
+            caster_acct,
+            scale_series(eq_poison_dmg),
+            ticks,
+            c2,
+            poison_reduce_pct,
+        );
     }
     if poison_dmg_reduce > 0 {
         status.apply_poison_damage_reduce(poison_dmg_reduce);
@@ -1778,6 +1842,131 @@ pub fn damage_channels(eval: &jx_player::EvaluatedSkillDamage) -> [i32; 5] {
     ch
 }
 
+/// Shared pure input for the 5-channel damage mitigation pipeline used across
+/// PvE (Player→NPC), PvP (Player→Player), and NPC→Player.
+#[derive(Clone, Copy, Debug)]
+pub struct FiveChannelHitInput<'a> {
+    pub eval: &'a jx_player::EvaluatedSkillDamage,
+    /// Attacker's physical damage curse delta (`curse_phys_dmg_p`), applied to `ch[0]`.
+    pub attacker_phys_dmg_p: i32,
+    /// Attacker's series (`0..=4`), or `< 0` if neutral.
+    pub attacker_series: i32,
+    /// Defender's series (`0..=4`).
+    pub defender_series: i32,
+    /// Defender's current HP before this hit (used for `fatally_strike_p`).
+    pub defender_hp: i32,
+    /// Defender's `(base_res, max_res)` per channel `[phys, cold, light, fire, poison]`.
+    pub res_pairs: [(i32, i32); 5],
+    /// Defender's curse resistance delta per channel `[phys, cold, fire, light, poison]`.
+    pub res_deltas: [i32; 5],
+    /// Defender's elemental armor pools `[phys, cold, fire, light, poison]`.
+    pub armors: [i32; 5],
+    /// Minimum resistance floor (typically `MIN_RESIST_FLOOR`).
+    pub min_res_floor: i32,
+    /// Defender's `dynamic_magic_shield` pool (reduces non-poison channels proportionally).
+    pub dynamic_magic_shield: i32,
+    /// Effective deadly strike chance (%) for the physical channel (already includes curses).
+    pub deadly_pct: i32,
+    /// Effective fatally strike chance (%).
+    pub fatally_strike_pct: i32,
+    /// Defender's fatally strike resistance (%).
+    pub fatally_strike_res: i32,
+    /// RNG seed for deadly strike roll.
+    pub crit_seed: u64,
+    /// RNG seed for fatally strike roll.
+    pub fatal_seed: u64,
+}
+
+/// Output of `resolve_five_channel_hit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FiveChannelHitOutput {
+    /// Post-mitigation channels `[phys_after_crit, cold, fire, light, poison]`.
+    pub channels: [i32; 5],
+    pub crit: bool,
+    pub fatal: bool,
+    pub fatal_extra: i32,
+    /// Sum of the 5 channels plus `fatal_extra` (not clamped to 1).
+    pub total: i32,
+    /// `-series_damage_p` when attacker counters defender, otherwise `0`.
+    pub series_delta: i32,
+    /// True when any raw channel was `> 0`.
+    pub has_raw_dmg: bool,
+}
+
+/// Single pure 5-channel damage mitigation pipeline shared by PvE, PvP, and NPC→Player.
+pub fn resolve_five_channel_hit(input: FiveChannelHitInput<'_>) -> FiveChannelHitOutput {
+    use jx_player::SkillElement;
+    let series_delta = if input.eval.series_damage_p > 0
+        && jx_player::series_counters(input.attacker_series, input.defender_series)
+    {
+        -input.eval.series_damage_p
+    } else {
+        0
+    };
+    let mut ch = damage_channels(input.eval);
+    let has_raw_dmg = ch.iter().any(|&v| v > 0);
+    if input.attacker_phys_dmg_p != 0 && ch[0] > 0 {
+        ch[0] = (i64::from(ch[0]) * (100 + i64::from(input.attacker_phys_dmg_p)).max(0) / 100) as i32;
+    }
+    let total_non_poison = ch[0].saturating_add(ch[1]).saturating_add(ch[2]).saturating_add(ch[3]);
+    let mitigate = |amount: i32, idx: usize, elem: Option<SkillElement>| -> i32 {
+        if amount <= 0 {
+            return 0;
+        }
+        let amount = if elem == Some(SkillElement::Poison) {
+            amount
+        } else {
+            apply_dynamic_magic_shield(amount, input.dynamic_magic_shield, total_non_poison)
+        };
+        let res_idx = match idx {
+            0 => 0, // phys
+            1 => 1, // cold
+            2 => 3, // fire (`res_pairs` order is [phys, cold, light, fire, poison])
+            3 => 2, // light
+            _ => 4, // poison
+        };
+        let (base_res, max_res) = input.res_pairs[res_idx];
+        let after_res = mitigate_channel(
+            amount,
+            base_res,
+            input.res_deltas[idx],
+            series_delta,
+            input.min_res_floor,
+            max_res,
+        );
+        apply_elemental_armor(after_res, input.armors[idx]).0
+    };
+    let m_phys = mitigate(ch[0], 0, None);
+    let crit_phys = apply_deadly_strike(m_phys, input.deadly_pct, input.crit_seed);
+    let crit = crit_phys > m_phys;
+    let m_cold = mitigate(ch[1], 1, Some(SkillElement::Cold));
+    let m_fire = mitigate(ch[2], 2, Some(SkillElement::Fire));
+    let m_light = mitigate(ch[3], 3, Some(SkillElement::Light));
+    let m_poison = mitigate(ch[4], 4, Some(SkillElement::Poison));
+    let fatal_extra = apply_fatally_strike(
+        input.defender_hp,
+        input.fatally_strike_pct,
+        input.fatally_strike_res,
+        input.fatal_seed,
+    );
+    let channels = [crit_phys, m_cold, m_fire, m_light, m_poison];
+    let total = crit_phys
+        .saturating_add(m_cold)
+        .saturating_add(m_fire)
+        .saturating_add(m_light)
+        .saturating_add(m_poison)
+        .saturating_add(fatal_extra);
+    FiveChannelHitOutput {
+        channels,
+        crit,
+        fatal: fatal_extra > 0,
+        fatal_extra,
+        total,
+        series_delta,
+        has_raw_dmg,
+    }
+}
+
 /// Mirrors elemental armor absorption (`KNpc.cpp:2156-2225`, attrs `129..=133`):
 /// returns `(remaining_damage, remaining_armor)`.
 pub fn apply_elemental_armor(dmg: i32, armor_pool: i32) -> (i32, i32) {
@@ -1793,12 +1982,14 @@ pub fn apply_elemental_armor(dmg: i32, armor_pool: i32) -> (i32, i32) {
 }
 
 /// Element & crit/fatal metadata emitted alongside `hit` packets for floating damage styling.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HitResult {
     pub dmg: i32,
     pub elem: &'static str,
     pub crit: bool,
     pub fatal: bool,
+    /// Post-mitigation breakdown `[phys, cold, fire, light, poison]`.
+    pub channels: [i32; 5],
 }
 
 impl HitResult {
@@ -1812,8 +2003,79 @@ impl HitResult {
         }
     }
 
+    /// Picks the primary `elem=` label: prefers `eval_elem` when its channel dealt > 0,
+    /// otherwise selects the highest non-zero channel (falling back to `"phys"`).
+    pub fn dominant_elem(eval_elem: Option<jx_player::SkillElement>, channels: [i32; 5]) -> &'static str {
+        if let Some(e) = eval_elem {
+            let idx = match e {
+                jx_player::SkillElement::Cold => 1,
+                jx_player::SkillElement::Fire => 2,
+                jx_player::SkillElement::Light => 3,
+                jx_player::SkillElement::Poison => 4,
+            };
+            if channels[idx] > 0 {
+                return Self::elem_token(Some(e));
+            }
+        }
+        const NAMES: [&str; 5] = ["phys", "cold", "fire", "light", "poison"];
+        let mut best_idx = 0usize;
+        let mut best_val = channels[0];
+        for i in 1..5 {
+            if channels[i] > best_val {
+                best_val = channels[i];
+                best_idx = i;
+            }
+        }
+        NAMES[best_idx]
+    }
+
+    /// Scales raw post-resist channel values `[phys, cold, fire, light, poison]` to match
+    /// an overall scaled `total` (e.g. after PK `rate` and mana shield), preserving non-zero
+    /// channels cleanly and assigning any integer rounding remainder to the largest active channel.
+    pub fn scale_channels_for_display(raw: [i32; 5], total: i32) -> [i32; 5] {
+        let sum: i64 = raw.iter().map(|&v| i64::from(v.max(0))).sum();
+        if sum <= 0 || total <= 0 {
+            return [0; 5];
+        }
+        if sum == i64::from(total) {
+            return raw.map(|v| v.max(0));
+        }
+        let mut out = [0i32; 5];
+        let mut best_idx = 0usize;
+        let mut best_raw = 0i32;
+        let mut assigned = 0i32;
+        for i in 0..5 {
+            let v = raw[i].max(0);
+            if v > 0 {
+                if v > best_raw {
+                    best_raw = v;
+                    best_idx = i;
+                }
+                let scaled = ((i64::from(v) * i64::from(total)) / sum) as i32;
+                out[i] = scaled;
+                assigned += scaled;
+            }
+        }
+        let rem = total - assigned;
+        if rem != 0 && best_raw > 0 {
+            out[best_idx] = (out[best_idx] + rem).max(0);
+        }
+        out
+    }
+
     pub fn tokens(&self) -> String {
         let mut out = format!("elem={}", self.elem);
+        if self.channels.iter().filter(|&&v| v > 0).count() >= 2 {
+            const NAMES: [&str; 5] = ["phys", "cold", "fire", "light", "poison"];
+            for (&val, name) in self.channels.iter().zip(NAMES) {
+                if val > 0 {
+                    out.push(' ');
+                    out.push_str(name);
+                    out.push('=');
+                    out.push_str(&val.to_string());
+                }
+            }
+        }
         if self.crit {
             out.push_str(" crit");
         }
@@ -2163,6 +2425,66 @@ pub struct PendingNpcSkillCast {
     pub uses_ar: bool,
     pub eval: jx_player::EvaluatedSkillDamage,
     pub seed: u64,
+}
+
+#[cfg(test)]
+mod five_channel_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_five_channel_hit_handles_order_shield_curse_and_crit() {
+        let eval = jx_player::EvaluatedSkillDamage {
+            phys_dmg: 100,
+            elem_channels: [0, 100, 100, 100, 100],
+            series_damage_p: 0,
+            ..Default::default()
+        };
+        // `res_pairs` order is [phys, cold, light, fire, poison].
+        // Give light 50% res and fire 10% res to verify indices are NOT swapped.
+        let out = resolve_five_channel_hit(FiveChannelHitInput {
+            eval: &eval,
+            attacker_phys_dmg_p: -20, // 100 -> 80 phys
+            attacker_series: 0,
+            defender_series: 1,
+            defender_hp: 1000,
+            res_pairs: [(0, 75), (0, 75), (50, 75), (10, 75), (0, 75)],
+            res_deltas: [0; 5],
+            armors: [0; 5],
+            min_res_floor: MIN_RESIST_FLOOR,
+            dynamic_magic_shield: 0,
+            deadly_pct: 100, // doubles phys: 80 -> 160
+            fatally_strike_pct: 0,
+            fatally_strike_res: 0,
+            crit_seed: 1,
+            fatal_seed: 2,
+        });
+        assert!(out.crit);
+        assert!(!out.fatal);
+        assert_eq!(out.channels, [160, 100, 90, 50, 100]);
+        assert_eq!(out.total, 500);
+        assert!(out.has_raw_dmg);
+
+        // `dynamic_magic_shield` reduces non-poison channels only; poison stays 100.
+        let shielded = resolve_five_channel_hit(FiveChannelHitInput {
+            eval: &eval,
+            attacker_phys_dmg_p: 0,
+            attacker_series: 0,
+            defender_series: 0,
+            defender_hp: 1000,
+            res_pairs: [(0, 75); 5],
+            res_deltas: [0; 5],
+            armors: [0; 5],
+            min_res_floor: MIN_RESIST_FLOOR,
+            dynamic_magic_shield: 80, // 20 per non-poison channel (80 * 100 / 400)
+            deadly_pct: 0,
+            fatally_strike_pct: 0,
+            fatally_strike_res: 0,
+            crit_seed: 1,
+            fatal_seed: 2,
+        });
+        assert_eq!(shielded.channels, [80, 80, 80, 80, 100]);
+        assert_eq!(shielded.total, 420);
+    }
 }
 
 

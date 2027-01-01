@@ -97,7 +97,7 @@ pub fn tick_auras(
                     }
                     if let Some(role) = accounts.get_mut(&job.caster_acct).and_then(|a| a.role.as_mut()) {
                         role.pending_events
-                            .push(format!("hit {} {} {} {}", npc.id, imm_dmg, npc.hp, npc.hp_max));
+                            .push(format!("hit {} {} {} {} elem=poison", npc.id, imm_dmg, npc.hp, npc.hp_max));
                     }
                     if npc.hp <= 0 {
                         npc.state = NpcState::Dead {
@@ -191,12 +191,13 @@ pub fn tick_auras(
                 trole.last_combat_tick = now;
                 trole.stat_dirty = true;
                 caster_hits.push(format!(
-                    "hit {} {imm_dmg} {} {}",
+                    "hit {} {imm_dmg} {} {} elem=poison",
                     crate::team::fnv1a(&target_acct),
                     trole.stats.life,
                     trole.stats.life_max
                 ));
-                trole.pending_events.push(format!("phit {caster_hash} {imm_dmg}"));
+                trole.pending_events
+                    .push(format!("phit {caster_hash} {imm_dmg} elem=poison"));
                 if trole.stats.life > 0 {
                     let poison_reduce = trole.stats.compute_equip_bonuses().poison_reduce;
                     trole.status.apply_poison_mix(
@@ -794,19 +795,19 @@ pub(crate) mod tests {
                 ..Default::default()
             },
         );
-        // Hit 1: 20 dmg, 6 ticks × 10f = 60f -> 60 * 2 = 120f (12 ticks)
+        // Hit 1: 20 dmg, 6 ticks × 10f = 60f -> t2 = 60 * 2 = 120f (12 ticks)
         apply_aura_poison(&mut npc, 100, "wudu", 20, 6, 10);
         assert_eq!(npc.status.poison_dmg, 20);
         assert_eq!(npc.status.poison_ticks, 12);
 
-        // Hit 2: d=40, mix(120, 60)=90 -> 90 * 2 = 180f (18 ticks)
+        // Hit 2: t2 = 60 * 2 = 120f mixed into t1 = 120f -> 120f (12 ticks, NO exponential stacking)
         apply_aura_poison(&mut npc, 101, "wudu", 20, 6, 10);
         assert_eq!(npc.status.poison_dmg, 40);
-        assert_eq!(npc.status.poison_ticks, 18);
+        assert_eq!(npc.status.poison_ticks, 12);
 
-        // Hit 3: d=60, mix(180, 60)=140 -> 140 * 2 = 280f (28 ticks)
+        // Hit 3: t2 = 60 * 2 = 120f mixed into t1 = 120f -> 120f (12 ticks, NO exponential stacking)
         apply_aura_poison(&mut npc, 102, "wudu", 20, 6, 10);
         assert_eq!(npc.status.poison_dmg, 60);
-        assert_eq!(npc.status.poison_ticks, 28);
+        assert_eq!(npc.status.poison_ticks, 12);
     }
 }

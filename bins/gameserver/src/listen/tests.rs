@@ -1134,7 +1134,12 @@ fn o3fl_configured_areas_spawn_at_target_and_expire() {
                 assert_eq!(missile.stationary_area_cells, Some(cells));
                 assert_eq!(missile.life_left, life);
                 assert!((missile.x - 321.0).abs() < 0.001);
-                let offset = (index as f64 - (count - 1) as f64 / 2.0) * 32.0;
+                // `KSkill::CastWall` (`0x08106850`): starts at `(-step * count) / 2`, stepping `+step`.
+                let offset = if count > 1 {
+                    (-(32 * count as i32) / 2) as f64 + index as f64 * 32.0
+                } else {
+                    0.0
+                };
                 assert!((missile.y - (1.0 + offset)).abs() < 0.001);
             }
         }
@@ -2324,7 +2329,7 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
             has_skill_cold: true,
             ..Default::default()
         };
-        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_zero, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_zero, Some(crate::player::SkillElement::Cold), 0, 10);
         assert_eq!(target.status.slow_until, 0, "0 slow_frames must not slow monster");
 
         let eval_17 = crate::player::EvaluatedSkillDamage {
@@ -2333,16 +2338,16 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
             has_skill_cold: true,
             ..Default::default()
         };
-        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 0, 10);
         let first_until = target.status.slow_until;
         assert_eq!(first_until, 117);
 
         // Next hit while already slowed must NOT extend slow_until.
-        apply_skill_element_effect_inner(target, 110, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 110, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 0, 10);
         assert_eq!(target.status.slow_until, first_until, "monster slow must not refresh while active");
 
         // After slow expires, next hit applies slow again.
-        apply_skill_element_effect_inner(target, 117, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 117, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 0, 10);
         assert_eq!(target.status.slow_until, 134);
     }
 
@@ -8187,4 +8192,66 @@ fn test_tool_grants_and_uses_than_hanh_phu() {
         use_reply.contains("dlg_select") || use_reply.contains("Thần Hành") || use_reply.contains("điểm hồi sinh"),
         "expected Thần Hành Phù dialog, got: {use_reply}"
     );
+}
+
+#[test]
+fn pve_five_channel_damage_matches_receive_damage_and_avoids_double_poison_resist_965() {
+    use crate::player::{CharacterStats, EvaluatedSkillDamage, SkillElement};
+
+    let root = DataRoot::open(std::env::temp_dir()).expect("open temp DataRoot");
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let stats = CharacterStats::new_wood(&tables);
+    let mut npc = crate::aura::tests::make_test_npc(77, 53, 1000, 1000, 10_000);
+    // Fire (3) counters Metal (0): `series_damage_p = 10` reduces every channel's resist by 10.
+    npc.series = 0;
+    npc.phys_res = 20;   // effective 10 -> 90%
+    npc.cold_res = 30;   // effective 20 -> 80%
+    npc.fire_res = 10;   // effective 0  -> 100%
+    npc.light_res = 40;  // effective 30 -> 70%
+    npc.poison_res = 60; // effective 50 -> 50%
+
+    let eval = EvaluatedSkillDamage {
+        phys_dmg: 100,
+        elem_dmg: 50,
+        elem: Some(SkillElement::Fire),
+        elem_channels: [0, 0, 50, 0, 0],
+        eq_cold: 25,
+        eq_fire: 10,
+        eq_light: 20,
+        eq_poison: 40,
+        is_outer: true,
+        series: 3,
+        series_damage_p: 10,
+        slow_frames: 20,
+        ..Default::default()
+    };
+
+    let (hit, phys_lost) = compute_npc_hit_damage_split(
+        &mut npc,
+        100,
+        "atk",
+        10,
+        &stats,
+        &eval,
+        eval.phys_dmg,
+        eval.elem_dmg,
+        eval.elem,
+        42,
+    );
+
+    // Expected per-channel post-resist damage:
+    // - phys:   100 * (100 - 10) / 100 = 90
+    // - cold:    25 * (100 - 20) / 100 = 20
+    // - fire:    60 * (100 - 0)  / 100 = 60  (50 skill + 10 eq)
+    // - light:   20 * (100 - 30) / 100 = 14
+    // - poison:  40 * (100 - 50) / 100 = 20  (immediate eq_poison tick)
+    assert_eq!(hit.channels, [90, 20, 60, 14, 20]);
+    assert_eq!(hit.dmg, 90 + 20 + 60 + 14 + 20);
+    assert_eq!(phys_lost, 90);
+    assert_eq!(hit.elem, "fire");
+    assert_eq!(hit.tokens(), "elem=fire phys=90 cold=20 fire=60 light=14 poison=20");
+    assert_eq!(npc.status.slow_until, 120, "cold spear must slow NPC");
+    // Stored DoT poison_dmg is RAW 40 scaled by `seriesdamage_p` counter (Hỏa khắc Kim, -10% -> 40 * 110 / 100 = 44)
+    // and NOT pre-resisted by poison_res (50%), per `KNpc::ReceiveDamage` (`0x080a2018`).
+    assert_eq!(npc.status.poison_dmg, 44, "eq_poison must scale by series_delta without pre-resisting");
 }

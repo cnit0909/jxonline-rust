@@ -475,6 +475,71 @@ pub struct EvaluatedSkillDamage {
     /// Per-element split of `elem_dmg`: `[phys, cold, fire, light, poison]`.
     /// When all zeros, callers fall back to `(elem_dmg, elem)`.
     pub elem_channels: [i32; 5],
+    /// Base skill `poisondamage_v` `(dmg, total_frames, interval)` after `synergy_pct`,
+    /// before `poisonenhance_p` and `MixPoisonDamage` (`KNpc::CalcPoisonAttribDamage`, `0x08092a90`).
+    pub poison_base: (i32, u64, u64),
+    /// Passive/buff `addpoisonmagic_v` (inner) or `addpoisondamage_v` (outer) before the single mix.
+    pub poison_passive_add: i32,
+    /// Caster energy (`KPlayer::GetEngergyDamage`, `0x080bf2a0`) for inner poison skills.
+    pub poison_energy: i32,
+}
+
+impl EvaluatedSkillDamage {
+    /// Recomputes `poison_dmg`, `poison_interval`, `poison_ticks`, and `elem_channels[4]`
+    /// in the exact order of `KNpc::CalcPoisonAttribDamage` (`0x08092a90`):
+    /// 1. Shorten base `poisondamage_v` interval by `total_poison_enh` (`poisonenhance_p`).
+    /// 2. `poison_base.0` already has `synergy_pct` (`addskilldamage`) applied before mixing.
+    /// 3. Combine auxiliary poison (`passive + equip` for outer; `passive + equip + energy` for inner
+    ///    when `poison_base.0 > 0`) with `t2 = 60, c2 = 10` and call `mix_poison` ONCE.
+    /// 4. Sync `elem_channels[4] = poison_dmg` (and for inner skills update `elem_dmg`).
+    pub fn recompute_poison(&mut self, equip_poison_add: i32, total_poison_enh: i32) {
+        let enh = total_poison_enh.clamp(0, 99);
+        self.poison_enh = enh;
+        let (base_d, base_t, base_c) = self.poison_base;
+        let (d1, t1, c1) = if base_d > 0 && base_c > 0 {
+            let c = (base_c * (100 - enh) as u64 / 100).max(1);
+            (base_d as u64, base_t.max(c), c)
+        } else {
+            (0, 0, 0)
+        };
+        let aux_d = if self.is_outer {
+            (self.poison_passive_add.max(0) + equip_poison_add.max(0)) as u64
+        } else if base_d > 0 {
+            (self.poison_passive_add.max(0) + equip_poison_add.max(0) + self.poison_energy.max(0)) as u64
+        } else {
+            0
+        };
+        let (fd, ft, fc) = if aux_d > 0 {
+            if d1 > 0 {
+                mix_poison(d1, t1, c1, aux_d, 60, 10)
+            } else {
+                (aux_d, 60, 10)
+            }
+        } else {
+            (d1, t1, c1)
+        };
+        let old_ch4 = self.elem_channels[4];
+        if fd > 0 && fc > 0 {
+            let pd = fd.clamp(1, i32::MAX as u64) as i32;
+            let iv = fc.max(1);
+            let ticks = ft.div_ceil(iv).clamp(1, 255) as u8;
+            self.poison_dmg = pd;
+            self.poison_interval = iv;
+            self.poison_ticks = ticks;
+            self.elem_channels[4] = pd;
+            if !self.is_outer {
+                self.elem_dmg = (self.elem_dmg - old_ch4).max(0) + pd;
+            }
+        } else {
+            self.poison_dmg = 0;
+            self.poison_interval = 0;
+            self.poison_ticks = 0;
+            self.elem_channels[4] = 0;
+            if !self.is_outer && old_ch4 > 0 {
+                self.elem_dmg = (self.elem_dmg - old_ch4).max(0);
+            }
+        }
+    }
 }
 
 /// Authentic JX1 five-element counter check (`0x0808b420`):
@@ -1385,56 +1450,38 @@ impl SkillDef {
             }
         }
 
-        let mut poison_dmg = 0i32;
-        let mut poison_ticks = 0u8;
-        let mut poison_interval = 18u64;
+        // `KNpc::CalcPoisonAttribDamage` (`0x08092a90`):
+        // 1. Capture raw `poisondamage_v` (v1, total_frames, interval).
+        // 2. Apply `synergy_pct` ONLY to base `poisondamage_v` before mixing.
+        // 3. Mix ONCE with `addpoison*` (+ `energy` for inner skills when `poisondamage_v > 0`)
+        //    using `t2 = 60, c2 = 10` and `c1` shortened by `poisonenhance_p`.
+        let mut poison_base = (0i32, 0u64, 0u64);
         if let Some(&(v1, v2, v3)) = attrs.get("poisondamage_v") {
             if v1 > 0 {
-                poison_dmg = v1;
-                if v2 > 0 {
-                    let step = v3.max(1) as u64;
-                    poison_interval = step;
-                    poison_ticks = ((v2 as u64).div_ceil(step)).clamp(1, 255) as u8;
-                } else {
-                    poison_interval = if v3 > 0 { v3 as u64 } else { 10 };
-                    poison_ticks = 60u64.div_ceil(poison_interval).clamp(1, 255) as u8;
-                }
-                // Poison is damage-over-time (`poison_dmg` per `poison_interval` for `poison_ticks`);
-                // outer poison skills must not fold a tick fraction into instant `elem_dmg`.
-                if !is_outer {
-                    elem_dmg += v1;
-                    elem_channels[4] += v1;
-                }
+                let c = if v3 > 0 { v3 as u64 } else { 10 };
+                let t = if v2 > 0 { v2 as u64 } else { 60 };
+                poison_base = (v1, t.max(c), c);
             }
         }
-        // Keep outer (`addpoisondamage_v`) and inner (`addpoisonmagic_v`) strictly separated,
-        // and mix into the skill's poison channel via Minh Phụng's `MixPoisonDamage`.
+        // Keep outer (`addpoisondamage_v`) and inner (`addpoisonmagic_v`) strictly separated.
         let add_poison_key = if is_outer {
             "addpoisondamage_v"
         } else {
             "addpoisonmagic_v"
         };
-        if let Some(&(v1, v2, v3)) = attrs.get(add_poison_key) {
-            if v1 > 0 {
-                let c2 = if v3 > 0 { v3 as u64 } else { 10 };
-                let t2 = if v2 > 0 { v2 as u64 } else { 60 };
-                if poison_dmg > 0 {
-                    let c1 = poison_interval.max(1);
-                    let t1 = (poison_ticks.max(1) as u64) * c1;
-                    let (d, t, c) = mix_poison(poison_dmg as u64, t1, c1, v1 as u64, t2, c2);
-                    poison_dmg = d.clamp(1, i32::MAX as u64) as i32;
-                    poison_interval = c;
-                    poison_ticks = t.div_ceil(c).clamp(1, 255) as u8;
-                } else {
-                    poison_dmg = v1;
-                    poison_interval = c2;
-                    poison_ticks = t2.div_ceil(c2).clamp(1, 255) as u8;
-                }
-                if !is_outer && elem_dmg > 0 {
-                    elem_dmg = elem_dmg.max(poison_dmg);
-                }
-            }
-        }
+        let poison_passive_add = attrs
+            .get(add_poison_key)
+            .map(|&(v1, _, _)| v1.max(0))
+            .unwrap_or(0);
+        let poison_energy = if !is_outer && poison_base.0 > 0 {
+            energy.max(0)
+        } else {
+            0
+        };
+        let passive_poison_enh = attrs
+            .get("poisonenhance_p")
+            .map(|(v1, _, _)| (*v1).max(0))
+            .unwrap_or(0);
 
         let cold_enh = attrs
             .get("coldenhance_p")
@@ -1463,7 +1510,7 @@ impl SkillDef {
         let has_stun_only = stun_frames > 0
             || attrs.get("stun_p").is_some_and(|(v1, _, _)| *v1 > 0)
             || attrs.get("stun_v").is_some_and(|(v1, _, _)| *v1 > 0);
-        let has_poison = poison_dmg > 0;
+        let has_poison = poison_base.0 > 0 || (is_outer && poison_passive_add > 0);
         if phys_dmg == 0 && elem_dmg == 0 && passive_elem_dmg == 0 && !has_stun_only && !has_poison {
             if elem.is_some() {
                 elem_dmg = (lv * 10).max(1);
@@ -1486,8 +1533,9 @@ impl SkillDef {
             }
             light_gap = light_gap * mult / 100;
             fire_max = fire_max * mult / 100;
-            if poison_dmg > 0 {
-                poison_dmg = (poison_dmg * mult / 100).max(1);
+            // `KNpc::CalcPoisonAttribDamage` (`0x08092bba`): synergy scales ONLY base `poisondamage_v` before mixing.
+            if poison_base.0 > 0 {
+                poison_base.0 = (poison_base.0 * mult / 100).max(1);
             }
         }
         if weapon_enh_phys != 0 {
@@ -1502,13 +1550,10 @@ impl SkillDef {
             }
         }
 
-        EvaluatedSkillDamage {
+        let mut eval = EvaluatedSkillDamage {
             phys_dmg,
             elem_dmg,
             elem,
-            poison_dmg,
-            poison_ticks,
-            poison_interval,
             slow_frames,
             stun_frames,
             stun_pct: attrs.get("stun_p").map(|(v1, _, _)| *v1).unwrap_or(0),
@@ -1534,7 +1579,7 @@ impl SkillDef {
             fatally_strike_pct: attrs.get("fatallystrike_p").map(|(v1, _, _)| (*v1).max(0)).unwrap_or(0),
             steal_life: attrs.get("steallife_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             steal_mana: attrs.get("stealmana_p").map(|(v1, _, _)| *v1).unwrap_or(0),
-            poison_enh: attrs.get("poisonenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0),
+            poison_enh: passive_poison_enh,
             series: d.series,
             do_hurt: attrs
                 .get("skill_dohurt")
@@ -1542,8 +1587,15 @@ impl SkillDef {
                 .unwrap_or(d.do_hurt),
             series_damage_p: attrs.get("seriesdamage_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             elem_channels,
+            poison_base,
+            poison_passive_add,
+            poison_energy,
             ..Default::default()
+        };
+        if has_poison {
+            eval.recompute_poison(0, passive_poison_enh);
         }
+        eval
     }
 }
 
@@ -2936,22 +2988,58 @@ impl CharacterStats {
         scaling_stat / 5 + eq
     }
 
+    /// Mirrors `KPlayer::GetEngergyDamage` (`0x080bf2a0`): returns `m_nCurEngergy`
+    /// (base energy plus equipment `+Nội công` / `eng_b`).
+    pub fn eval_energy(&self) -> i32 {
+        let eb = self.compute_equip_bonuses();
+        (self.energy + eb.eng_b).max(0)
+    }
+
+    /// Single entry point for evaluating a player's skill hit damage before resistance mitigation:
+    /// combines `eval_energy()` (base + `eb.eng_b`), `equipped_weapon_code()`,
+    /// `skills_with_equip_bonus()`, passive/synergy aggregation, and `snapshot_equip_elem_damage()`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_skill_hit<S: ScriptSource + ?Sized>(
+        &self,
+        root: &S,
+        tables: &PlayerTables,
+        sdef: Option<&SkillDef>,
+        skill_id: u16,
+        base_dmg: i32,
+        skill_lv: i32,
+        seed: u64,
+    ) -> EvaluatedSkillDamage {
+        let boosted = self.skills_with_equip_bonus(tables);
+        let mut ev = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            root,
+            Some(tables),
+            &boosted,
+            sdef,
+            skill_id,
+            base_dmg,
+            skill_lv,
+            self.eval_energy(),
+            Some(self.equipped_weapon_code()),
+            seed,
+        );
+        self.snapshot_equip_elem_damage(&mut ev);
+        ev
+    }
+
     /// Mirrors `KNpc::AppendSkillEffect(bIsPhysical, ..)`: equipment elemental damage (attrs 122..125)
     /// is snapshotted into the missile at cast time, and only for physical (outer) skills.
     pub fn snapshot_equip_elem_damage(&self, eval: &mut EvaluatedSkillDamage) {
         let eb = self.compute_equip_bonuses();
         // `magic_ignoredefense_p` (58): equipment stacks with skill ignore-defense %, clamped 0..=100.
         eval.ignore_def = (eval.ignore_def + eb.ignore_def).clamp(0, 100);
-        // `magic_poisonenhance_p` (164 + passive Ngũ Độc Kỳ Kinh): the poison interval becomes
-        // `interval * (100 - enhance) / 100` while the total poison time stays, so poison ticks more often.
+        // `magic_poisonenhance_p` (164 + passive Ngũ Độc Kỳ Kinh): shorten the base poison interval
+        // BEFORE the single `MixPoisonDamage` call (`KNpc::CalcPoisonAttribDamage`, `0x08092a90`).
         let enh = (eval.poison_enh + eb.poison_enhance).clamp(0, 99);
         eval.poison_enh = enh;
-        if enh > 0 && eval.poison_dmg > 0 {
-            let c_old = eval.poison_interval.max(1);
-            let total = (eval.poison_ticks.max(1) as u64) * c_old;
-            let c_new = (c_old * (100 - enh) as u64 / 100).max(1);
-            eval.poison_interval = c_new;
-            eval.poison_ticks = total.div_ceil(c_new).clamp(1, 255) as u8;
+        if eval.poison_base.0 == 0 && eval.poison_dmg > 0 {
+            let c = eval.poison_interval.max(1);
+            let t = (eval.poison_ticks.max(1) as u64) * c;
+            eval.poison_base = (eval.poison_dmg, t, c);
         }
         eval.stun_pct += eb.stun_pct.max(0);
         eval.knockback_pct += eb.knockback_pct.max(0);
@@ -2993,11 +3081,12 @@ impl CharacterStats {
                     Some(SkillElement::Fire) if eval.fire_max > 0 => (eb.in_fire_dmg, 2usize),
                     Some(SkillElement::Fire) => (0, 2usize),
                     Some(SkillElement::Light) => (eb.in_light_dmg, 3usize),
-                    Some(SkillElement::Poison) => (eb.in_poison_dmg, 4usize),
+                    // Inner poison (`in_poison_dmg`) is mixed once via `recompute_poison` below.
+                    Some(SkillElement::Poison) => (0, 4usize),
                 };
                 let add = add.max(0);
                 eval.elem_dmg += add;
-                if eval.elem_channels.iter().any(|&v| v > 0) {
+                if add > 0 && eval.elem_channels.iter().any(|&v| v > 0) {
                     eval.elem_channels[ch_idx] += add;
                 }
                 // `CalcColdAttribDamage` (`0x08092810`): `cold_enhance` adds to slow frames (`nValue[1]`), NOT damage.
@@ -3006,14 +3095,8 @@ impl CharacterStats {
             if eq_cold_enh > 0 && eval.has_skill_cold {
                 eval.slow_frames = eval.slow_frames.saturating_add(eq_cold_enh as u64);
             }
-            let eq_in_poison = eb.in_poison_dmg.max(0);
-            if eq_in_poison > 0 && eval.elem == Some(SkillElement::Poison) && eval.poison_dmg > 0 {
-                let c1 = eval.poison_interval.max(1);
-                let t1 = (eval.poison_ticks.max(1) as u64) * c1;
-                let (d, t, c) = mix_poison(eval.poison_dmg as u64, t1, c1, eq_in_poison as u64, 60, 10);
-                eval.poison_dmg = d.clamp(1, i32::MAX as u64) as i32;
-                eval.poison_interval = c;
-                eval.poison_ticks = t.div_ceil(c).clamp(1, 255) as u8;
+            if eval.poison_base.0 > 0 {
+                eval.recompute_poison(eb.in_poison_dmg.max(0), enh);
             }
             return;
         }
@@ -3034,17 +3117,11 @@ impl CharacterStats {
         }
         eval.eq_light = eval.eq_light.saturating_add(eb.light_dmg.max(0));
         let eq_poison = eb.poison_dmg.max(0);
-        // `AppendSkillEffect` mixes equipment poison into the skill's own poison attrib at cast time
-        // (`MixPoisonDamage`); without a skill poison it becomes the missile's poison on its own.
-        if eq_poison > 0 && eval.elem == Some(SkillElement::Poison) && eval.poison_dmg > 0 {
-            let c1 = eval.poison_interval.max(1);
-            let t1 = (eval.poison_ticks.max(1) as u64) * c1;
-            let (d, t, c) = mix_poison(eval.poison_dmg as u64, t1, c1, eq_poison as u64, 60, 10);
-            eval.poison_dmg = d.clamp(1, i32::MAX as u64) as i32;
-            eval.poison_interval = c;
-            eval.poison_ticks = t.div_ceil(c).clamp(1, 255) as u8;
-        } else {
-            eval.eq_poison = eq_poison;
+        // `KNpc::CalcPoisonAttribDamage` (`0x08092a90`): for outer skills, combine passive
+        // `addpoisondamage_v` + equipment `poison_dmg` into a single `MixPoisonDamage` call.
+        if eval.poison_base.0 > 0 || eval.poison_passive_add > 0 || eq_poison > 0 {
+            eval.recompute_poison(eq_poison, enh);
+            eval.eq_poison = 0;
         }
     }
 
@@ -5130,6 +5207,26 @@ end
         s.lvl_settings = vec![("firedamage_v".into(), "1".into())];
         let attrs = eval_skill_script_attribs(&scripts, &s.lvl_set_script, &s.lvl_settings, 5);
         assert_eq!(attrs.get("firedamage_v"), Some(&(50, 0, 75)));
+    }
+
+    #[test]
+    fn eval_energy_includes_equipment_bonus_eng_b() {
+        let tables = PlayerTables::default();
+        let mut stats = CharacterStats::new_for_series(3, 0, &tables);
+        stats.energy = 40;
+        let mut ring = ItemInstance::default();
+        ring.uid = 1;
+        ring.genre = 0;
+        ring.detail = 3; // ring
+        ring.durability = 100;
+        ring.max_durability = 100;
+        ring.magic = vec![jx_item::MagicLine {
+            attr_id: 100, // energy_v -> eb.eng_b
+            val: 25,
+            param3: 0,
+        }];
+        stats.equipped[6] = Some(ring);
+        assert_eq!(stats.eval_energy(), 65);
     }
 
 }

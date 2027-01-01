@@ -511,61 +511,6 @@ pub(super) fn finalize_background_npc_death(world: &World, now: u64, ev: &NpcDea
     save_account_snapshot(world, &ev.acct);
 }
 
-/// Applies the skill's own element effect, then the equipment elemental channels
-/// (`KNpcAttribModify::AddFire/Cold/Lighting/PoisonDamageV`) snapshotted at cast time.
-pub(super) fn apply_skill_element_effect(
-    target: &mut crate::combat::NpcInstance,
-    now: u64,
-    caster_acct: &str,
-    skill_lv: i32,
-    eval_dmg: &crate::player::EvaluatedSkillDamage,
-    elem: Option<crate::player::SkillElement>,
-    base: i32,
-) -> i32 {
-    let skill_dmg = apply_skill_element_effect_inner(target, now, caster_acct, skill_lv, eval_dmg, elem, base);
-    skill_dmg + apply_equip_elem_effect(target, now, caster_acct, eval_dmg)
-}
-
-/// Each equipment channel is resisted separately (`KNpc::CalcDamage` per `DAMAGE_TYPE`).
-/// Cold slows for `defNORMAL_COLD_TIME` (60) frames; poison deals per-tick damage for
-/// `defPOISON_DAMAGE_TIME` (60) frames every `defPOISON_DAMAGE_INTERVAL` (10) frames and is mixed
-/// with any existing poison (`KNpcAttribModify::MixPoisonDamage`).
-pub(super) fn apply_equip_elem_effect(
-    target: &mut crate::combat::NpcInstance,
-    now: u64,
-    caster_acct: &str,
-    eval_dmg: &crate::player::EvaluatedSkillDamage,
-) -> i32 {
-    use crate::player::SkillElement;
-    const POISON_TIME: u64 = 60;
-    const POISON_INTERVAL: u64 = 10;
-    let mut extra = 0;
-    if eval_dmg.eq_fire > 0 {
-        extra += target.apply_resist(eval_dmg.eq_fire, Some(SkillElement::Fire));
-    }
-    if eval_dmg.eq_light > 0 {
-        extra += target.apply_resist(eval_dmg.eq_light, Some(SkillElement::Light));
-    }
-    if eval_dmg.eq_cold > 0 {
-        extra += target.apply_resist(eval_dmg.eq_cold, Some(SkillElement::Cold));
-    }
-    if eval_dmg.slow_frames > 0 && now >= target.status.slow_until {
-        let cold_dur = target.scale_freeze_time(eval_dmg.slow_frames, now);
-        if cold_dur > 0 {
-            target.status.slow_until = now + cold_dur;
-        }
-    }
-    if eval_dmg.eq_poison > 0 {
-        let d2 = target.apply_resist(eval_dmg.eq_poison, Some(SkillElement::Poison));
-        let c2 = (POISON_INTERVAL * (100 - eval_dmg.poison_enh.clamp(0, 99)) as u64 / 100).max(1);
-        let ticks = POISON_TIME.div_ceil(c2).clamp(1, 2000) as u16;
-        target
-            .status
-            .apply_poison_mix(now, caster_acct, d2, ticks, c2, 0);
-    }
-    extra
-}
-
 #[inline]
 pub(crate) fn apply_curse_phys_dmg(phys: i32, status: &crate::combat::CombatStatus, now: u64) -> i32 {
     let p = status.curse_phys_dmg_p(now);
@@ -593,8 +538,9 @@ pub(crate) fn hit_deadly_pct(stats: &CharacterStats, eval: &crate::player::Evalu
     eval.deadly_pct + stats.compute_equip_bonuses().deadly_strike
 }
 
-/// Applies per-channel resistance + `seriesdamage_p` counter reduction, rolls deadly strike
-/// ONLY on the physical channel (`jx_linux_y::KNpc::ReceiveDamage`), and applies element effects.
+/// Applies 5-channel resistance + `seriesdamage_p` counter reduction (`KNpc::ReceiveDamage` `0x080a1dd0`),
+/// rolls deadly strike ONLY on the physical channel, applies element status effects (cold slow,
+/// skill & equipment poison DoT, stun), and returns per-channel post-mitigation breakdown.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_npc_hit_damage_split(
     npc: &mut crate::combat::NpcInstance,
@@ -608,42 +554,66 @@ pub(super) fn compute_npc_hit_damage_split(
     elem: Option<crate::player::SkillElement>,
     seed: u64,
 ) -> (crate::combat::HitResult, i32) {
-    let channels = if eval_dmg.elem_dmg > 0 && elem_base != eval_dmg.elem_dmg {
-        eval_dmg
+    let mut scaled = eval_dmg.clone();
+    scaled.phys_dmg = phys_base.max(0);
+    scaled.elem_dmg = elem_base.max(0);
+    scaled.elem = elem;
+    if eval_dmg.elem_dmg > 0 && elem_base != eval_dmg.elem_dmg {
+        scaled.elem_channels = eval_dmg
             .elem_channels
-            .map(|c| (c as i64 * elem_base as i64 / eval_dmg.elem_dmg as i64) as i32)
-    } else {
-        eval_dmg.elem_channels
-    };
-    let (m_phys, m_elem) = npc.apply_split_resist_eval(
-        phys_base,
-        elem_base,
+            .map(|c| (c as i64 * elem_base as i64 / eval_dmg.elem_dmg as i64) as i32);
+    }
+    let cap = |m: i32| if m > 0 { m.min(crate::combat::MAX_RESIST_CAP) } else { crate::combat::MAX_RESIST_CAP };
+    let res_pairs = [
+        (npc.phys_res, cap(npc.phys_res_max)),
+        (npc.cold_res, cap(npc.cold_res_max)),
+        (npc.light_res, cap(npc.light_res_max)),
+        (npc.fire_res, cap(npc.fire_res_max)),
+        (npc.poison_res, cap(npc.poison_res_max)),
+    ];
+    let res_deltas = [
+        npc.status.curse_res_delta(now, None),
+        npc.status.curse_res_delta(now, Some(crate::player::SkillElement::Cold)),
+        npc.status.curse_res_delta(now, Some(crate::player::SkillElement::Fire)),
+        npc.status.curse_res_delta(now, Some(crate::player::SkillElement::Light)),
+        npc.status.curse_res_delta(now, Some(crate::player::SkillElement::Poison)),
+    ];
+    let resolved = crate::combat::resolve_five_channel_hit(crate::combat::FiveChannelHitInput {
+        eval: &scaled,
+        attacker_phys_dmg_p: 0,
+        attacker_series: eval_dmg.series,
+        defender_series: npc.series as i32,
+        defender_hp: npc.hp,
+        res_pairs,
+        res_deltas,
+        armors: [0; 5],
+        min_res_floor: crate::combat::MIN_RESIST_FLOOR,
+        dynamic_magic_shield: 0,
+        deadly_pct: hit_deadly_pct(stats, eval_dmg),
+        fatally_strike_pct: eval_dmg.fatally_strike_pct,
+        fatally_strike_res: npc.fatally_strike_res,
+        crit_seed: seed,
+        fatal_seed: seed ^ 0xFA7A,
+    });
+    let phys_hp_lost = resolved.channels[0].clamp(0, npc.hp.max(0));
+    let total = resolved.total.max(1);
+    let dmg = apply_skill_element_effect_inner(
+        npc,
+        now,
+        caster_acct,
+        skill_lv,
+        eval_dmg,
         elem,
-        channels,
-        eval_dmg.series,
-        eval_dmg.series_damage_p,
-    );
-    let crit_phys = apply_deadly_strike(m_phys, hit_deadly_pct(stats, eval_dmg), seed);
-    let crit = crit_phys > m_phys;
-    let phys_hp_lost = crit_phys.clamp(0, npc.hp.max(0));
-    let fatal_extra = crate::combat::apply_fatally_strike(
-        npc.hp,
-        eval_dmg.fatally_strike_pct,
-        npc.fatally_strike_res,
-        seed ^ 0xFA7A,
-    );
-    let fatal = fatal_extra > 0;
-    let total = (crit_phys + m_elem + fatal_extra).max(1);
-    let dmg = apply_skill_element_effect(npc, now, caster_acct, skill_lv, eval_dmg, elem, total).max(1);
+        resolved.series_delta,
+        total,
+    )
+    .max(1);
     let hit = crate::combat::HitResult {
         dmg,
-        elem: if m_elem > 0 {
-            crate::combat::HitResult::elem_token(elem)
-        } else {
-            "phys"
-        },
-        crit,
-        fatal,
+        elem: crate::combat::HitResult::dominant_elem(elem, resolved.channels),
+        crit: resolved.crit,
+        fatal: resolved.fatal,
+        channels: resolved.channels,
     };
     (hit, phys_hp_lost)
 }
@@ -674,9 +644,10 @@ pub(super) fn apply_skill_element_effect_inner(
     skill_lv: i32,
     eval_dmg: &crate::player::EvaluatedSkillDamage,
     elem: Option<crate::player::SkillElement>,
+    series_delta: i32,
     base: i32,
 ) -> i32 {
-    crate::combat::apply_hit_element_effects(
+    crate::combat::apply_hit_element_effects_with_series_delta(
         &mut target.status,
         now,
         caster_acct,
@@ -687,7 +658,8 @@ pub(super) fn apply_skill_element_effect_inner(
         0,
         0,
         0,
-        0,
+        eval_dmg.eq_poison,
+        series_delta,
         4,
         18,
         22,
@@ -1333,10 +1305,12 @@ fn spawn_skill_missiles_inner(
                 (px, py, base_angle, px, py, r)
             }
             // 0: SKILL_MF_Wall — perpendicular wall across aim direction
+            // Mirrors `KSkill::CastWall` (`0x08106850`): starts at `(-step * count) / 2`, stepping `+step`.
             0 => {
                 let perp = base_angle + std::f64::consts::FRAC_PI_2;
                 let step = (sdef.param1.abs().max(24)) as f64;
-                let offset = (i as f64 - (count as f64 - 1.0) * 0.5) * step;
+                let start = (-(step as i32) * (count as i32) / 2) as f64;
+                let offset = start + i as f64 * step;
                 let (anchor_x, anchor_y) = if stationary_area_cells.is_some() {
                     (aim_x, aim_y)
                 } else {
@@ -1578,20 +1552,15 @@ fn spawn_skill_missiles_inner(
                             eseed ^ 0xA55A,
                         );
                         let root = world.root.lock().expect("root");
-                        let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-                        let mut dmg = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+                        let dmg = role.stats.eval_skill_hit(
                             &root,
-                            Some(&world.player_tables),
-                            &boosted,
+                            &world.player_tables,
                             Some(&resolved),
                             esid,
                             base_dmg,
                             elv,
-                            role.stats.energy,
-                            Some(role.stats.equipped_weapon_code()),
                             eseed ^ 0x5A5A,
                         );
-                        role.stats.snapshot_equip_elem_damage(&mut dmg);
                         let ar = apply_curse_ar_snapshot(role.stats.attack_rating_snapshot(), &role.status, now);
                         Some((dmg, ar))
                     })
@@ -1795,20 +1764,15 @@ pub(super) fn tick_pending_melee(world: &World, now: u64) {
                 s.seed ^ 0xA55A,
             );
             let root = world.root.lock().expect("root");
-            let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-            let mut ev = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            let ev = role.stats.eval_skill_hit(
                 &root,
-                Some(&world.player_tables),
-                &boosted,
+                &world.player_tables,
                 Some(&resolved),
                 s.child_skill_id,
                 base_dmg,
                 s.skill_lv,
-                role.stats.energy,
-                Some(role.stats.equipped_weapon_code()),
                 s.seed ^ 0x5A5A,
             );
-            role.stats.snapshot_equip_elem_damage(&mut ev);
             (
                 role.x,
                 role.y,
@@ -2125,8 +2089,14 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
 
             // `KMissle::GetRelativePos` (`0x0808c030`): `RelativePosType == 2` tracks launcher's live position.
             if m.relative_pos_type == 2 {
+                let dcx = role_x as f64 - m.center_x;
+                let dcy = role_y as f64 - m.center_y;
                 m.center_x = role_x as f64;
                 m.center_y = role_y as f64;
+                if m.move_kind == 3 {
+                    m.x += dcx;
+                    m.y += dcy;
+                }
             }
 
             // `WaitTime` / `StartLifeTime`: wait before activating movement & collision.
@@ -2163,17 +2133,16 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
             match m.move_kind {
                 // 0: Stand (stationary zone/pillar/trap)
                 0 => {}
-                // 3: Circle orbit around `(center_x, center_y)`
+                // 3: `MISSLE_MMK_Circle` (`KMissle::OnFly`, `KMissle.c:1233-1267`):
+                // fixed angular step of `2π / 64` per tick, radius `Speed + 50`, delta integrated
+                // from spawn position so `AtFirer` skills (e.g. Ngũ Độc 384) sweep a 135° arc from caster.
                 3 => {
-                    let angular = if m.orbit_radius > 1.0 {
-                        (m.speed.max(1.0) / m.orbit_radius).min(0.45)
-                    } else {
-                        0.20
-                    };
-                    m.angle += angular;
+                    let step = std::f64::consts::TAU / 64.0;
+                    let (prev_sa, prev_ca) = m.angle.sin_cos();
+                    m.angle += step;
                     let (sa, ca) = m.angle.sin_cos();
-                    m.x = m.center_x + ca * m.orbit_radius;
-                    m.y = m.center_y + sa * m.orbit_radius;
+                    m.x += (ca - prev_ca) * m.orbit_radius;
+                    m.y += (sa - prev_sa) * m.orbit_radius;
                 }
                 // 4: Helix — expanding spiral around `(center_x, center_y)` (`StepFly` `0x0808cbd0`).
                 4 => {
@@ -2236,6 +2205,12 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         m.hit_ids.retain(|id| {
                             npcs.iter()
                                 .any(|n| n.id == *id && cell_of(n.x as f64, n.y as f64) == turn)
+                        });
+                        m.hit_players.retain(|acct| {
+                            accounts
+                                .get(acct)
+                                .and_then(|a| a.role.as_ref())
+                                .is_some_and(|r| cell_of(r.x as f64, r.y as f64) == turn)
                         });
                     }
                     m.x += m.vx;
@@ -2377,20 +2352,24 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                                 steps.push((cell, contact, npc.id));
                             }
                         }
-                        let tseed = m.seed ^ 0xC817 ^ (npc.id as u64);
-                        let line = apply_missile_npc_hit(
-                            world,
-                            &m,
-                            npc,
-                            role,
-                            &team_leaders,
-                            srv,
-                            now,
-                            tseed,
-                            &mut hit_fx,
-                            &mut deaths,
-                        );
-                        caster_pushes.push((m.acct.clone(), format!("{line}\n")));
+                        // Mirrors `KMissle::ProcessCollision` (`0x0808c950`): `nRange < 1` deals no damage
+                        // (e.g. visual-only child missiles like `192`/`M82`, `251`/`M108`, `290`/`M124`).
+                        if m.dmg_cells >= 1 {
+                            let tseed = m.seed ^ 0xC817 ^ (npc.id as u64);
+                            let line = apply_missile_npc_hit(
+                                world,
+                                &m,
+                                npc,
+                                role,
+                                &team_leaders,
+                                srv,
+                                now,
+                                tseed,
+                                &mut hit_fx,
+                                &mut deaths,
+                            );
+                            caster_pushes.push((m.acct.clone(), format!("{line}\n")));
+                        }
                         if m.col_vanish {
                             vanished = true;
                             break;
@@ -2437,41 +2416,45 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                         if collided_pos.is_none() {
                             collided_pos = Some((*tx, *ty));
                         }
-                        let tseed = m.seed ^ 0xC817 ^ (crate::team::fnv1a(t_acct) as u64);
-                        if let Some(ref own) = m.npc_owner {
-                            let is_melee = m.move_kind == 0
-                                && world
-                                    .player_tables
-                                    .skill_def(m.skill_id)
-                                    .map(|d| d.is_melee)
-                                    .unwrap_or(false);
-                            npc_player_strikes.push(NpcMissileStrike {
-                                own: own.clone(),
-                                target_acct: t_acct.clone(),
-                                world_id: m.world_id,
-                                skill_id: m.skill_id,
-                                eval_dmg: m.eval_dmg.clone(),
-                                is_melee,
-                                uses_ar: m.uses_ar,
-                                col_vanish: m.col_vanish,
-                                mid: m.mid,
-                                seed: tseed,
-                            });
-                        } else {
-                            pvp_strikes.push((
-                                m.acct.clone(),
-                                t_acct.clone(),
-                                m.world_id,
-                                m.skill_id,
-                                m.skill_lv,
-                                m.eval_dmg.clone(),
-                                m.player_ar,
-                                m.uses_ar,
-                                m.col_vanish,
-                                m.mid,
-                                m.move_kind == 0,
-                                tseed,
-                            ));
+                        // Mirrors `KMissle::ProcessCollision` (`0x0808c950`): `nRange < 1` deals no damage
+                        // (e.g. visual-only child missiles like `192`/`M82`, `251`/`M108`, `290`/`M124`).
+                        if m.dmg_cells >= 1 {
+                            let tseed = m.seed ^ 0xC817 ^ (crate::team::fnv1a(t_acct) as u64);
+                            if let Some(ref own) = m.npc_owner {
+                                let is_melee = m.move_kind == 0
+                                    && world
+                                        .player_tables
+                                        .skill_def(m.skill_id)
+                                        .map(|d| d.is_melee)
+                                        .unwrap_or(false);
+                                npc_player_strikes.push(NpcMissileStrike {
+                                    own: own.clone(),
+                                    target_acct: t_acct.clone(),
+                                    world_id: m.world_id,
+                                    skill_id: m.skill_id,
+                                    eval_dmg: m.eval_dmg.clone(),
+                                    is_melee,
+                                    uses_ar: m.uses_ar,
+                                    col_vanish: m.col_vanish,
+                                    mid: m.mid,
+                                    seed: tseed,
+                                });
+                            } else {
+                                pvp_strikes.push((
+                                    m.acct.clone(),
+                                    t_acct.clone(),
+                                    m.world_id,
+                                    m.skill_id,
+                                    m.skill_lv,
+                                    m.eval_dmg.clone(),
+                                    m.player_ar,
+                                    m.uses_ar,
+                                    m.col_vanish,
+                                    m.mid,
+                                    m.move_kind == 0,
+                                    tseed,
+                                ));
+                            }
                         }
                         queue_event(
                             &mut events,
@@ -2887,21 +2870,15 @@ pub(super) fn tick_missiles(world: &World, now: u64) {
                 ev.seed ^ 0xA55A,
             );
             let root = world.root.lock().expect("root");
-            let boosted = role.stats.skills_with_equip_bonus(&world.player_tables);
-            let mut dmg = crate::player::SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            role.stats.eval_skill_hit(
                 &root,
-                Some(&world.player_tables),
-                &boosted,
+                &world.player_tables,
                 Some(esdef),
                 ev.event_skill_id,
                 base_dmg,
                 ev.event_skill_lv,
-                role.stats.energy,
-                Some(role.stats.equipped_weapon_code()),
                 ev.seed ^ 0x5A5A,
-            );
-            role.stats.snapshot_equip_elem_damage(&mut dmg);
-            dmg
+            )
         };
         spawn_skill_missiles_inner(
             world,

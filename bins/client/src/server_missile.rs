@@ -85,35 +85,35 @@ impl NewMissile {
     }
 
     /// Scene position and tangent heading for a `MOVE_CIRCLE` (`MoveKind = 3`) missile
-    /// (`KMissle::OnFly` / `KMissle::GetRelativePos` `0x0808c030`, e.g. Ngũ Độc 384).
-    /// Positive `arg` encodes `orbit_radius` tracking the caster's live position (`RelativePosType == 2`);
-    /// negative `arg` encodes `-orbit_radius` orbiting around a fixed center.
+    /// (`KMissle::OnFly` `KMissle.c:1233-1267` / `KMissle::GetRelativePos` `0x0808c030`,
+    /// e.g. Ngũ Độc 384 `M190` and Côn Lôn 386 `M192`).
+    /// Advances at a fixed `2π / 64` rad/tick integrating `(cos(θ) - cos(θ₀)) * r` from start
+    /// (so `AtFirer` sweeps an arc starting at the caster rather than jumping `r` away).
+    /// Positive `arg` tracks the caster's live position (`RelativePosType == 2`);
+    /// negative `arg` uses a fixed anchor at `self.start`.
     fn orbit(&self, ticks: f32, caster_pos: Option<Vec2>) -> (Vec2, Vec2) {
         let flown = self.flown(ticks);
         let speed = self.vel.length();
         let orbit_r = if self.arg != 0 {
             self.arg.unsigned_abs() as f32
         } else {
-            speed.max(16.0)
+            speed + 50.0
         };
         let init_angle = if speed > 1e-4 {
             self.vel.y.atan2(self.vel.x)
         } else {
             0.0
         };
-        let center = if self.arg > 0 {
+        let anchor = if self.arg > 0 {
             caster_pos.unwrap_or(self.start)
         } else {
-            self.start - Vec2::new(init_angle.cos(), init_angle.sin()) * orbit_r
+            self.start
         };
-        let angular = if orbit_r > 1.0 {
-            (speed.max(1.0) / orbit_r).min(0.45)
-        } else {
-            0.20
-        };
-        let angle = init_angle + angular * flown;
+        let step = std::f32::consts::TAU / 64.0;
+        let angle = init_angle + step * flown;
+        let (sa0, ca0) = init_angle.sin_cos();
         let (sa, ca) = angle.sin_cos();
-        let at = center + Vec2::new(ca, sa) * orbit_r;
+        let at = anchor + Vec2::new(ca - ca0, sa - sa0) * orbit_r;
         let heading = Vec2::new(-sa, ca) * speed.max(1.0);
         (at, heading)
     }
@@ -197,6 +197,38 @@ pub(crate) struct ServerMissile {
     /// Where a `MOVE_FOLLOW` missile is, and its velocity.
     pos: Vec2,
     vel: Vec2,
+    /// Optional companion layer (`AnimFileB2`) entity synced with the main sprite.
+    back: Option<Entity>,
+}
+
+/// Selects the per-direction frame index for a flying missile sprite.
+/// Supports `SubLoop`/`SubStart`/`SubStop` (e.g. Thiên Nhẫn `138` Thôi Sơn Điền Hải M55
+/// and `379` Ma Viêm Tại Thiên M185): plays `0..sub_start` once, then loops `[sub_start, sub_stop]`.
+pub(crate) fn select_fly_frame(
+    flown: f32,
+    def: &MissleDef,
+    per_dir: usize,
+    ticks: f32,
+    new: &NewMissile,
+) -> usize {
+    if per_dir <= 1 {
+        return 0;
+    }
+    if !def.loop_play {
+        return new.frame_once(ticks, per_dir);
+    }
+    let step = (flown / def.fly_info.interval.max(1) as f32) as usize;
+    if def.sub_loop && def.sub_stop >= def.sub_start && def.sub_start < per_dir {
+        let end = def.sub_stop.min(per_dir - 1);
+        if step < def.sub_start {
+            step
+        } else {
+            let span = (end - def.sub_start) + 1;
+            def.sub_start + (step - def.sub_start) % span
+        }
+    } else {
+        step % per_dir
+    }
 }
 
 impl ServerMissile {
@@ -231,12 +263,18 @@ pub(crate) fn tick_server_missiles(
     npcs: Query<&NpcMark>,
     player_q: Query<&crate::Player>,
     mut missiles: Query<(&mut Transform, &mut Sprite, &mut Visibility, &mut ServerMissile)>,
+    mut back_layers: Query<(&mut Transform, &mut Sprite, &mut Visibility), Without<ServerMissile>>,
 ) {
     if !form.in_game {
         // Lines that come with the reply to `enter` wait here until the game starts.
         if map.take().is_some() {
             // The return to the login screen may have removed them already.
             for (_, (e, _)) in live.drain() {
+                if let Ok((_, _, _, m)) = missiles.get(e) {
+                    if let Some(b) = m.back {
+                        commands.entity(b).try_despawn();
+                    }
+                }
                 commands.entity(e).try_despawn();
             }
             remote.missile_ops.clear();
@@ -255,6 +293,7 @@ pub(crate) fn tick_server_missiles(
     for op in std::mem::take(&mut remote.missile_ops) {
         match op {
             MissileOp::New(new) => {
+                let mut back = None;
                 if let Some(def) = missles.for_skill(&skills, new.skill_id) {
                     if !def.start_spr.is_empty() {
                         spawn_impact_burst(
@@ -266,6 +305,18 @@ pub(crate) fn tick_server_missiles(
                             def.height,
                         );
                     }
+                    if !def.fly_b_spr.is_empty() {
+                        back = Some(
+                            commands
+                                .spawn((
+                                    Sprite::default(),
+                                    bevy::sprite::Anchor::TOP_LEFT,
+                                    Transform::default(),
+                                    Visibility::Hidden,
+                                ))
+                                .id(),
+                        );
+                    }
                     sounds.insert(def.start_snd.as_str());
                 }
                 let e = commands
@@ -274,20 +325,28 @@ pub(crate) fn tick_server_missiles(
                         bevy::sprite::Anchor::TOP_LEFT,
                         Transform::default(),
                         Visibility::Hidden,
-                        ServerMissile { new, t: 0.0, flying: false, pos: new.start, vel: new.vel },
+                        ServerMissile { new, t: 0.0, flying: false, pos: new.start, vel: new.vel, back },
                     ))
                     .id();
                 if let Some((old, _)) = live.insert(new.mid, (e, new.skill_id)) {
+                    if let Ok((_, _, _, m)) = missiles.get(old) {
+                        if let Some(b) = m.back {
+                            commands.entity(b).try_despawn();
+                        }
+                    }
                     commands.entity(old).despawn();
                 }
             }
             MissileOp::End { mid, at, reason } => {
                 let Some((e, skill_id)) = live.remove(&mid) else { continue };
-                let end_state = missiles.get(e).ok().map(|(_, _, _, m)| (m.new, m.t));
+                let end_state = missiles.get(e).ok().map(|(_, _, _, m)| (m.new, m.t, m.back));
+                if let Some((_, _, Some(b))) = end_state {
+                    commands.entity(b).try_despawn();
+                }
                 commands.entity(e).despawn();
                 let Some(def) = missles.for_skill(&skills, skill_id) else { continue };
                 let end_height = end_state
-                    .map(|(nm, t)| nm.height(t * GAME_FPS, def.height, def.z_speed, def.z_acc))
+                    .map(|(nm, t, _)| nm.height(t * GAME_FPS, def.height, def.z_speed, def.z_acc))
                     .unwrap_or(def.height);
                 let effect = match reason {
                     EndReason::Gone => None,
@@ -302,6 +361,9 @@ pub(crate) fn tick_server_missiles(
                     let (cx, cy) = burst_cell(at);
                     if impact_cells.insert((spr, cx, cy)) {
                         spawn_impact_burst(&mut commands, &files, spr, info, at, end_height);
+                        if spr == def.vanish_spr.as_str() && !def.vanish_b_spr.is_empty() {
+                            spawn_impact_burst(&mut commands, &files, &def.vanish_b_spr, info, at, end_height);
+                        }
                     }
                     sounds.insert(snd);
                 }
@@ -319,6 +381,11 @@ pub(crate) fn tick_server_missiles(
             MissileOp::Warp(to) => {
                 if map.replace(to) != Some(to) {
                     for (_, (e, _)) in live.drain() {
+                        if let Ok((_, _, _, m)) = missiles.get(e) {
+                            if let Some(b) = m.back {
+                                commands.entity(b).try_despawn();
+                            }
+                        }
                         commands.entity(e).despawn();
                     }
                 }
@@ -337,6 +404,9 @@ pub(crate) fn tick_server_missiles(
             return true;
         }
         if flown > m.new.life + LOST_AFTER_SECS * GAME_FPS {
+            if let Some(b) = m.back {
+                commands.entity(b).try_despawn();
+            }
             commands.entity(*e).despawn();
             return false;
         }
@@ -344,6 +414,11 @@ pub(crate) fn tick_server_missiles(
             // Stop drawing once local flight time ends so a late `mend` never freezes the sprite
             // at the edge of its range; keep the entity briefly in case `mend` plays a burst.
             *vis = Visibility::Hidden;
+            if let Some(b) = m.back {
+                if let Ok((_, _, mut bvis)) = back_layers.get_mut(b) {
+                    *bvis = Visibility::Hidden;
+                }
+            }
             return true;
         }
         let (mut at, mut heading) = (m.new.position(ticks), m.new.heading(ticks));
@@ -397,12 +472,9 @@ pub(crate) fn tick_server_missiles(
         let Some(spr) = files.spr(&def.fly_spr) else { return true };
         let dirs = (spr.directions as usize).max(1);
         let per_dir = (spr.frames.len() / dirs).max(1);
-        let frame = if def.loop_play {
-            (flown / def.fly_info.interval.max(1) as f32) as usize % per_dir
-        } else {
-            m.new.frame_once(ticks, per_dir)
-        };
+        let frame = select_fly_frame(flown, def, per_dir, ticks, &m.new);
         let dir = dir_from_screen(heading.x, heading.y * 0.5, dirs);
+        let height = m.new.height(ticks, def.height, def.z_speed, def.z_acc);
         position_spr_effect(
             &files,
             &mut cache,
@@ -410,12 +482,29 @@ pub(crate) fn tick_server_missiles(
             &def.fly_spr,
             dir * per_dir + frame,
             at,
-            m.new.height(ticks, def.height, def.z_speed, def.z_acc),
+            height,
             0.05,
             &mut tf,
             &mut sp,
             &mut vis,
         );
+        if let Some(b) = m.back {
+            if let Ok((mut btf, mut bsp, mut bvis)) = back_layers.get_mut(b) {
+                position_spr_effect(
+                    &files,
+                    &mut cache,
+                    &mut images,
+                    &def.fly_b_spr,
+                    dir * per_dir + frame,
+                    at,
+                    height,
+                    0.04,
+                    &mut btf,
+                    &mut bsp,
+                    &mut bvis,
+                );
+            }
+        }
         true
     });
     for snd in sounds {
@@ -519,7 +608,7 @@ mod tests {
     #[test]
     fn a_homing_missile_follows_its_target_e93c() {
         let new = new("mnew 7 99 58 20 0 0 16 0 5 0 36 3");
-        let mut m = ServerMissile { new, t: 0.0, flying: true, pos: new.start, vel: new.vel };
+        let mut m = ServerMissile { new, t: 0.0, flying: true, pos: new.start, vel: new.vel, back: None };
         m.follow(2.0, Some(Vec2::new(0.0, 100.0)));
         assert_eq!(m.pos, Vec2::new(0.0, 32.0));
         m.follow(100.0, Some(Vec2::new(0.0, 100.0)));
@@ -541,7 +630,7 @@ mod tests {
         let new = new("mnew 15 745 357 20 0 0 24 0 5 5 24 -123456");
         assert_eq!(new.move_kind, MOVE_FOLLOW);
         assert_eq!(new.arg, -123456);
-        let mut m = ServerMissile { new, t: 0.0, flying: true, pos: new.start, vel: new.vel };
+        let mut m = ServerMissile { new, t: 0.0, flying: true, pos: new.start, vel: new.vel, back: None };
         m.follow(2.0, Some(Vec2::new(0.0, 120.0)));
         assert_eq!(m.pos, Vec2::new(0.0, 48.0));
         m.follow(10.0, Some(Vec2::new(0.0, 120.0)));
@@ -565,22 +654,24 @@ mod tests {
 
     #[test]
     fn a_circle_missile_orbits_live_caster_and_fixed_center() {
-        // Ngũ Độc 384 (MoveKind=3, RelativePosType=2): arg = +16 tracks caster's live position.
-        let m = new("mnew 21 555 384 20 1000 1000 16.00 0.00 3 5 36 16");
-        assert_eq!((m.caster, m.move_kind, m.arg), (555, MOVE_CIRCLE, 16));
+        // Ngũ Độc 384 (MoveKind=3, RelativePosType=2, M190 Speed=20 -> r=70):
+        // fixed step = 2π/64 rad/tick, starts right at caster/anchor (no jump by r).
+        let m = new("mnew 21 555 384 20 1000 1000 20.00 0.00 3 5 24 70");
+        assert_eq!((m.caster, m.move_kind, m.arg), (555, MOVE_CIRCLE, 70));
         let (p0, _) = m.orbit(5.0, Some(Vec2::new(1000.0, 1000.0)));
-        assert!((p0 - Vec2::new(1016.0, 1000.0)).length() < 1e-3);
-        // Caster moves to (1200, 1100); after 4 ticks, missile must orbit around the new caster pos at r=16.
+        assert!((p0 - Vec2::new(1000.0, 1000.0)).length() < 1e-3, "starts at caster: {p0}");
+        // Caster moves to (1200, 1100); after 16 ticks (1/4 turn = 90°), offset = (-70, +70).
         let moved = Vec2::new(1200.0, 1100.0);
-        let (p4, h4) = m.orbit(9.0, Some(moved));
-        assert!(((p4 - moved).length() - 16.0).abs() < 1e-3, "must stay on r=16 circle around live caster: {p4}");
-        assert!(p4.y > moved.y, "angle advances counter-clockwise");
-        assert!(h4.length() > 1.0);
+        let (p16, h16) = m.orbit(21.0, Some(moved));
+        assert!((p16 - (moved + Vec2::new(-70.0, 70.0))).length() < 1e-2, "1/4 turn arc from live caster: {p16}");
+        assert!(h16.length() > 1.0);
 
-        // Fixed-center circle (arg < 0): stays around initial center regardless of caster movement.
-        let fixed = new("mnew 22 555 384 20 1048 1000 16.00 0.00 3 0 36 -48");
-        let (pf, _) = fixed.orbit(3.0, Some(Vec2::new(9999.0, 9999.0)));
-        assert!(((pf - Vec2::new(1000.0, 1000.0)).length() - 48.0).abs() < 1e-3);
+        // Fixed-center circle (arg < 0): stays anchored at self.start regardless of caster movement.
+        let fixed = new("mnew 22 555 384 20 1048 1000 20.00 0.00 3 0 24 -70");
+        let (pf0, _) = fixed.orbit(0.0, Some(Vec2::new(9999.0, 9999.0)));
+        assert!((pf0 - Vec2::new(1048.0, 1000.0)).length() < 1e-3);
+        let (pf16, _) = fixed.orbit(16.0, Some(Vec2::new(9999.0, 9999.0)));
+        assert!((pf16 - Vec2::new(978.0, 1070.0)).length() < 1e-2, "fixed anchor ignores caster move: {pf16}");
     }
 
     #[test]
@@ -653,5 +744,25 @@ mod tests {
             parse("mend 202 1160 1000 expire"),
             Some(MissileOp::End { mid: 202, at: Vec2::new(1160.0, 1000.0), reason: EndReason::Expire })
         );
+    }
+
+    #[test]
+    fn sub_loop_plays_intro_once_then_loops_range() {
+        // Thiên Nhẫn 138 Thôi Sơn Điền Hải (M55): AnimFileInfo2=31,1,2, SubLoop=1, SubStart=20, SubStop=30.
+        let def = MissleDef {
+            loop_play: true,
+            sub_loop: true,
+            sub_start: 20,
+            sub_stop: 30,
+            fly_info: AnimInfo { total_frames: 31, dirs: 1, interval: 2 },
+            ..Default::default()
+        };
+        let m = new("mnew 55 1 138 20 1000 1000 0 0 0 10 120 0");
+        assert_eq!(select_fly_frame(0.0, &def, 31, 0.0, &m), 0);
+        assert_eq!(select_fly_frame(38.0, &def, 31, 38.0, &m), 19);
+        assert_eq!(select_fly_frame(40.0, &def, 31, 40.0, &m), 20);
+        assert_eq!(select_fly_frame(60.0, &def, 31, 60.0, &m), 30);
+        assert_eq!(select_fly_frame(62.0, &def, 31, 62.0, &m), 20);
+        assert_eq!(select_fly_frame(64.0, &def, 31, 64.0, &m), 21);
     }
 }

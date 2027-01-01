@@ -51,7 +51,8 @@ pub fn resolve_npc_aura_spec<S: ScriptSource + ?Sized>(
     if aura_id == 0 || level <= 0 {
         return None;
     }
-    let dummy_stats = jx_player::CharacterStats::new_wood(tables);
+    let mut dummy_stats = jx_player::CharacterStats::new_wood(tables);
+    dummy_stats.energy = 0; // `KNpc::GetEngergyDamage()` (`0x080927e0`) returns 0 for non-players.
     resolve_aura_spec(tables, root, &dummy_stats, aura_id, level)
 }
 
@@ -92,7 +93,7 @@ pub fn resolve_aura_spec<S: ScriptSource + ?Sized>(
     // and `/script/skill/wudu/vo_hinh_co.lua` resolve consistently across platforms.
     for def in std::iter::once(Some(aura_def)).chain(std::iter::once(child_def)).flatten() {
         let norm_script = def.lvl_set_script.replace('/', "\\");
-        let mut eval = jx_player::SkillDef::evaluate_skill_damage_with_passives(
+        let mut eval = jx_player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
             root,
             Some(tables),
             &boosted_skills,
@@ -103,6 +104,7 @@ pub fn resolve_aura_spec<S: ScriptSource + ?Sized>(
             def.child_skill_id.max(0) as u16,
             10,
             level,
+            stats.eval_energy(),
             (aura_id as u64) ^ ((level as u64) << 16),
         );
         stats.snapshot_equip_elem_damage(&mut eval);

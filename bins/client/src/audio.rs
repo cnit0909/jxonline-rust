@@ -1322,10 +1322,13 @@ struct ActiveVoice {
     tag: Option<&'static str>,
 }
 
+const SFX_REPEAT_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(80);
+
 fn mixer_thread(files: Files, mut backend: AudioBackend, rx: std::sync::mpsc::Receiver<AudioCmd>) {
     let mut bgm: Option<BgmStream> = None;
     let mut voices: Vec<ActiveVoice> = Vec::new();
     let mut sfx_cache: HashMap<String, Option<Arc<Vec<f32>>>> = HashMap::new();
+    let mut sfx_last_played: HashMap<String, std::time::Instant> = HashMap::new();
     let mut master = 0.8f32;
     let mut muted = false;
     let mut levels = Levels { music: 1.0, sound: 1.0 };
@@ -1359,7 +1362,14 @@ fn mixer_thread(files: Files, mut backend: AudioBackend, rx: std::sync::mpsc::Re
                             }
                         }
                         let k = key(&vpath);
-                        let cached = sfx_cache.entry(k).or_insert_with(|| {
+                        let now = std::time::Instant::now();
+                        if sfx_last_played
+                            .get(&k)
+                            .is_some_and(|prev| now.duration_since(*prev) < SFX_REPEAT_COOLDOWN)
+                        {
+                            continue;
+                        }
+                        let cached = sfx_cache.entry(k.clone()).or_insert_with(|| {
                             let bytes = files.read(&vpath)?;
                             match decode_sfx_44100(bytes, file_ext(&vpath).as_deref()) {
                                 Ok(pcm) => Some(Arc::new(pcm)),
@@ -1370,6 +1380,7 @@ fn mixer_thread(files: Files, mut backend: AudioBackend, rx: std::sync::mpsc::Re
                             }
                         });
                         if let Some(samples) = cached.clone() {
+                            sfx_last_played.insert(k, now);
                             if voices.len() >= MAX_ACTIVE_VOICES {
                                 voices.remove(0);
                             }

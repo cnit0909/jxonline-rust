@@ -38,10 +38,13 @@ pub struct MapView {
 
 struct BioSortEntry {
     entity: Entity,
+    name: String,
     local_x: f32,
     local_y: f32,
     is_line: bool,
     is_anim: bool,
+    is_above: bool,
+    order: u16,
     x0: i32,
     y0: i32,
     x1: i32,
@@ -141,12 +144,30 @@ pub fn depth(screen_y: f32) -> f32 {
     screen_y / 10_000.0
 }
 
-/// Global Z for a `BuildinObj` slice.
+/// Global Z for an `nNumBiosAbove` (`is_above`) `BuildinObj` slice.
 ///
-/// `nNumBiosAbove` (`is_above`) slices represent overhead roofs/archways (`PaintAboveHeadObj`,
-/// e.g. street `牌坊` `b013_v2_top.spr` at `z = 122..125` whose supporting pillars
-/// `b013_v2_Z2..Z4` have `foot > roof.foot` and which players/horses walk underneath).
-/// They must render in the overhead pass (`z >= 110.0`) ordered by `bio.order`.
+/// - When paired with a lower `NORM` slice sharing `(name, op1, op2)` (e.g. multi-region
+///   buildings `house037\a.spr` in Long Tuyền thôn, `house072\1.spr` in Ba Lăng Huyện,
+///   `house072\4.spr` in Tương Dương), keep the upper slice on the same depth plane as
+///   its resolved base wall so players/NPCs/trees in front are never occluded.
+/// - When unpaired (e.g. overhead street archway `b013_v2_top.spr` in Tương Dương whose
+///   pillars are separate `.spr` files), render in the overhead pass (`z >= 110.0`) so
+///   players and riders walk underneath.
+fn resolve_above_bio_z(
+    name: &str,
+    op1: (i32, i32),
+    op2: (i32, i32),
+    order: u16,
+    base_foot: f32,
+    base_feet: &HashMap<(&str, (i32, i32), (i32, i32)), f32>,
+) -> f32 {
+    if let Some(&wall_foot) = base_feet.get(&(name, op1, op2)) {
+        depth(wall_foot) + (order as f32 + 1.0) * 1e-5
+    } else {
+        110.0 + (order as f32) * 0.1 + depth(base_foot) * 0.001
+    }
+}
+
 fn bio_global_z(bio: &Bio) -> f32 {
     if bio.is_above {
         110.0 + (bio.order as f32) * 0.1 + depth(bio.foot) * 0.001
@@ -220,6 +241,7 @@ fn fill_missing_tile_from_buf(
     src_buf: &[u8],
     src_h: i32,
     src_v: i32,
+    only_uncovered: bool,
 ) {
     let expected_len = (REGION_W * REGION_H * 4) as usize;
     if src_buf.len() < expected_len || canvas.len() < expected_len {
@@ -256,7 +278,9 @@ fn fill_missing_tile_from_buf(
             }
             let s_off = sy as usize * stride + sx as usize * 4;
             let d_off = dy as usize * stride + dx as usize * 4;
-            canvas[d_off..d_off + 4].copy_from_slice(&src_buf[s_off..s_off + 4]);
+            if !only_uncovered || canvas[d_off + 3] == 0 {
+                canvas[d_off..d_off + 4].copy_from_slice(&src_buf[s_off..s_off + 4]);
+            }
         }
     }
 }
@@ -316,27 +340,22 @@ fn patch_missing_tiles_from_neighbors(
         let n_idx = hash % neighbor_pixels.len();
         let src_h = ((hash % tiles_per_axis as usize) as i32) * 2;
         let src_v = (((hash / 3) % tiles_per_axis as usize) as i32) * 2;
-        fill_missing_tile_from_buf(canvas, h, v, neighbor_pixels[n_idx], src_h, src_v);
+        fill_missing_tile_from_buf(canvas, h, v, neighbor_pixels[n_idx], src_h, src_v, false);
     }
 }
 
 fn render_region_with_missing(files: &Files, d: &[u8]) -> Option<(Vec<u8>, Vec<(i32, i32)>)> {
     let g = section(d, 4)?; // Ground.dat
     let mut canvas = vec![0u8; (REGION_W * REGION_H * 4) as usize];
-    for px in canvas.chunks_exact_mut(4) {
-        px[3] = 255;
-    }
+    // Alpha tracks coverage while painting. Ground entries may span multiple
+    // 64px cells, and some cells have no entry at all.
     let nodes = u32_at(g, 0)?;
     let mut p = 12;
-    let mut missing_cells: Vec<(i32, i32)> = Vec::new();
-    let mut valid_tiles: Vec<(i32, i32)> = Vec::new();
     for _ in 0..nodes {
         let (h, v, frame, len) = (u16_at(g, p)?, u16_at(g, p + 2)?, u16_at(g, p + 4)?, u16_at(g, p + 6)?);
         let name = name_of(g.get(p + 8..p + 8 + len)?);
         p += 8 + len;
-        let (hi, vi) = (h as i32, v as i32);
         if is_placeholder_tile(&name) {
-            missing_cells.push((hi, vi));
             continue;
         }
         if let Some(s) = files.spr(&name) {
@@ -346,31 +365,51 @@ fn render_region_with_missing(files: &Files, d: &[u8]) -> Option<(Vec<u8>, Vec<(
                     &f.rgba,
                     f.width as i32,
                     f.height as i32,
-                    hi * CELL + f.offset_x as i32,
-                    vi * CELL + f.offset_y as i32,
+                    h as i32 * CELL + f.offset_x as i32,
+                    v as i32 * CELL + f.offset_y as i32,
                 );
-                valid_tiles.push((hi, vi));
-            } else {
-                missing_cells.push((hi, vi));
             }
-        } else {
-            missing_cells.push((hi, vi));
         }
     }
-    // If this region already has valid 64x64 terrain tiles, clone from its own nearest valid
-    // tile so partially-painted border regions stay seamless without cross-biome seams.
+
+    let missing_cells = repair_ground_coverage(&mut canvas);
+    Some((canvas, missing_cells))
+}
+
+/// Fill only unpainted pixels. A ground sprite can cover several cells and
+/// omitted entries can leave holes even when no sprite lookup failed.
+fn repair_ground_coverage(canvas: &mut [u8]) -> Vec<(i32, i32)> {
+    let mut missing_cells = Vec::new();
+    let mut valid_tiles = Vec::new();
+    for v in (0..REGION_H / CELL).step_by(2) {
+        for h in (0..REGION_W / CELL).step_by(2) {
+            let covered = (0..TILE_SIZE).all(|dy| {
+                (0..TILE_SIZE).all(|dx| {
+                    let i = (((v * CELL + dy) * REGION_W + h * CELL + dx) * 4) as usize;
+                    canvas[i + 3] != 0
+                })
+            });
+            if covered {
+                valid_tiles.push((h, v));
+            } else {
+                missing_cells.push((h, v));
+            }
+        }
+    }
+    // Fill uncovered pixels from the nearest real tile without overwriting
+    // terrain already drawn by a larger or partially transparent sprite.
     if !missing_cells.is_empty() && !valid_tiles.is_empty() {
-        let snapshot = canvas.clone();
+        let snapshot = canvas.to_vec();
         for &(h, v) in &missing_cells {
             let &(sh, sv) = valid_tiles
                 .iter()
                 .min_by_key(|&&(vh, vv)| (vh - h).pow(2) + (vv - v).pow(2))
                 .unwrap();
-            fill_missing_tile_from_buf(&mut canvas, h, v, &snapshot, sh, sv);
+            fill_missing_tile_from_buf(canvas, h, v, &snapshot, sh, sv, true);
         }
         missing_cells.clear();
     }
-    Some((canvas, missing_cells))
+    missing_cells
 }
 
 pub fn render_region(files: &Files, d: &[u8]) -> Option<Vec<u8>> {
@@ -765,23 +804,24 @@ fn spawn_prepared(
                 .id()
         };
         commands.entity(e).add_child(child);
-        if !bio.is_above {
-            bio_entries.push(BioSortEntry {
-                entity: child,
-                local_x: pos.x,
-                local_y: pos.y,
-                is_line: bio.is_line,
-                is_anim,
-                x0: draw_x,
-                y0: draw_y,
-                x1: draw_x + f.width as i32,
-                y1: draw_y + f.height as i32,
-                op1: bio.op1,
-                op2: bio.op2,
-                base_foot: bio.foot,
-                cur_foot: bio.foot,
-            });
-        }
+        bio_entries.push(BioSortEntry {
+            entity: child,
+            name: bio.name,
+            local_x: pos.x,
+            local_y: pos.y,
+            is_line: bio.is_line,
+            is_anim,
+            is_above: bio.is_above,
+            order: bio.order,
+            x0: draw_x,
+            y0: draw_y,
+            x1: draw_x + f.width as i32,
+            y1: draw_y + f.height as i32,
+            op1: bio.op1,
+            op2: bio.op2,
+            base_foot: bio.foot,
+            cur_foot: bio.foot,
+        });
     }
 
     view.region_bios.insert(k, bio_entries);
@@ -1047,12 +1087,14 @@ fn resolve_dynamic_entity_foot(
         let max_y = (a.1.max(b.1) as f32) * 0.5;
         let wall_y = polyline_screen_y_at_x(w.op1, w.op2, scene_x as f64, candidates);
         let diff = (raw_foot as f64) - wall_y;
-        if diff > 0.5 {
+        // Treat entities standing flush on the wall baseline (within 2 screen px, e.g.
+        // shopkeeper NPCs anchored right in a doorway like Long Tuyền thôn pharmacy) as in front.
+        if diff > -2.0 {
             front_of_wall = Some(match front_of_wall {
                 Some((f, my)) if f >= w.foot => (f, my.min(min_y)),
                 _ => (w.foot, min_y),
             });
-        } else if diff < -0.5 && px >= a.0 - JOINT_EPS && px <= b.0 + JOINT_EPS {
+        } else if px >= a.0 - JOINT_EPS && px <= b.0 + JOINT_EPS {
             behind_wall = Some(match behind_wall {
                 Some((f, my)) if f <= w.foot => (f, my.max(max_y)),
                 _ => (w.foot, max_y),
@@ -1101,7 +1143,7 @@ impl MapView {
             for dx in -1..=1 {
                 if let Some(entries) = self.region_bios.get(&(rx + dx, ry + dy)) {
                     for b in entries {
-                        if b.is_line {
+                        if b.is_line && !b.is_above {
                             candidates.push(SortCandidate {
                                 entity: Some(b.entity),
                                 is_line: true,
@@ -1142,7 +1184,7 @@ fn resolve_region_line_depths(commands: &mut Commands, view: &mut MapView, cente
     for &rk in &keys {
         if let Some(entries) = view.region_bios.get_mut(&rk) {
             for b in entries.iter_mut() {
-                if b.is_line && !b.is_anim && (b.cur_foot - b.base_foot).abs() > 0.01 {
+                if !b.is_above && b.is_line && !b.is_anim && (b.cur_foot - b.base_foot).abs() > 0.01 {
                     b.cur_foot = b.base_foot;
                     dirty_entities.insert(b.entity, (b.local_x, b.local_y, b.cur_foot));
                 }
@@ -1157,6 +1199,9 @@ fn resolve_region_line_depths(commands: &mut Commands, view: &mut MapView, cente
                 for dx in -1..=1 {
                     if let Some(entries) = view.region_bios.get(&(rk.0 + dx, rk.1 + dy)) {
                         for b in entries {
+                            if b.is_above {
+                                continue;
+                            }
                             candidates.push(SortCandidate {
                                 entity: Some(b.entity),
                                 is_line: b.is_line,
@@ -1176,7 +1221,7 @@ fn resolve_region_line_depths(commands: &mut Commands, view: &mut MapView, cente
                 continue;
             };
             for b in entries.iter_mut() {
-                if !b.is_line || b.is_anim {
+                if b.is_above || !b.is_line || b.is_anim {
                     continue;
                 }
                 let want = resolve_line_foot(
@@ -1202,6 +1247,46 @@ fn resolve_region_line_depths(commands: &mut Commands, view: &mut MapView, cente
         commands
             .entity(entity)
             .insert(Transform::from_xyz(lx, ly, depth(foot) - GROUND_Z));
+    }
+
+    // Reconcile `is_above` slices across the 3×3 neighborhood: paired building upper
+    // slices share their resolved base wall's depth plane; unpaired overhead archways
+    // (like Tương Dương `b013_v2_top.spr`) stay in the overhead pass (`z >= 110.0`).
+    let mut base_feet: HashMap<(&str, (i32, i32), (i32, i32)), f32> = HashMap::new();
+    for &rk in &keys {
+        if let Some(entries) = view.region_bios.get(&rk) {
+            for b in entries {
+                if !b.is_above {
+                    base_feet
+                        .entry((b.name.as_str(), b.op1, b.op2))
+                        .and_modify(|f| *f = f.min(b.cur_foot))
+                        .or_insert(b.cur_foot);
+                }
+            }
+        }
+    }
+    let mut above_updates: Vec<(Entity, f32, f32, f32)> = Vec::new();
+    for &rk in &keys {
+        if let Some(entries) = view.region_bios.get(&rk) {
+            for b in entries {
+                if b.is_above {
+                    let z = resolve_above_bio_z(
+                        b.name.as_str(),
+                        b.op1,
+                        b.op2,
+                        b.order,
+                        b.base_foot,
+                        &base_feet,
+                    );
+                    above_updates.push((b.entity, b.local_x, b.local_y, z - GROUND_Z));
+                }
+            }
+        }
+    }
+    for (entity, lx, ly, z) in above_updates {
+        commands
+            .entity(entity)
+            .insert(Transform::from_xyz(lx, ly, z));
     }
 }
 
@@ -1642,7 +1727,7 @@ mod animation_tests {
         if !root.is_dir() {
             return;
         }
-        let files = Files::scan(root);
+        let files = Files::scan(&root);
         let Some(baling) = map_dir(&files, 53) else {
             return;
         };
@@ -1676,10 +1761,13 @@ mod animation_tests {
                     let fake_id = ((ry as u32) << 16) | ((rx as u32) << 8) | (ei as u32 + 1);
                     entries.push(BioSortEntry {
                         entity: Entity::from_raw_u32(fake_id).unwrap(),
+                        name: bio.name,
                         local_x: 0.0,
                         local_y: 0.0,
                         is_line: bio.is_line,
                         is_anim: is_loop_anim(&spr),
+                        is_above: bio.is_above,
+                        order: bio.order,
                         x0: draw_x,
                         y0: draw_y,
                         x1: draw_x + f.width as i32,
@@ -1775,6 +1863,136 @@ mod animation_tests {
             .expect("thach_su_dai_huu.spr f=1");
         assert!(yamen_f4.cur_foot < lion.cur_foot, "Yamen gate ({}) must draw behind stone lion ({})", yamen_f4.cur_foot, lion.cur_foot);
     }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn paired_above_buildings_sort_with_base_while_archways_stay_overhead() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        if !root.exists() {
+            return;
+        }
+        let files = Files::scan(&root);
+        let load_map_bios = |map_id: i32, rx0: i32, rx1: i32, ry0: i32, ry1: i32| -> Option<MapView> {
+            let dir = map_dir(&files, map_id)?;
+            let mut view = MapView::default();
+            for ry in ry0..=ry1 {
+                for rx in rx0..=rx1 {
+                    let path = region_file(&dir, rx, ry);
+                    let Ok(bytes) = std::fs::read(&path) else {
+                        continue;
+                    };
+                    let mut entries = Vec::new();
+                    for (ei, bio) in buildin_objects(&bytes).into_iter().enumerate() {
+                        let Some(spr) = files.spr(&bio.name) else {
+                            continue;
+                        };
+                        let idx = if bio.frame < spr.frames.len() { bio.frame } else { 0 };
+                        let Some(f) = spr.frame(idx) else {
+                            continue;
+                        };
+                        let (draw_x, draw_y) = if bio.frame_draw {
+                            (bio.x, bio.y)
+                        } else {
+                            let (cx, cy) = spr.ref_spot();
+                            (bio.x - cx + f.offset_x as i32, bio.y - cy + f.offset_y as i32)
+                        };
+                        let fake_id = ((ry as u32) << 16) | ((rx as u32) << 8) | (ei as u32 + 1);
+                        entries.push(BioSortEntry {
+                            entity: Entity::from_raw_u32(fake_id).unwrap(),
+                            name: bio.name,
+                            local_x: 0.0,
+                            local_y: 0.0,
+                            is_line: bio.is_line,
+                            is_anim: is_loop_anim(&spr),
+                            is_above: bio.is_above,
+                            order: bio.order,
+                            x0: draw_x,
+                            y0: draw_y,
+                            x1: draw_x + f.width as i32,
+                            y1: draw_y + f.height as i32,
+                            op1: bio.op1,
+                            op2: bio.op2,
+                            base_foot: bio.foot,
+                            cur_foot: bio.foot,
+                        });
+                    }
+                    view.region_bios.insert((rx, ry), entries);
+                }
+            }
+            Some(view)
+        };
+
+        // 1. Long Tuyền thôn (174) pharmacy: Ông chủ dược điếm (50321, 104123)
+        //    vs house037\a.spr f=13 (base in r(98,101)) and f=5 (paired is_above in r(98,100)).
+        let ltt = load_map_bios(174, 97, 99, 100, 102).expect("long tuyen thon");
+        let mut base_feet: HashMap<(&str, (i32, i32), (i32, i32)), f32> = HashMap::new();
+        for es in ltt.region_bios.values() {
+            for b in es {
+                if !b.is_above {
+                    base_feet
+                        .entry((b.name.as_str(), b.op1, b.op2))
+                        .and_modify(|f| *f = f.min(b.cur_foot))
+                        .or_insert(b.cur_foot);
+                }
+            }
+        }
+        let base_f13 = ltt.region_bios[&(98, 101)]
+            .iter()
+            .find(|b| !b.is_above && b.op1 == (50275, 104181) && b.op2 == (50357, 104081))
+            .expect("house037 f=13");
+        let above_f5 = ltt.region_bios[&(98, 100)]
+            .iter()
+            .find(|b| b.is_above && b.op1 == (50275, 104181) && b.op2 == (50357, 104081))
+            .expect("house037 f=5");
+        let z_f5 = resolve_above_bio_z(
+            &above_f5.name,
+            above_f5.op1,
+            above_f5.op2,
+            above_f5.order,
+            above_f5.base_foot,
+            &base_feet,
+        );
+        let npc_z = ltt.entity_depth(50321.0, 104123.0);
+        let wall_z = depth(base_f13.cur_foot);
+        assert!(z_f5 < 10.0, "paired house037 f=5 must not jump to overhead z>=110, got {z_f5}");
+        assert!(npc_z > wall_z, "Ông chủ dược điếm ({npc_z}) must draw in front of house037 f=13 ({wall_z})");
+        assert!(npc_z > z_f5, "Ông chủ dược điếm ({npc_z}) must draw in front of house037 f=5 ({z_f5})");
+
+        // 2. Tương Dương (78): unpaired archway b013_v2_top.spr stays overhead (z >= 110.0),
+        //    while paired house072\4.spr stays on its base wall depth plane (z < 10.0).
+        if let Some(xy) = load_map_bios(78, 93, 106, 98, 107) {
+            let mut xy_base: HashMap<(&str, (i32, i32), (i32, i32)), f32> = HashMap::new();
+            for es in xy.region_bios.values() {
+                for b in es {
+                    if !b.is_above {
+                        xy_base
+                            .entry((b.name.as_str(), b.op1, b.op2))
+                            .and_modify(|f| *f = f.min(b.cur_foot))
+                            .or_insert(b.cur_foot);
+                    }
+                }
+            }
+            let mut checked_arch = false;
+            let mut checked_house = false;
+            for es in xy.region_bios.values() {
+                for b in es {
+                    if !b.is_above {
+                        continue;
+                    }
+                    let z = resolve_above_bio_z(&b.name, b.op1, b.op2, b.order, b.base_foot, &xy_base);
+                    if b.name.contains("b013_v2_top") {
+                        assert!(z >= 110.0, "unpaired archway {} must stay overhead, got {z}", b.name);
+                        checked_arch = true;
+                    } else if b.name.contains("house072") && b.name.contains("4.spr") {
+                        assert!(z < 10.0, "paired house072/4.spr must sort with base wall, got {z}");
+                        checked_house = true;
+                    }
+                }
+            }
+            assert!(checked_arch, "should have verified Tương Dương b013_v2_top.spr");
+            assert!(checked_house, "should have verified Tương Dương house072/4.spr");
+        }
+    }
 }
 
 pub fn stream(
@@ -1857,5 +2075,50 @@ pub fn stream(
         let path = region_file(&dir, k.0, k.1);
         let task = AsyncComputeTaskPool::get().spawn(async move { prepare(&files, &path) });
         view.pending.insert(k, task);
+    }
+}
+
+#[cfg(test)]
+mod xiangyang_ground_tests {
+    use super::*;
+
+    #[test]
+    fn ground_coverage_preserves_large_tiles_and_fills_implicit_holes() {
+        let mut canvas = vec![0; (REGION_W * REGION_H * 4) as usize];
+        let large = [40, 80, 120, 255].repeat(128 * 128);
+        blit(&mut canvas, &large, 128, 128, 0, 0);
+        let pixel = |buf: &[u8], x: usize, y: usize| {
+            let i = (y * REGION_W as usize + x) * 4;
+            <[u8; 4]>::try_from(&buf[i..i + 4]).unwrap()
+        };
+        assert!(repair_ground_coverage(&mut canvas).is_empty());
+        assert_eq!(pixel(&canvas, 100, 100), [40, 80, 120, 255]);
+        assert_eq!(pixel(&canvas, 500, 500), [40, 80, 120, 255]);
+        // A partially painted cell must retain its existing pixels.
+        let i = (10 * REGION_W as usize + 10) * 4;
+        canvas[i..i + 4].fill(0);
+        canvas[0..4].copy_from_slice(&[1, 2, 3, 255]);
+        assert!(repair_ground_coverage(&mut canvas).is_empty());
+        assert_eq!(pixel(&canvas, 0, 0), [1, 2, 3, 255]);
+        assert_ne!(pixel(&canvas, 10, 10)[3], 0);
+
+        let mut empty = vec![0; (REGION_W * REGION_H * 4) as usize];
+        assert_eq!(repair_ground_coverage(&mut empty).len(), 64);
+    }
+
+    #[test]
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    fn xiangyang_ground_regions_use_real_tiles_645() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        let files = Files::scan_with_pak(&root, None);
+        let dir = map_dir(&files, 78).expect("map Tương Dương");
+        for (x, y) in [(82, 97), (85, 97), (90, 97), (82, 110), (81, 108)] {
+            let bytes = files.read_map_file(&region_file(&dir, x, y)).expect("vùng map");
+            let (pixels, missing) = render_region_with_missing(&files, &bytes).expect("nền map");
+            let black = pixels.chunks_exact(4).filter(|p| p[..3] == [0, 0, 0]).count();
+            eprintln!("region {x}/{y}: missing={:?} black={black}", missing.len());
+            assert!(missing.is_empty(), "vùng {x}/{y}: thiếu tile {missing:?}");
+            assert!(black < (REGION_W * REGION_H / 100) as usize, "vùng {x}/{y}: {black} điểm đen");
+        }
     }
 }
