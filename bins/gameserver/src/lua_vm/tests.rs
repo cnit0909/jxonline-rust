@@ -499,7 +499,7 @@ fn sandbox_rejects_precompiled_bytecode() {
     )
     .unwrap();
     let root = DataRoot::open(&dir).unwrap();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut pv = ScriptPlayerView {
         name: "Tester".into(),
         team: Default::default(),
