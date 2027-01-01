@@ -445,6 +445,7 @@ impl ShopCatalog {
                                 magic_times: pot.effects.iter().map(|&(_, _, t)| t).collect(),
                                 icon: pot.icon.clone(),
                                 name: name.clone(),
+                                forbit_sell: false,
                             };
                             entries.push(ShopEntryView {
                                 buy_key,
@@ -507,6 +508,7 @@ impl ShopCatalog {
                                     magic_times: Vec::new(),
                                     icon: tpl.icon.clone(),
                                     name: name.clone(),
+                                    forbit_sell: false,
                                 };
                                 entries.push(ShopEntryView {
                                     buy_key,
@@ -572,6 +574,7 @@ impl ShopCatalog {
                                 magic_times: Vec::new(),
                                 icon: icon.clone(),
                                 name: name.clone(),
+                                forbit_sell: false,
                             };
                             entries.push(ShopEntryView {
                                 buy_key,
@@ -634,6 +637,7 @@ impl ShopCatalog {
                                 magic_times: Vec::new(),
                                 icon: icon.clone(),
                                 name: name.clone(),
+                                forbit_sell: false,
                             };
                             entries.push(ShopEntryView {
                                 buy_key,
@@ -758,7 +762,7 @@ impl ShopConfirmState {
             ShopConfirmAction::Sell(uid) => {
                 let quote = self.sale_quote.as_ref()?;
                 let current = inv.bag.iter().find(|i| i.uid == *uid)?;
-                if !current.is_sellable() || current.quality >= 2 || current.count.max(1) != self.max_qty
+                if !current.is_sellable() || current.count.max(1) != self.max_qty
                     || current.name != self.name || current.sell_price() != quote.sell_price()
                     || qty > current.count || (qty != self.max_qty && !sell_quantity_supported) { return None; }
                 Some(if qty == self.max_qty { format!("sell {uid}") } else { format!("sell {uid} {qty}") })

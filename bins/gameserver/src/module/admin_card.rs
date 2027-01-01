@@ -407,6 +407,7 @@ pub(crate) fn issue(role: &mut Role, world: &World, account: &str) -> bool {
             base_price: 0,
             magic: Vec::new(),
             ma_levels: [0; 6],
+            forbit_sell: false,
         });
     match role.stats.add_to_bag(card) {
         Ok((tab, _, _)) => {
@@ -1297,6 +1298,7 @@ fn handle_test_tool(world: &World, call: &Call) -> String {
                     base_price: 0,
                     magic: Vec::new(),
                     magic_times: Vec::new(),
+                    forbit_sell: false,
                 });
             item.price = 0;
             if role.stats.add_to_bag(item).is_err() {

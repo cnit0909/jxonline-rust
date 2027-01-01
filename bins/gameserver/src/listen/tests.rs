@@ -690,6 +690,7 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         base_price: 0,
         magic: vec![MagicLine { attr_id: 85, val: 25, param3: 0 }],
         magic_times: Vec::new(),
+        forbit_sell: false,
     }).unwrap();
     role.stats.equip_from_bag(10, &tables).unwrap();
     assert_eq!(role.stats.life_max, base_hp + 25);
@@ -795,6 +796,7 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
             MagicLine { attr_id: 85, val: 20, param3: 0 },
         ],
         magic_times: Vec::new(),
+        forbit_sell: false,
     };
     role.stats.add_to_bag(horse).unwrap();
     role.stats.equip_from_bag(198, &tables).unwrap();
@@ -1782,6 +1784,7 @@ fn quickbar_supports_magicscript_rejects_invalid_and_duplicates_and_swaps_or_cle
             base_price: tpl_ok.price,
             magic: Vec::new(),
             magic_times: Vec::new(),
+            forbit_sell: false,
         };
         role.stats.add_to_bag(make_stack(9001, 2)).unwrap();
         role.stats.add_to_bag(make_stack(9002, 1)).unwrap();
@@ -5519,6 +5522,7 @@ fn test_skill_40_ground_cast_dashes_without_target() {
         icon: String::new(),
         magic: Vec::new(),
         magic_times: Vec::new(),
+        forbit_sell: false,
     };
     {
         let mut accounts = world.accounts.lock().unwrap();
@@ -5842,6 +5846,7 @@ fn test_pvp_skill_323_many_attack_schedules_five_child_strikes() {
             icon: String::new(),
             magic: Vec::new(),
             magic_times: Vec::new(),
+            forbit_sell: false,
         });
         role.stats.skills.push(crate::player::PlayerSkill { id: 323, level: 1, exp: 0 });
     }
@@ -6375,6 +6380,137 @@ fn shop_sell_475_partial_stack_validation_and_rounding() {
         assert_eq!(role.stats.cash, 232);
         assert!(role.stats.bag.is_empty());
     }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn shop_sell_follows_forbititem_forbitsell() {
+    let Some(world) = world_with_role("acc_sell_forbit") else { return };
+    let mut acct = Some("acc_sell_forbit".to_string());
+
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc_sell_forbit").unwrap().role.as_mut().unwrap();
+        let mut out = String::new();
+        emit_script_outcome(
+            String::new(),
+            ScriptOutcome {
+                open_shop: Some(7),
+                ..Default::default()
+            },
+            role,
+            &world.player_tables,
+            &world.root,
+            &world.modules,
+            &world.item_catalog,
+            &world.next_uid,
+            &mut out,
+        );
+        role.stats.cash = 0;
+        role.stats.set_fight_state(0);
+        role.stats.bag.clear();
+
+        let (portal, _) = world
+            .item_catalog
+            .make_good_instance(446, 301)
+            .expect("Thổ Địa Phù goods 446");
+        assert_eq!(portal.price, 500);
+        assert!(!portal.forbit_sell);
+        role.stats.bag.push(portal);
+
+        let gold = world
+            .item_catalog
+            .make_gold_equip_by_id(1, 302, 1)
+            .expect("Hoàng Kim 1");
+        assert_eq!(gold.quality, 2);
+        role.stats.bag.push(gold);
+
+        let mut purple = crate::item::ItemInstance {
+            uid: 303,
+            name: "Đồ tím".into(),
+            genre: 0,
+            quality: 3,
+            price: 400,
+            ..Default::default()
+        };
+        world.item_catalog.stamp_forbit_sell(&mut purple);
+        assert!(!purple.forbit_sell, "đồ tím SHXT không bị ForbitSell");
+        role.stats.bag.push(purple);
+
+        let mut quest = crate::item::ItemInstance {
+            uid: 304,
+            name: "Nhiệm vụ".into(),
+            genre: crate::item::ITEM_GENRE_QUEST,
+            price: 100,
+            ..Default::default()
+        };
+        world.item_catalog.stamp_forbit_sell(&mut quest);
+        role.stats.bag.push(quest);
+
+        let mut forbidden = crate::item::ItemInstance {
+            uid: 305,
+            name: "Cấm bán".into(),
+            genre: crate::item::ITEM_GENRE_MAGIC,
+            detail: 1,
+            particular: 2279,
+            quality: 0,
+            level: 1,
+            price: 100,
+            ..Default::default()
+        };
+        world.item_catalog.stamp_forbit_sell(&mut forbidden);
+        assert!(forbidden.forbit_sell);
+        role.stats.bag.push(forbidden);
+
+        let mut bot_portal = world
+            .item_catalog
+            .make_good_instance(446, 306)
+            .expect("phù bot")
+            .0;
+        bot_portal.price = 0;
+        role.stats.bag.push(bot_portal);
+
+        let mut bot_card = crate::module::simbot::bot_card::make_bot_card(&world);
+        bot_card.uid = 307;
+        role.stats.bag.push(bot_card);
+    }
+
+    let reply = command("sell 301", &mut acct, 1, &world);
+    assert!(reply.contains("ok sell 301\n"), "Thổ Địa Phù phải bán được, reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell_forbit").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 125);
+    }
+
+    let gold_price = {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell_forbit").unwrap().role.as_ref().unwrap();
+        role.stats.bag.iter().find(|i| i.uid == 302).unwrap().sell_price()
+    };
+    let reply = command("sell 302", &mut acct, 1, &world);
+    assert!(reply.contains("ok sell 302\n"), "Hoàng Kim ForbitSell=0 phải bán được, reply={reply}");
+    {
+        let accounts = world.accounts.lock().unwrap();
+        let role = accounts.get("acc_sell_forbit").unwrap().role.as_ref().unwrap();
+        assert_eq!(role.stats.cash, 125 + gold_price);
+    }
+
+    let reply = command("sell 303", &mut acct, 1, &world);
+    assert!(reply.contains("ok sell 303\n"), "đồ tím phải bán được, reply={reply}");
+
+    let reply = command("sell 304", &mut acct, 1, &world);
+    assert!(reply.contains("ok sell fail"), "genre 4 không bán, reply={reply}");
+    assert!(reply.contains("nhiệm vụ"), "reply={reply}");
+
+    let reply = command("sell 305", &mut acct, 1, &world);
+    assert!(reply.contains("ok sell fail"), "ForbitSell không bán, reply={reply}");
+
+    let reply = command("sell 306", &mut acct, 1, &world);
+    assert!(reply.contains("cố định"), "phù bot price=0 không bán, reply={reply}");
+
+    let reply = command("sell 307", &mut acct, 1, &world);
+    assert!(reply.contains("cố định"), "Thẻ Simbot không bán, reply={reply}");
 }
 
 #[test]

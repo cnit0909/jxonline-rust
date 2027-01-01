@@ -252,6 +252,7 @@ fn tay_tuy_dao_full_lifecycle_and_mission10_cave_scenario_846() {
             icon: String::new(),
             magic: vec![crate::item::MagicLine { attr_id: 85, val: 200, param3: 0 }],
             magic_times: Vec::new(),
+            forbit_sell: false,
         };
         r.stats.equipped[2] = Some(blade);
         r.stats.recalc_equip_bonuses(&world.player_tables);

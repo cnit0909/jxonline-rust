@@ -2692,6 +2692,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                     magic_level_sum: 0,
                     magic: extra_lines,
                     magic_times: Vec::new(),
+                    forbit_sell: false,
                 });
             }
             crate::listen::Role {
@@ -3404,6 +3405,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                     magic_level_sum: 0,
                     magic: extra_lines,
                     magic_times: Vec::new(),
+                    forbit_sell: false,
                 });
             }
             crate::listen::Role {

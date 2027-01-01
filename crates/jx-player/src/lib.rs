@@ -3614,6 +3614,7 @@ impl CharacterStats {
                 magic_level_sum: 0,
                 magic: Vec::new(),
                 magic_times: Vec::new(),
+                forbit_sell: false,
             });
         }
     }
