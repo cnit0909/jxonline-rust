@@ -129,7 +129,7 @@ impl Default for SimbotConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            data_dir: PathBuf::from("data/simbot"),
+            data_dir: PathBuf::from("config/simbot"),
             target_online: 150,
             online_min: 40,
             online_max: 300,
@@ -653,7 +653,7 @@ mod tests {
     #[test]
     fn example_config_file_parses_and_validates() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../data/simbot/config.example.json");
+            .join("../../config/simbot/config.example.json");
         let cfg = SimbotConfig::load_from_path(&path).unwrap();
         assert!(!cfg.enabled);
         assert!(!cfg.llm.enabled);
