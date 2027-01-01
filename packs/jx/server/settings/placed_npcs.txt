@@ -67,3 +67,5 @@ Map	Template	Level	Kind	CellX	CellY	Name	Script
 92	717	55	0	1944	3214	Tiêu Vô Thường	\script\task\newtask\master\xiepai\chien_dau_tieu_vo_thuong.lua
 40	721	65	0	1688	3032	Đồ Đại nhân	\script\task\newtask\master\xiepai\chien_dau_do_don_dai_nhan.lua
 94	694	80	0	1551	3149	Liêu Định	\script\task\newtask\master\xiepai\chien_dau_lieu_dinh.lua
+175	306	1	3	1641	3191	Bất Tỉnh Nhân Sĩ	\script\giang_nam_khu\tay_son_thon\npc\npc_buxingrenshi.lua
+175	242	1	3	1716	3124	Tây Sơn Tiểu Nhị	\script\giang_nam_khu\tay_son_thon\npc\npc_xishanxiaoer.lua

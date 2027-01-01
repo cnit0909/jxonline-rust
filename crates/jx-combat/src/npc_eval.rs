@@ -2,11 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
-use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
-use jx_data::DataRoot;
 use jx_lua::vm::MiniLua;
+use jx_lua::ScriptSource;
 
 #[derive(Clone, Copy, Debug)]
 pub struct NpcFormulaParams {
@@ -106,11 +105,11 @@ pub struct NpcComputedStats {
     pub poison_res: i32,
 }
 
-type EvalCacheKey = (Vec<PathBuf>, String, i32, i32, [u64; 24], NpcLevelDataParams);
+type EvalCacheKey = (u64, String, i32, i32, [u64; 24], NpcLevelDataParams);
 
 /// Evaluates `NpcS.txt` level formulas via `\script\npclevelscript\*.lua` (cached per script and globally by inputs).
-pub struct NpcLevelScriptEvaluator<'a> {
-    root: &'a DataRoot,
+pub struct NpcLevelScriptEvaluator<'a, S: ScriptSource + ?Sized> {
+    root: &'a S,
     states: HashMap<String, Option<MiniLua>>,
 }
 
@@ -138,8 +137,8 @@ fn extract_include_paths(code: &str) -> Vec<String> {
     out
 }
 
-impl<'a> NpcLevelScriptEvaluator<'a> {
-    pub fn new(root: &'a DataRoot) -> Self {
+impl<'a, S: ScriptSource + ?Sized> NpcLevelScriptEvaluator<'a, S> {
+    pub fn new(root: &'a S) -> Self {
         Self {
             root,
             states: HashMap::new(),
@@ -180,7 +179,7 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
         let lv = level.max(1);
         let key = script_vpath.trim().replace('/', "\\").to_ascii_lowercase();
         let cache_key = (
-            self.root.folders().map(|dir| dir.to_path_buf()).collect(),
+            self.root.cache_scope(),
             key.clone(),
             series,
             lv,
@@ -245,7 +244,7 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
     }
 
     fn load_level_script(&self, vpath: &str) -> Option<MiniLua> {
-        let code = self.root.read_text(vpath).ok()?;
+        let code = self.root.read_script(vpath)?;
         let st = MiniLua::new()?;
         let _ = st.exec_raw("include_noop", "function Include() end");
         let mut visited = HashSet::new();
@@ -256,7 +255,7 @@ impl<'a> NpcLevelScriptEvaluator<'a> {
             if !visited.insert(k) {
                 continue;
             }
-            if let Ok(inc_code) = self.root.read_text(&inc) {
+            if let Some(inc_code) = self.root.read_script(&inc) {
                 for nested in extract_include_paths(&inc_code) {
                     stack.push(nested);
                 }

@@ -4,7 +4,7 @@ pub mod lookup;
 pub mod npc_eval;
 
 use std::collections::HashMap;
-use jx_data::{DataRoot, TabFile};
+use jx_lua::ScriptSource;
 use crate::lookup::{CellKey, Lookup};
 use crate::npc_eval::{NpcFormulaParams, NpcLevelDataParams, NpcLevelScriptEvaluator};
 
@@ -35,36 +35,6 @@ pub struct NpcGoldTemplateTable {
 }
 
 impl NpcGoldTemplateTable {
-    pub fn load(root: &DataRoot) -> Self {
-        let Ok(txt) = root.read_text(r"\settings\npc\NpcGoldTemplate.txt") else {
-            return Self::default();
-        };
-        let tab = TabFile::parse(&txt);
-        let mut rows = Vec::with_capacity(tab.data_rows());
-        for row in 2..=tab.height() {
-            let label = tab.get(row, "类型").unwrap_or("").trim();
-            if label.is_empty() {
-                continue;
-            }
-            rows.push(NpcGoldTemplate {
-                exp_mul: tab.get_int(row, "Exp", 1).max(1),
-                life_mul: tab.get_int(row, "Life", 1).max(1),
-                ar_mul: tab.get_int(row, "AttackRating", 1).max(1),
-                def_mul: tab.get_int(row, "Defense", 1).max(1),
-                min_dmg_mul: tab.get_int(row, "MinDamage", 1).max(1),
-                max_dmg_mul: tab.get_int(row, "MaxDamage", 1).max(1),
-                walk_speed_add: tab.get_int(row, "WalkSpeed", 0),
-                fire_res: tab.get_int(row, "FireResist", 0),
-                cold_res: tab.get_int(row, "ColdResist", 0),
-                light_res: tab.get_int(row, "LightingResist", 0),
-                poison_res: tab.get_int(row, "PoisonResist", 0),
-                phys_res: tab.get_int(row, "PhycicsResist", 0),
-                treasure: tab.get_int(row, "Treasure", 0),
-            });
-        }
-        Self { rows }
-    }
-
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
@@ -126,12 +96,6 @@ pub struct NpcTemplateTable {
     pub rows: Vec<NpcTemplate>,
 }
 
-fn col_f64(tab: &TabFile, row: usize, col: &str, default: f64) -> f64 {
-    tab.get(row, col)
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(default)
-}
-
 /// Ten elemental base damage columns from `NpcS.txt` copied by `KNpc::LoadDataFromTemplate` (`0x0809ffe0`).
 /// Channel order: `[0] = Physical, [1] = Poison, [2] = Cold, [3] = Fire, [4] = Lightning`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,28 +104,11 @@ pub struct NpcBaseElemDamage {
     pub magic_base: [(i32, i32); 5],
 }
 
-fn parse_pipe_range(raw: &str) -> (i32, i32) {
-    let s = raw.trim();
-    if s.is_empty() {
-        return (0, 0);
-    }
-    let mut it = s.split('|');
-    let lo = it
-        .next()
-        .and_then(|v| v.trim().parse::<i32>().ok())
-        .unwrap_or(0);
-    let hi = it
-        .next()
-        .and_then(|v| v.trim().parse::<i32>().ok())
-        .unwrap_or(lo);
-    if hi < lo { (lo, lo) } else { (lo, hi) }
-}
-
 /// Applies an NPC's `PasstSkillId` / `PasstSkillLevel` passive attributes onto its stats.
 /// Skips post-SHXT passive skills (outside the SHXT skill cap).
-pub fn apply_npc_passive_skill(
+pub fn apply_npc_passive_skill<S: ScriptSource + ?Sized>(
     npc: &mut NpcInstance,
-    root: &jx_data::DataRoot,
+    root: &S,
     tables: &jx_player::PlayerTables,
 ) {
     let (sid, lv) = npc.passive_skill;
@@ -242,187 +189,6 @@ pub fn eval_pipe_level_expr(raw: &str, npc_level: i32, default: i32) -> i32 {
 }
 
 impl NpcTemplateTable {
-    pub fn load(root: &DataRoot) -> Self {
-        let Ok(txt) = root.read_text(r"\settings\NpcS.txt") else {
-            return Self::default();
-        };
-        let tab = TabFile::parse(&txt);
-        let mut rows = Vec::with_capacity(tab.data_rows());
-        for row in 2..=tab.height() {
-            let kind = tab.get_int(row, "Kind", 0) as i16;
-            let series = tab.get_int(row, "Series", 0);
-            let level_script = tab.get(row, "LevelScript").unwrap_or("").trim().to_string();
-            let walk_speed = tab.get_int(row, "WalkSpeed", 4);
-            let run_speed = tab.get_int(row, "RunSpeed", 10);
-            let raw_attack_frame = tab.get_int(row, "AttackSpeed", 20);
-            let attack_frame = if raw_attack_frame > 0 {
-                raw_attack_frame as u64
-            } else {
-                20
-            };
-            let raw_cast_frame = tab.get_int(row, "CastSpeed", 20);
-            let cast_frame = if raw_cast_frame > 0 {
-                raw_cast_frame as u64
-            } else {
-                20
-            };
-            let vision_radius = tab.get_int(row, "VisionRadius", 400);
-            let active_radius = tab.get_int(row, "ActiveRadius", 700);
-            let ai_mode = parse_pipe_base_int(tab.get(row, "AIMode").unwrap_or(""), 4);
-            let ai_params = [
-                parse_pipe_base_int(tab.get(row, "AIParam1").unwrap_or(""), 0),
-                parse_pipe_base_int(tab.get(row, "AIParam2").unwrap_or(""), 0),
-                parse_pipe_base_int(tab.get(row, "AIParam3").unwrap_or(""), 0),
-                parse_pipe_base_int(tab.get(row, "AIParam4").unwrap_or(""), 0),
-                parse_pipe_base_int(tab.get(row, "AIParam5").unwrap_or(""), 0),
-                parse_pipe_base_int(tab.get(row, "AIParam6").unwrap_or(""), 0),
-                parse_pipe_base_int(tab.get(row, "AIParam7").unwrap_or(""), 0),
-                parse_pipe_base_int(tab.get(row, "AIParam8").unwrap_or(""), 0),
-                parse_pipe_base_int(tab.get(row, "AIParam9").unwrap_or(""), 0),
-            ];
-            let ai_max_time = tab.get_int(row, "AIMaxTime", 25).clamp(0, 255) as u8;
-            let skill_cols = [
-                ("Skill1", "Level1"),
-                ("Skill2", "Level2"),
-                ("Skill3", "Level3"),
-                ("Skill4", "Level4"),
-            ];
-            let mut skills = [(0u16, 0i32); 4];
-            let mut skill_level_exprs = [String::new(), String::new(), String::new(), String::new()];
-            for (idx, (sk_col, lv_col)) in skill_cols.iter().enumerate() {
-                let id = parse_pipe_base_int(tab.get(row, sk_col).unwrap_or(""), 0);
-                let lv_expr = tab.get(row, lv_col).unwrap_or("").trim().to_string();
-                if (1..2000).contains(&id) {
-                    let base_lv = parse_pipe_base_int(&lv_expr, 1).max(0);
-                    skills[idx] = (id as u16, base_lv);
-                }
-                skill_level_exprs[idx] = lv_expr;
-            }
-            let aura_id = tab.get_int(row, "AuraSkillId", 0);
-            let aura_skill = if aura_id > 0 {
-                let lv = parse_pipe_base_int(tab.get(row, "AuraSkillLevel").unwrap_or(""), 0).max(0);
-                (aura_id as u16, lv)
-            } else {
-                (0, 0)
-            };
-            let passive_id = tab.get_int(row, "PasstSkillId", 0);
-            let passive_skill = if passive_id > 0 {
-                let lv = parse_pipe_base_int(tab.get(row, "PasstSkillLevel").unwrap_or(""), 0).max(0);
-                (passive_id as u16, lv)
-            } else {
-                (0, 0)
-            };
-            let range_col = |col: &str| parse_pipe_range(tab.get(row, col).unwrap_or(""));
-            let base_elem_damage = NpcBaseElemDamage {
-                damage_base: [
-                    range_col("PhysicalDamageBase"),
-                    range_col("PoisonDamageBase"),
-                    range_col("ColdDamageBase"),
-                    range_col("FireDamageBase"),
-                    range_col("LightingDamageBase"),
-                ],
-                magic_base: [
-                    range_col("PhysicalMagicBase"),
-                    range_col("PoisonMagicBase"),
-                    range_col("ColdMagicBase"),
-                    range_col("FireMagicBase"),
-                    range_col("LightingMagicBase"),
-                ],
-            };
-            let revive_frame = tab.get_int(row, "ReviveFrame", 0);
-            let drop_rate_file = tab.get(row, "DropRateFile").unwrap_or("").trim().to_string();
-            let treasure = tab.get_int(row, "Treasure", 0);
-            let has_drops = !drop_rate_file.is_empty() && treasure > 0;
-            let revive_ticks = if revive_frame > 0 {
-                (revive_frame as u64).max(180)
-            } else if walk_speed == 0 {
-                // Training dummies (ReviveFrame=0, static) respawn quickly for Võ Sư quest
-                27
-            } else {
-                360
-            };
-            let params = NpcFormulaParams {
-                exp_param: col_f64(&tab, row, "ExpParam", 100.0),
-                exp_p1: col_f64(&tab, row, "ExpParam1", 0.0),
-                exp_p2: col_f64(&tab, row, "ExpParam2", 0.0),
-                exp_p3: col_f64(&tab, row, "ExpParam3", 0.0),
-                life_param: col_f64(&tab, row, "LifeParam", 100.0),
-                life_p1: col_f64(&tab, row, "LifeParam1", 0.0),
-                life_p2: col_f64(&tab, row, "LifeParam2", 0.0),
-                life_p3: col_f64(&tab, row, "LifeParam3", 100.0),
-                ar_param: col_f64(&tab, row, "ARParam", 100.0),
-                ar_p1: col_f64(&tab, row, "ARParam1", 0.0),
-                ar_p2: col_f64(&tab, row, "ARParam2", 0.0),
-                ar_p3: col_f64(&tab, row, "ARParam3", 10.0),
-                def_param: col_f64(&tab, row, "DefenseParam", 100.0),
-                def_p1: col_f64(&tab, row, "DefenseParam1", 0.0),
-                def_p2: col_f64(&tab, row, "DefenseParam2", 0.0),
-                def_p3: col_f64(&tab, row, "DefenseParam3", 0.0),
-                min_dmg_param: col_f64(&tab, row, "MinDamageParam", 100.0),
-                min_dmg_p1: col_f64(&tab, row, "MinDamageParam1", 0.0),
-                min_dmg_p2: col_f64(&tab, row, "MinDamageParam2", 0.0),
-                min_dmg_p3: col_f64(&tab, row, "MinDamageParam3", 0.0),
-                max_dmg_param: col_f64(&tab, row, "MaxDamageParam", 100.0),
-                max_dmg_p1: col_f64(&tab, row, "MaxDamageParam1", 0.0),
-                max_dmg_p2: col_f64(&tab, row, "MaxDamageParam2", 0.0),
-                max_dmg_p3: col_f64(&tab, row, "MaxDamageParam3", 0.0),
-            };
-            let col_param = |col: &str| -> String {
-                let s = tab.get(row, col).unwrap_or("").trim();
-                if s.is_empty() { "0|0".to_string() } else { s.to_string() }
-            };
-            let level_data = NpcLevelDataParams {
-                life_replenish: col_param("LifeReplenish"),
-                fire_resist: col_param("FireResist"),
-                cold_resist: col_param("ColdResist"),
-                light_resist: col_param("LightResist"),
-                poison_resist: col_param("PoisonResist"),
-                physics_resist: col_param("PhysicsResist"),
-            };
-            let raw_hurt_frame = tab.get_int(row, "HurtFrame", 10);
-            let hurt_frame = if raw_hurt_frame > 0 { raw_hurt_frame } else { 10 };
-            let hit_recover = tab.get_int(row, "HitRecover", 0);
-            let phys_res_max = tab.get_int(row, "PhysicsResistMax", 0);
-            let fire_res_max = tab.get_int(row, "FireResistMax", 0);
-            let cold_res_max = tab.get_int(row, "ColdResistMax", 0);
-            let light_res_max = tab.get_int(row, "LightResistMax", 0);
-            let poison_res_max = tab.get_int(row, "PoisonResistMax", 0);
-            rows.push(NpcTemplate {
-                kind,
-                series,
-                level_script,
-                params,
-                level_data,
-                walk_speed,
-                run_speed,
-                attack_frame,
-                cast_frame,
-                hurt_frame,
-                hit_recover,
-                phys_res_max,
-                fire_res_max,
-                cold_res_max,
-                light_res_max,
-                poison_res_max,
-                vision_radius,
-                active_radius,
-                ai_mode,
-                ai_params,
-                ai_max_time,
-                skills,
-                skill_level_exprs,
-                aura_skill,
-                passive_skill,
-                base_elem_damage,
-                revive_ticks,
-                has_drops,
-                drop_rate_file,
-                treasure,
-            });
-        }
-        Self { rows }
-    }
-
     pub fn get(&self, template_id: i32) -> Option<&NpcTemplate> {
         usize::try_from(template_id).ok().and_then(|idx| self.rows.get(idx))
     }
@@ -691,8 +457,9 @@ impl CombatStatus {
         ids
     }
 
-    /// Unified `KNpc::ReceiveDamage` poison mixing (`KNpc.cpp:2413-2435`).
+    /// Unified `KNpc::ReceiveDamage` (`0x080a1ff3..0x080a2010`) + `KNpc::AddPoisonState` (`0x08091c10`).
     /// `extra_reduce_pct` is the player's equipment `poison_reduce` (0 for NPCs).
+    /// Applies poison time reduce ONLY to `t2` of the incoming hit before mixing into `(d1, t1, c1)`.
     pub fn apply_poison_mix(
         &mut self,
         now: u64,
@@ -706,8 +473,12 @@ impl CombatStatus {
             return;
         }
         let iv = interval.max(1);
-        let t2 = (ticks as u64).saturating_mul(iv).max(iv);
-        let (final_d, raw_t, final_c) = if self.poison_ticks > 0 && self.poison_dmg > 0 {
+        let raw_t2 = (ticks as u64).saturating_mul(iv).max(iv);
+        // `KNpc::ReceiveDamage` (`0x080a1dd0`): curse and equipment/buff reduction sum into ONE stat,
+        // applied ONLY to the incoming hit's `t2` before `AddPoisonState` mixes it.
+        let total_reduce = self.poison_time_reduce_p(now) + extra_reduce_pct;
+        let t2 = apply_poison_or_stun_time_reduce(raw_t2, total_reduce).max(1);
+        let (final_d, final_t, final_c) = if self.poison_ticks > 0 && self.poison_dmg > 0 {
             let d1 = self.poison_dmg as u64;
             let c1 = (if self.poison_interval > 0 { self.poison_interval } else { iv }).clamp(1, 120);
             let t1 = (self.poison_ticks as u64).saturating_mul(c1).max(c1);
@@ -721,9 +492,6 @@ impl CombatStatus {
         } else {
             (dmg as u64, t2, iv)
         };
-        // `KNpc::ReceiveDamage` (`0x080a1dd0`): curse and equipment/buff reduction sum into ONE stat.
-        let total_reduce = self.poison_time_reduce_p(now) + extra_reduce_pct;
-        let final_t = apply_poison_or_stun_time_reduce(raw_t, total_reduce).max(1);
         self.poison_dmg = final_d.clamp(1, i32::MAX as u64) as i32;
         self.poison_ticks = final_t.div_ceil(final_c).clamp(1, 2000) as u16;
         self.poison_interval = final_c;
@@ -797,7 +565,7 @@ pub fn knockback_pos(
     atk_y: i32,
     dist: i32,
     world: i32,
-    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, grid2d::ObstacleGrid>,
 ) -> (i32, i32) {
     let dx = (src_x - atk_x) as f64;
     let dy = (src_y - atk_y) as f64;
@@ -888,6 +656,47 @@ pub fn apply_hit_element_effects(
     default_light_stun_frames: u64,
     seed: u64,
 ) {
+    apply_hit_element_effects_with_series_delta(
+        status,
+        now,
+        caster_acct,
+        eval,
+        elem,
+        skill_lv,
+        freeze_reduce_pct,
+        stun_reduce_pct,
+        poison_reduce_pct,
+        poison_dmg_reduce,
+        eq_poison_dmg,
+        0,
+        default_poison_ticks,
+        default_poison_interval,
+        default_light_stun_frames,
+        seed,
+    );
+}
+
+/// Same as `apply_hit_element_effects`, plus `series_delta` (`-seriesdamage_p` when countering)
+/// scaled onto poison DoT before `AddPoisonState` (`KNpc::ReceiveDamage`, `0x080a2018`).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_hit_element_effects_with_series_delta(
+    status: &mut CombatStatus,
+    now: u64,
+    caster_acct: &str,
+    eval: &jx_player::EvaluatedSkillDamage,
+    elem: Option<jx_player::SkillElement>,
+    skill_lv: i32,
+    freeze_reduce_pct: i32,
+    stun_reduce_pct: i32,
+    poison_reduce_pct: i32,
+    poison_dmg_reduce: i32,
+    eq_poison_dmg: i32,
+    series_delta: i32,
+    default_poison_ticks: u16,
+    default_poison_interval: u64,
+    default_light_stun_frames: u64,
+    seed: u64,
+) {
     // Cold slow: do not refresh while already slowed (`7hc7`, `0x08092810` / `0x080ae930`).
     if eval.slow_frames > 0 && now >= status.slow_until {
         let total_freeze_reduce = status.freeze_time_reduce_p(now) + freeze_reduce_pct;
@@ -900,6 +709,13 @@ pub fn apply_hit_element_effects(
     // Skill poison: only apply when the skill/hit actually carries `eval.poison_dmg > 0`.
     // Do not synthesize fallback poison damage from `skill_lv` when effect attributes are missing.
     let _ = (elem, skill_lv);
+    let scale_series = |d: i32| -> i32 {
+        if series_delta != 0 {
+            ((d as i64) * (100 - series_delta as i64) / 100).max(1) as i32
+        } else {
+            d
+        }
+    };
     if eval.poison_dmg > 0 {
         let ticks = if eval.poison_ticks > 0 {
             eval.poison_ticks as u16
@@ -911,12 +727,26 @@ pub fn apply_hit_element_effects(
         } else {
             default_poison_interval.max(1)
         };
-        status.apply_poison_mix(now, caster_acct, eval.poison_dmg, ticks, interval, poison_reduce_pct);
+        status.apply_poison_mix(
+            now,
+            caster_acct,
+            scale_series(eval.poison_dmg),
+            ticks,
+            interval,
+            poison_reduce_pct,
+        );
     }
     if eq_poison_dmg > 0 {
         let c2 = (10u64 * (100 - eval.poison_enh.clamp(0, 99)) as u64 / 100).max(1);
         let ticks = 60u64.div_ceil(c2).clamp(1, 2000) as u16;
-        status.apply_poison_mix(now, caster_acct, eq_poison_dmg, ticks, c2, poison_reduce_pct);
+        status.apply_poison_mix(
+            now,
+            caster_acct,
+            scale_series(eq_poison_dmg),
+            ticks,
+            c2,
+            poison_reduce_pct,
+        );
     }
     if poison_dmg_reduce > 0 {
         status.apply_poison_damage_reduce(poison_dmg_reduce);
@@ -1764,38 +1594,6 @@ impl NpcInstance {
     }
 }
 
-pub fn translate_npc_name_vi(root: &DataRoot, raw_name: &str) -> String {
-    let trimmed = raw_name.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let dict = load_npc_names_vi(root);
-    dict.get(trimmed).cloned().unwrap_or_else(|| trimmed.to_string())
-}
-
-pub fn load_npc_names_vi(root: &DataRoot) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    let Ok(txt) = root.read_text(r"\settings\vi_dict.tsv") else {
-        return out;
-    };
-    for raw in txt.lines() {
-        let line = raw.trim_end_matches('\r');
-        let mut cols = line.splitn(3, '\t');
-        let (Some(kind), Some(zh), Some(vi)) = (cols.next(), cols.next(), cols.next()) else {
-            continue;
-        };
-        if kind.trim() != "npc" {
-            continue;
-        }
-        let zh = zh.trim();
-        let vi = vi.trim();
-        if !zh.is_empty() && !vi.is_empty() {
-            out.insert(zh.to_string(), vi.to_string());
-        }
-    }
-    out
-}
-
 /// Evaluates `makeboss.lua`'s `Linear(level, param1, param2) = floor(param1 * level + param2)`
 /// for `Level1..4` expressions (`"slope|base"`, e.g. `"0|20"` -> `20`, `"0|35"` -> `35`).
 pub fn eval_linear_skill_level(raw: &str, npc_level: i32, default: i32) -> i32 {
@@ -1815,8 +1613,8 @@ pub fn eval_linear_skill_level(raw: &str, npc_level: i32, default: i32) -> i32 {
     (slope * npc_level.max(0) as f64 + base).floor() as i32
 }
 
-pub fn build_npc_from_template(
-    root: &DataRoot,
+pub fn build_npc_from_template<S: ScriptSource + ?Sized>(
+    root: &S,
     templates: &NpcTemplateTable,
     id: u32,
     world: i32,
@@ -2044,6 +1842,131 @@ pub fn damage_channels(eval: &jx_player::EvaluatedSkillDamage) -> [i32; 5] {
     ch
 }
 
+/// Shared pure input for the 5-channel damage mitigation pipeline used across
+/// PvE (Player→NPC), PvP (Player→Player), and NPC→Player.
+#[derive(Clone, Copy, Debug)]
+pub struct FiveChannelHitInput<'a> {
+    pub eval: &'a jx_player::EvaluatedSkillDamage,
+    /// Attacker's physical damage curse delta (`curse_phys_dmg_p`), applied to `ch[0]`.
+    pub attacker_phys_dmg_p: i32,
+    /// Attacker's series (`0..=4`), or `< 0` if neutral.
+    pub attacker_series: i32,
+    /// Defender's series (`0..=4`).
+    pub defender_series: i32,
+    /// Defender's current HP before this hit (used for `fatally_strike_p`).
+    pub defender_hp: i32,
+    /// Defender's `(base_res, max_res)` per channel `[phys, cold, light, fire, poison]`.
+    pub res_pairs: [(i32, i32); 5],
+    /// Defender's curse resistance delta per channel `[phys, cold, fire, light, poison]`.
+    pub res_deltas: [i32; 5],
+    /// Defender's elemental armor pools `[phys, cold, fire, light, poison]`.
+    pub armors: [i32; 5],
+    /// Minimum resistance floor (typically `MIN_RESIST_FLOOR`).
+    pub min_res_floor: i32,
+    /// Defender's `dynamic_magic_shield` pool (reduces non-poison channels proportionally).
+    pub dynamic_magic_shield: i32,
+    /// Effective deadly strike chance (%) for the physical channel (already includes curses).
+    pub deadly_pct: i32,
+    /// Effective fatally strike chance (%).
+    pub fatally_strike_pct: i32,
+    /// Defender's fatally strike resistance (%).
+    pub fatally_strike_res: i32,
+    /// RNG seed for deadly strike roll.
+    pub crit_seed: u64,
+    /// RNG seed for fatally strike roll.
+    pub fatal_seed: u64,
+}
+
+/// Output of `resolve_five_channel_hit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FiveChannelHitOutput {
+    /// Post-mitigation channels `[phys_after_crit, cold, fire, light, poison]`.
+    pub channels: [i32; 5],
+    pub crit: bool,
+    pub fatal: bool,
+    pub fatal_extra: i32,
+    /// Sum of the 5 channels plus `fatal_extra` (not clamped to 1).
+    pub total: i32,
+    /// `-series_damage_p` when attacker counters defender, otherwise `0`.
+    pub series_delta: i32,
+    /// True when any raw channel was `> 0`.
+    pub has_raw_dmg: bool,
+}
+
+/// Single pure 5-channel damage mitigation pipeline shared by PvE, PvP, and NPC→Player.
+pub fn resolve_five_channel_hit(input: FiveChannelHitInput<'_>) -> FiveChannelHitOutput {
+    use jx_player::SkillElement;
+    let series_delta = if input.eval.series_damage_p > 0
+        && jx_player::series_counters(input.attacker_series, input.defender_series)
+    {
+        -input.eval.series_damage_p
+    } else {
+        0
+    };
+    let mut ch = damage_channels(input.eval);
+    let has_raw_dmg = ch.iter().any(|&v| v > 0);
+    if input.attacker_phys_dmg_p != 0 && ch[0] > 0 {
+        ch[0] = (i64::from(ch[0]) * (100 + i64::from(input.attacker_phys_dmg_p)).max(0) / 100) as i32;
+    }
+    let total_non_poison = ch[0].saturating_add(ch[1]).saturating_add(ch[2]).saturating_add(ch[3]);
+    let mitigate = |amount: i32, idx: usize, elem: Option<SkillElement>| -> i32 {
+        if amount <= 0 {
+            return 0;
+        }
+        let amount = if elem == Some(SkillElement::Poison) {
+            amount
+        } else {
+            apply_dynamic_magic_shield(amount, input.dynamic_magic_shield, total_non_poison)
+        };
+        let res_idx = match idx {
+            0 => 0, // phys
+            1 => 1, // cold
+            2 => 3, // fire (`res_pairs` order is [phys, cold, light, fire, poison])
+            3 => 2, // light
+            _ => 4, // poison
+        };
+        let (base_res, max_res) = input.res_pairs[res_idx];
+        let after_res = mitigate_channel(
+            amount,
+            base_res,
+            input.res_deltas[idx],
+            series_delta,
+            input.min_res_floor,
+            max_res,
+        );
+        apply_elemental_armor(after_res, input.armors[idx]).0
+    };
+    let m_phys = mitigate(ch[0], 0, None);
+    let crit_phys = apply_deadly_strike(m_phys, input.deadly_pct, input.crit_seed);
+    let crit = crit_phys > m_phys;
+    let m_cold = mitigate(ch[1], 1, Some(SkillElement::Cold));
+    let m_fire = mitigate(ch[2], 2, Some(SkillElement::Fire));
+    let m_light = mitigate(ch[3], 3, Some(SkillElement::Light));
+    let m_poison = mitigate(ch[4], 4, Some(SkillElement::Poison));
+    let fatal_extra = apply_fatally_strike(
+        input.defender_hp,
+        input.fatally_strike_pct,
+        input.fatally_strike_res,
+        input.fatal_seed,
+    );
+    let channels = [crit_phys, m_cold, m_fire, m_light, m_poison];
+    let total = crit_phys
+        .saturating_add(m_cold)
+        .saturating_add(m_fire)
+        .saturating_add(m_light)
+        .saturating_add(m_poison)
+        .saturating_add(fatal_extra);
+    FiveChannelHitOutput {
+        channels,
+        crit,
+        fatal: fatal_extra > 0,
+        fatal_extra,
+        total,
+        series_delta,
+        has_raw_dmg,
+    }
+}
+
 /// Mirrors elemental armor absorption (`KNpc.cpp:2156-2225`, attrs `129..=133`):
 /// returns `(remaining_damage, remaining_armor)`.
 pub fn apply_elemental_armor(dmg: i32, armor_pool: i32) -> (i32, i32) {
@@ -2059,12 +1982,14 @@ pub fn apply_elemental_armor(dmg: i32, armor_pool: i32) -> (i32, i32) {
 }
 
 /// Element & crit/fatal metadata emitted alongside `hit` packets for floating damage styling.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HitResult {
     pub dmg: i32,
     pub elem: &'static str,
     pub crit: bool,
     pub fatal: bool,
+    /// Post-mitigation breakdown `[phys, cold, fire, light, poison]`.
+    pub channels: [i32; 5],
 }
 
 impl HitResult {
@@ -2078,8 +2003,79 @@ impl HitResult {
         }
     }
 
+    /// Picks the primary `elem=` label: prefers `eval_elem` when its channel dealt > 0,
+    /// otherwise selects the highest non-zero channel (falling back to `"phys"`).
+    pub fn dominant_elem(eval_elem: Option<jx_player::SkillElement>, channels: [i32; 5]) -> &'static str {
+        if let Some(e) = eval_elem {
+            let idx = match e {
+                jx_player::SkillElement::Cold => 1,
+                jx_player::SkillElement::Fire => 2,
+                jx_player::SkillElement::Light => 3,
+                jx_player::SkillElement::Poison => 4,
+            };
+            if channels[idx] > 0 {
+                return Self::elem_token(Some(e));
+            }
+        }
+        const NAMES: [&str; 5] = ["phys", "cold", "fire", "light", "poison"];
+        let mut best_idx = 0usize;
+        let mut best_val = channels[0];
+        for i in 1..5 {
+            if channels[i] > best_val {
+                best_val = channels[i];
+                best_idx = i;
+            }
+        }
+        NAMES[best_idx]
+    }
+
+    /// Scales raw post-resist channel values `[phys, cold, fire, light, poison]` to match
+    /// an overall scaled `total` (e.g. after PK `rate` and mana shield), preserving non-zero
+    /// channels cleanly and assigning any integer rounding remainder to the largest active channel.
+    pub fn scale_channels_for_display(raw: [i32; 5], total: i32) -> [i32; 5] {
+        let sum: i64 = raw.iter().map(|&v| i64::from(v.max(0))).sum();
+        if sum <= 0 || total <= 0 {
+            return [0; 5];
+        }
+        if sum == i64::from(total) {
+            return raw.map(|v| v.max(0));
+        }
+        let mut out = [0i32; 5];
+        let mut best_idx = 0usize;
+        let mut best_raw = 0i32;
+        let mut assigned = 0i32;
+        for i in 0..5 {
+            let v = raw[i].max(0);
+            if v > 0 {
+                if v > best_raw {
+                    best_raw = v;
+                    best_idx = i;
+                }
+                let scaled = ((i64::from(v) * i64::from(total)) / sum) as i32;
+                out[i] = scaled;
+                assigned += scaled;
+            }
+        }
+        let rem = total - assigned;
+        if rem != 0 && best_raw > 0 {
+            out[best_idx] = (out[best_idx] + rem).max(0);
+        }
+        out
+    }
+
     pub fn tokens(&self) -> String {
         let mut out = format!("elem={}", self.elem);
+        if self.channels.iter().filter(|&&v| v > 0).count() >= 2 {
+            const NAMES: [&str; 5] = ["phys", "cold", "fire", "light", "poison"];
+            for (&val, name) in self.channels.iter().zip(NAMES) {
+                if val > 0 {
+                    out.push(' ');
+                    out.push_str(name);
+                    out.push('=');
+                    out.push_str(&val.to_string());
+                }
+            }
+        }
         if self.crit {
             out.push_str(" crit");
         }
@@ -2117,59 +2113,96 @@ pub fn roll_stun_frames(pct: i32, base_frames: u64, seed: u64) -> u64 {
 
 pub use jx_player::damage_roll;
 
-pub const SKILL_CELL_SIZE: i32 = 32;
+/// 2D JX cell-grid collision and range helpers.
+pub mod grid2d {
+    pub const SKILL_CELL_SIZE: i32 = 32;
+    pub const REGION_W: i32 = 512;
+    pub const REGION_H: i32 = 1024;
+    const GRID_H: usize = 32;
 
-pub fn in_skill_cells(center: (i32, i32), target: (i32, i32), range: i32) -> bool {
-    let cell = |x: i32| x.div_euclid(SKILL_CELL_SIZE);
-    let range = range.max(0) as u32;
-    cell(center.0).abs_diff(cell(target.0)) < range
-        && cell(center.1).abs_diff(cell(target.1)) < range
-}
+    /// Packed 16x32 region obstacle grid (identical layout to `jx_data::Obstacles`).
+    pub type ObstacleGrid = Box<[u8; 16 * 32]>;
 
-/// KMissle::ProcessCollision uses GetNextNpcRound, except a direct hit
-/// with DmgRange=1 searches only the struck NPC's cell.
-pub fn in_missile_damage_cells(center: (i32, i32), target: (i32, i32), range: i32, direct: bool) -> bool {
-    if range < 1 {
-        return false;
+    pub fn locate_with_offset(x: i32, y: i32) -> ((i32, i32), usize, i32, i32) {
+        let (rx, ry) = (x.div_euclid(REGION_W), y.div_euclid(REGION_H));
+        let lx = x.rem_euclid(REGION_W);
+        let ly = y.rem_euclid(REGION_H);
+        let cx = (lx / SKILL_CELL_SIZE) as usize;
+        let cy = (ly / SKILL_CELL_SIZE) as usize;
+        ((rx, ry), cx * GRID_H + cy, lx % SKILL_CELL_SIZE, ly % SKILL_CELL_SIZE)
     }
-    if direct && range == 1 {
-        return in_skill_cells(center, target, 1);
-    }
-    let cell = |v: i32| i64::from(v.div_euclid(SKILL_CELL_SIZE));
-    let dx = cell(center.0) - cell(target.0);
-    let dy = cell(center.1) - cell(target.1);
-    dx * dx + dy * dy <= i64::from(range).pow(2)
-}
 
-/// Intersect the flight segment with the target cell and its surrounding cells.
-pub fn skill_cell_contact(start: (f64, f64), end: (f64, f64), target: (i32, i32), range: i32) -> Option<(f64, f64)> {
-    let size = f64::from(SKILL_CELL_SIZE);
-    let range = f64::from(range.saturating_sub(1).max(0));
-    let mut enter: f64 = 0.0;
-    let mut exit: f64 = 1.0;
-    for (from, to, coord) in [(start.0, end.0, target.0), (start.1, end.1, target.1)] {
-        let cell = f64::from(coord.div_euclid(SKILL_CELL_SIZE));
-        let low = (cell - range) * size;
-        let high = (cell + range + 1.0) * size;
-        let delta = to - from;
-        if delta == 0.0 {
-            if from < low || from >= high {
-                return None;
-            }
-        } else {
-            let a = (low - from) / delta;
-            let b = (high - from) / delta;
-            enter = enter.max(a.min(b));
-            exit = exit.min(a.max(b));
+    pub fn is_blocked_at(grid: &ObstacleGrid, cell: usize, dx: i32, dy: i32) -> bool {
+        let raw = grid.get(cell).copied().unwrap_or(1);
+        let mut kind = raw & 0x0f;
+        if kind == 0 {
+            return false;
         }
+        match (raw >> 4) & 0x0f {
+            2 if dx + dy > SKILL_CELL_SIZE => kind = 0,
+            3 if dx < dy => kind = 0,
+            4 if dx > dy => kind = 0,
+            5 if dx + dy < SKILL_CELL_SIZE => kind = 0,
+            _ => {}
+        }
+        kind != 0
     }
-    if enter > exit {
-        return None;
+
+    pub fn in_skill_cells(center: (i32, i32), target: (i32, i32), range: i32) -> bool {
+        let cell = |x: i32| x.div_euclid(SKILL_CELL_SIZE);
+        let range = range.max(0) as u32;
+        cell(center.0).abs_diff(cell(target.0)) < range
+            && cell(center.1).abs_diff(cell(target.1)) < range
     }
-    let point = (start.0 + (end.0 - start.0) * enter, start.1 + (end.1 - start.1) * enter);
-    (enter < exit || in_skill_cells(target, (point.0.floor() as i32, point.1.floor() as i32), range as i32 + 1))
-        .then_some(point)
+
+    /// KMissle::ProcessCollision uses GetNextNpcRound, except a direct hit
+    /// with DmgRange=1 searches only the struck NPC's cell.
+    pub fn in_missile_damage_cells(center: (i32, i32), target: (i32, i32), range: i32, direct: bool) -> bool {
+        if range < 1 {
+            return false;
+        }
+        if direct && range == 1 {
+            return in_skill_cells(center, target, 1);
+        }
+        let cell = |v: i32| i64::from(v.div_euclid(SKILL_CELL_SIZE));
+        let dx = cell(center.0) - cell(target.0);
+        let dy = cell(center.1) - cell(target.1);
+        dx * dx + dy * dy <= i64::from(range).pow(2)
+    }
+
+    /// Intersect the flight segment with the target cell and its surrounding cells.
+    pub fn skill_cell_contact(start: (f64, f64), end: (f64, f64), target: (i32, i32), range: i32) -> Option<(f64, f64)> {
+        let size = f64::from(SKILL_CELL_SIZE);
+        let range = f64::from(range.saturating_sub(1).max(0));
+        let mut enter: f64 = 0.0;
+        let mut exit: f64 = 1.0;
+        for (from, to, coord) in [(start.0, end.0, target.0), (start.1, end.1, target.1)] {
+            let cell = f64::from(coord.div_euclid(SKILL_CELL_SIZE));
+            let low = (cell - range) * size;
+            let high = (cell + range + 1.0) * size;
+            let delta = to - from;
+            if delta == 0.0 {
+                if from < low || from >= high {
+                    return None;
+                }
+            } else {
+                let a = (low - from) / delta;
+                let b = (high - from) / delta;
+                enter = enter.max(a.min(b));
+                exit = exit.min(a.max(b));
+            }
+        }
+        if enter > exit {
+            return None;
+        }
+        let point = (start.0 + (end.0 - start.0) * enter, start.1 + (end.1 - start.1) * enter);
+        (enter < exit || in_skill_cells(target, (point.0.floor() as i32, point.1.floor() as i32), range as i32 + 1))
+            .then_some(point)
+    }
+
 }
+
+pub use grid2d::{in_missile_damage_cells, in_skill_cells, skill_cell_contact, SKILL_CELL_SIZE};
 
 pub fn scene_dist(ax: i32, ay: i32, bx: i32, by: i32) -> f64 {
     let dx = (ax - bx) as f64;
@@ -2226,11 +2259,11 @@ mod skill_cell_tests {
     }
 }
 
-pub fn walkable(obstacles: &impl Lookup<CellKey, jx_data::Obstacles>, world: i32, x: i32, y: i32) -> bool {
-    let ((rx, ry), cell, dx, dy) = jx_data::locate_with_offset(x, y);
+pub fn walkable(obstacles: &impl Lookup<CellKey, grid2d::ObstacleGrid>, world: i32, x: i32, y: i32) -> bool {
+    let ((rx, ry), cell, dx, dy) = grid2d::locate_with_offset(x, y);
     obstacles
         .get(&(world, rx, ry))
-        .is_some_and(|g| !jx_data::is_blocked_at(g, cell, dx, dy))
+        .is_some_and(|g| !grid2d::is_blocked_at(g, cell, dx, dy))
 }
 
 pub fn step_toward(
@@ -2240,7 +2273,7 @@ pub fn step_toward(
     gy: i32,
     speed: i32,
     world: i32,
-    obstacles: &impl Lookup<CellKey, jx_data::Obstacles>,
+    obstacles: &impl Lookup<CellKey, grid2d::ObstacleGrid>,
     allow_unblock: bool,
 ) -> Option<(i32, i32)> {
     let dx = (gx - x) as f64;
@@ -2392,6 +2425,66 @@ pub struct PendingNpcSkillCast {
     pub uses_ar: bool,
     pub eval: jx_player::EvaluatedSkillDamage,
     pub seed: u64,
+}
+
+#[cfg(test)]
+mod five_channel_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_five_channel_hit_handles_order_shield_curse_and_crit() {
+        let eval = jx_player::EvaluatedSkillDamage {
+            phys_dmg: 100,
+            elem_channels: [0, 100, 100, 100, 100],
+            series_damage_p: 0,
+            ..Default::default()
+        };
+        // `res_pairs` order is [phys, cold, light, fire, poison].
+        // Give light 50% res and fire 10% res to verify indices are NOT swapped.
+        let out = resolve_five_channel_hit(FiveChannelHitInput {
+            eval: &eval,
+            attacker_phys_dmg_p: -20, // 100 -> 80 phys
+            attacker_series: 0,
+            defender_series: 1,
+            defender_hp: 1000,
+            res_pairs: [(0, 75), (0, 75), (50, 75), (10, 75), (0, 75)],
+            res_deltas: [0; 5],
+            armors: [0; 5],
+            min_res_floor: MIN_RESIST_FLOOR,
+            dynamic_magic_shield: 0,
+            deadly_pct: 100, // doubles phys: 80 -> 160
+            fatally_strike_pct: 0,
+            fatally_strike_res: 0,
+            crit_seed: 1,
+            fatal_seed: 2,
+        });
+        assert!(out.crit);
+        assert!(!out.fatal);
+        assert_eq!(out.channels, [160, 100, 90, 50, 100]);
+        assert_eq!(out.total, 500);
+        assert!(out.has_raw_dmg);
+
+        // `dynamic_magic_shield` reduces non-poison channels only; poison stays 100.
+        let shielded = resolve_five_channel_hit(FiveChannelHitInput {
+            eval: &eval,
+            attacker_phys_dmg_p: 0,
+            attacker_series: 0,
+            defender_series: 0,
+            defender_hp: 1000,
+            res_pairs: [(0, 75); 5],
+            res_deltas: [0; 5],
+            armors: [0; 5],
+            min_res_floor: MIN_RESIST_FLOOR,
+            dynamic_magic_shield: 80, // 20 per non-poison channel (80 * 100 / 400)
+            deadly_pct: 0,
+            fatally_strike_pct: 0,
+            fatally_strike_res: 0,
+            crit_seed: 1,
+            fatal_seed: 2,
+        });
+        assert_eq!(shielded.channels, [80, 80, 80, 80, 100]);
+        assert_eq!(shielded.total, 420);
+    }
 }
 
 

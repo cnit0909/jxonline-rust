@@ -1,8 +1,8 @@
 use super::*;
 use crate::item::{GroundItem, GroundKind, ITEM_GENRE_TOWNPORTAL};
 use jx_auto::{
-    AutoAction, AutoConfig, AutoDrop, AutoInput, AutoNpc, AutoPlayer, AutoState, BuffCandidate,
-    CombatCandidate, PickupFilter, MSG_SAFE_ZONE,
+    AutoAction, AutoConfig, AutoDrop, AutoInput, AutoNotice, AutoNpc, AutoPlayer, AutoState,
+    BuffCandidate, CombatCandidate, PickupFilter,
 };
 
 fn snapshot_player(sc: &ScenarioWorld, acct: &str) -> AutoPlayer {
@@ -27,6 +27,11 @@ fn snapshot_player(sc: &ScenarioWorld, acct: &str) -> AutoPlayer {
         mp_max: role.stats.mana_max,
         fight_state: role.stats.fight_state.clamp(0, 255) as u8,
         potions: [quick_count(0), quick_count(1), quick_count(2)],
+        is_poisoned: false,
+        anti_poison_slot: None,
+        money: role.stats.cash,
+        min_equip_durability: None,
+        bag_free_cells: 60,
         is_jumping: false,
         attack_cd: 0.0,
         attack_target: None,
@@ -49,6 +54,8 @@ fn snapshot_npcs(sc: &ScenarioWorld) -> Vec<AutoNpc> {
             hp_max: n.hp_max,
             alive: n.hp > 0,
             is_monster: true,
+            is_boss: false,
+            is_contested: false,
         })
         .collect()
 }
@@ -70,6 +77,18 @@ fn snapshot_drops(sc: &ScenarioWorld) -> Vec<AutoDrop> {
                 pos: [d.x as f32, d.y as f32],
                 is_money,
                 quality,
+                genre: match &d.kind {
+                    GroundKind::Money(_) => 0,
+                    GroundKind::Item(it) => it.genre,
+                },
+                detail: match &d.kind {
+                    GroundKind::Money(_) => 0,
+                    GroundKind::Item(it) => it.detail,
+                },
+                magics: match &d.kind {
+                    GroundKind::Money(_) => Vec::new(),
+                    GroundKind::Item(it) => it.magic.iter().map(|m| (m.attr_id, m.val)).collect(),
+                },
             }
         })
         .collect()
@@ -144,6 +163,7 @@ fn scenario_jx_auto_end_to_end_674() {
         id: 157,
         is_aura: false,
         is_physical: false,
+        remaining_secs: 0.0,
     }];
     let combat = [CombatCandidate {
         id: 53,
@@ -163,6 +183,7 @@ fn scenario_jx_auto_end_to_end_674() {
             basic_skill: 53,
             npcs: &[],
             drops: &[],
+            allies: &[],
         },
     );
     let acts1_repeat = jx_auto::tick(
@@ -176,13 +197,14 @@ fn scenario_jx_auto_end_to_end_674() {
             basic_skill: 53,
             npcs: &[],
             drops: &[],
+            allies: &[],
         },
     );
     report.record(
         "Cảnh báo khu an toàn",
         "Báo 1 lần khi fight_state=0",
         format!("lần1={acts1:?}, lần2={acts1_repeat:?}"),
-        acts1 == vec![AutoAction::SystemMessage(MSG_SAFE_ZONE)] && acts1_repeat.is_empty(),
+        acts1 == vec![AutoAction::SystemMessage(AutoNotice::SafeZone)] && acts1_repeat.is_empty(),
         "",
     );
 
@@ -203,6 +225,7 @@ fn scenario_jx_auto_end_to_end_674() {
             basic_skill: 53,
             npcs: &[],
             drops: &[],
+            allies: &[],
         },
     );
     let mut potion_reply = String::new();
@@ -254,6 +277,7 @@ fn scenario_jx_auto_end_to_end_674() {
             basic_skill: 53,
             npcs: &npcs,
             drops: &[],
+            allies: &[],
         },
     );
     let atk_reply = if let Some(AutoAction::Attack { target_id, skill_id }) = acts3.first() {
@@ -286,6 +310,7 @@ fn scenario_jx_auto_end_to_end_674() {
                 basic_skill: 53,
                 npcs: &npcs,
                 drops: &[],
+                allies: &[],
             },
         );
         if out.contains(&AutoAction::ClearTarget) {
@@ -327,6 +352,7 @@ fn scenario_jx_auto_end_to_end_674() {
             basic_skill: 53,
             npcs: &[],
             drops: &drops,
+            allies: &[],
         },
     );
     let cash_before = sc.world.accounts.lock().unwrap()["auto1"].role.as_ref().unwrap().stats.cash;
@@ -364,6 +390,7 @@ fn scenario_jx_auto_end_to_end_674() {
             basic_skill: 53,
             npcs: &[],
             drops: &[],
+            allies: &[],
         },
     );
     let move_reply = if let Some(AutoAction::MoveToAnchor(pos)) = acts6.first() {
@@ -396,6 +423,7 @@ fn scenario_jx_auto_end_to_end_674() {
             basic_skill: 53,
             npcs: &[],
             drops: &[],
+            allies: &[],
         },
     );
     let tp_reply = if matches!(acts7.first(), Some(AutoAction::UsePortal)) {

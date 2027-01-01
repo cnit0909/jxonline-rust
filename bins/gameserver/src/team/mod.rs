@@ -62,6 +62,8 @@ pub enum Effect {
     Snapshot(u32),
     /// Send `team_none` to this account.
     NoTeam(String),
+    /// Broadcast `menu_state <player_id> <state>` (`NPC_SET_MENU_STATE_SYNC`, `0x76`) to nearby players.
+    MenuState(String, u8),
 }
 
 /// A refused party operation: `code` goes into `fail <code>`, `text` is the Vietnamese message.
@@ -84,6 +86,10 @@ pub struct Team {
     /// Ring of the last invites (`m_nInviteList`, size `MAX_TEAM_MEMBER`).
     invites: [Option<String>; MAX_TEAM_MEMBER],
     invite_pos: usize,
+    /// `KTeam::m_nState`: whether the party is open for join applications (`SetTeamOpen`).
+    pub open: bool,
+    /// Pending join applications from non-members (account names, FIFO).
+    pub applications: Vec<String>,
 }
 
 impl Team {
@@ -138,6 +144,8 @@ impl TeamManager {
             members: members.iter().map(|m| m.to_string()).collect(),
             invites: Default::default(),
             invite_pos: 0,
+            open: false,
+            applications: Vec::new(),
         });
     }
 
@@ -147,6 +155,11 @@ impl TeamManager {
 
     pub fn team_by_id(&self, id: u32) -> Option<&Team> {
         self.teams.iter().find(|t| t.id == id)
+    }
+
+    /// True when `acct` leads a party that is currently open for recruitment (`KTeam::m_nState == 1`).
+    pub fn is_leader_open(&self, acct: &str) -> bool {
+        self.teams.iter().any(|t| t.leader == acct && t.open)
     }
 
     /// Maps every online team member (including leader) to their party leader's account.
@@ -193,6 +206,37 @@ impl TeamManager {
         out
     }
 
+    /// `team_create` (`KPlayerTeam::CreateTeam` `0x080e53a0` -> `0x080e5528` calling `KTeam::SetTeamOpen`).
+    /// Creates a new party for `leader` and immediately opens recruitment (`open = true`, `menu_state = 1`).
+    pub fn create_team(
+        &mut self,
+        leader: &str,
+        facts: &dyn Fn(&str) -> Option<Facts>,
+    ) -> Result<Vec<Effect>, TeamError> {
+        if self.index_of(leader).is_some() {
+            return Err(err("team_already_in", "Bạn đã ở trong một đội ngũ."));
+        }
+        let leader_facts = facts(leader).ok_or_else(|| err("no_target", "Không tìm thấy người chơi đó."))?;
+        if member_cap(&leader_facts) == 0 {
+            return Err(err("team_full", "Đội ngũ đã đủ người."));
+        }
+        let id = self.alloc_id();
+        self.teams.push(Team {
+            id,
+            leader: leader.to_string(),
+            members: Vec::new(),
+            invites: Default::default(),
+            invite_pos: 0,
+            open: true,
+            applications: Vec::new(),
+        });
+        Ok(vec![
+            Effect::RestoreCamp(leader.to_string()),
+            Effect::MenuState(leader.to_string(), 1),
+            Effect::Snapshot(id),
+        ])
+    }
+
     /// `team_invite`: creates the party when the inviter has none (UiGame.cpp ACTION_INVITETEAM),
     /// then records the invite and asks the target (KPlayerTeam::InviteAdd).
     pub fn invite(
@@ -227,7 +271,8 @@ impl TeamManager {
                 if member_cap(&inviter_facts) == 0 {
                     return Err(full());
                 }
-                // KPlayerTeam::CreateTeam: the new leader keeps the own camp.
+                // `KPlayerTeam::CreateTeam` (`0x080e53a0`): keeps own camp and calls
+                // `KTeam::SetTeamOpen()` (`0x080e5528`) so the captain's team flag appears immediately.
                 let id = self.alloc_id();
                 self.teams.push(Team {
                     id,
@@ -235,8 +280,11 @@ impl TeamManager {
                     members: Vec::new(),
                     invites: Default::default(),
                     invite_pos: 0,
+                    open: true,
+                    applications: Vec::new(),
                 });
                 fx.push(Effect::RestoreCamp(inviter.to_string()));
+                fx.push(Effect::MenuState(inviter.to_string(), 1));
                 fx.push(Effect::Snapshot(id));
                 self.teams.len() - 1
             }
@@ -300,6 +348,10 @@ impl TeamManager {
             fx.push(Effect::Line(p, joined.clone()));
         }
         t.members.push(target.to_string());
+        if t.open && t.members.len() >= member_cap(&leader_facts) {
+            t.open = false;
+            fx.push(Effect::MenuState(t.leader.clone(), 0));
+        }
         fx.push(Effect::SetCamp(target.to_string(), leader_facts.camp));
         fx.push(Effect::Line(
             target.to_string(),
@@ -336,12 +388,158 @@ impl TeamManager {
     fn dismiss_at(&mut self, idx: usize) -> Vec<Effect> {
         let t = self.teams.remove(idx);
         let mut fx = Vec::new();
+        if t.open {
+            fx.push(Effect::MenuState(t.leader.clone(), 0));
+        }
         for p in t.people() {
             fx.push(Effect::Line(p.clone(), "msg Đội ngũ đã giải tán.".to_string()));
             fx.push(Effect::RestoreCamp(p.clone()));
             fx.push(Effect::NoTeam(p));
         }
         fx
+    }
+
+    /// `team_open` / `team_close` (`KTeam::SetTeamOpen` `0x080e51d0` / `KTeam::SetTeamClose` `0x080e50a0`).
+    pub fn set_open(
+        &mut self,
+        leader: &str,
+        open: bool,
+        facts: &dyn Fn(&str) -> Option<Facts>,
+    ) -> Result<Vec<Effect>, TeamError> {
+        let idx = self.led_by(leader)?;
+        let leader_facts = facts(leader).ok_or_else(|| err("no_target", "Không tìm thấy người chơi đó."))?;
+        let t = &mut self.teams[idx];
+        if open && t.members.len() >= member_cap(&leader_facts) {
+            return Err(err("team_full", "Đội ngũ đã đủ người, không thể mở tuyển thành viên."));
+        }
+        t.open = open;
+        if !open {
+            t.applications.clear();
+        }
+        let msg = if open {
+            "msg Đã mở tuyển thành viên nhóm."
+        } else {
+            "msg Đã đóng tuyển thành viên nhóm."
+        };
+        Ok(vec![
+            Effect::Line(leader.to_string(), msg.to_string()),
+            Effect::MenuState(leader.to_string(), u8::from(open)),
+            Effect::Snapshot(t.id),
+        ])
+    }
+
+    /// Auto-close team recruitment when the leader switches to trade-open or similar state.
+    pub fn close_open_if_leader(&mut self, acct: &str) -> Vec<Effect> {
+        let Some(t) = self.teams.iter_mut().find(|t| t.leader == acct && t.open) else {
+            return Vec::new();
+        };
+        t.open = false;
+        t.applications.clear();
+        vec![
+            Effect::MenuState(acct.to_string(), 0),
+            Effect::Snapshot(t.id),
+        ]
+    }
+
+    /// `team_apply`: non-member applies to join an open party led by `leader`.
+    pub fn apply(
+        &mut self,
+        applicant: &str,
+        leader: &str,
+        facts: &dyn Fn(&str) -> Option<Facts>,
+    ) -> Result<Vec<Effect>, TeamError> {
+        if applicant == leader {
+            return Err(err("team_self", "Không thể tự xin vào nhóm của chính mình."));
+        }
+        if self.index_of(applicant).is_some() {
+            return Err(err("team_already_in", "Bạn đã ở trong một đội ngũ khác."));
+        }
+        let no_target = || err("no_target", "Không tìm thấy người chơi đó.");
+        let app_facts = facts(applicant).ok_or_else(no_target)?;
+        let leader_facts = facts(leader).ok_or_else(no_target)?;
+        let idx = self
+            .teams
+            .iter()
+            .position(|t| t.leader == leader)
+            .ok_or_else(|| err("team_not_open", "Người chơi này chưa mở nhóm."))?;
+        let t = &mut self.teams[idx];
+        if !t.open {
+            return Err(err("team_not_open", "Nhóm này đang đóng tuyển thành viên."));
+        }
+        if t.members.len() >= member_cap(&leader_facts) {
+            t.open = false;
+            return Err(err("team_full", "Đội ngũ đã đủ người."));
+        }
+        if app_facts.camp != CAMP_NEWBIE && leader_facts.camp == CAMP_NEWBIE {
+            return Err(err("team_camp", "Không thể gia nhập đội ngũ của người mới nhập giang hồ."));
+        }
+        if !t.applications.iter().any(|a| a == applicant) {
+            t.applications.push(applicant.to_string());
+        }
+        Ok(vec![
+            Effect::Line(
+                leader.to_string(),
+                format!("team_apply_req {} {}", fnv1a(applicant), wire_name(&app_facts.name)),
+            ),
+            Effect::Line(
+                applicant.to_string(),
+                format!("msg Đã gửi đơn xin vào nhóm của [{}].", leader_facts.name),
+            ),
+        ])
+    }
+
+    /// `team_reply_apply`: leader approves or rejects a pending join application.
+    pub fn reply_apply(
+        &mut self,
+        leader: &str,
+        applicant: &str,
+        accept: bool,
+        facts: &dyn Fn(&str) -> Option<Facts>,
+    ) -> Result<Vec<Effect>, TeamError> {
+        let idx = self.led_by(leader)?;
+        let pos = self.teams[idx]
+            .applications
+            .iter()
+            .position(|a| a == applicant)
+            .ok_or_else(|| err("team_no_apply", "Đơn xin vào nhóm không còn hiệu lực."))?;
+        self.teams[idx].applications.remove(pos);
+        let no_target = || err("no_target", "Không tìm thấy người chơi đó.");
+        let app_facts = facts(applicant).ok_or_else(no_target)?;
+        let leader_facts = facts(leader).ok_or_else(no_target)?;
+        if !accept {
+            return Ok(vec![Effect::Line(
+                applicant.to_string(),
+                format!("msg [{}] đã từ chối đơn xin vào nhóm.", leader_facts.name),
+            )]);
+        }
+        if self.index_of(applicant).is_some() {
+            return Err(err("team_already_in", "Người chơi này đã ở trong đội ngũ khác."));
+        }
+        let t = &mut self.teams[idx];
+        if t.members.len() >= member_cap(&leader_facts) {
+            t.open = false;
+            return Err(err("team_full", "Đội ngũ đã đủ người."));
+        }
+        if app_facts.camp != CAMP_NEWBIE && leader_facts.camp == CAMP_NEWBIE {
+            return Err(err("team_camp", "Không thể nhận người chơi khác màu tân thủ."));
+        }
+        let mut fx = Vec::new();
+        let joined = format!("msg [{}] đã gia nhập đội ngũ.", app_facts.name);
+        for p in t.people() {
+            fx.push(Effect::Line(p, joined.clone()));
+        }
+        t.members.push(applicant.to_string());
+        if t.open && t.members.len() >= member_cap(&leader_facts) {
+            t.open = false;
+            fx.push(Effect::MenuState(t.leader.clone(), 0));
+        }
+        fx.push(Effect::SetCamp(applicant.to_string(), leader_facts.camp));
+        fx.push(Effect::Line(
+            applicant.to_string(),
+            format!("msg Bạn đã gia nhập đội ngũ của [{}].", leader_facts.name),
+        ));
+        fx.push(Effect::Snapshot(t.id));
+        Ok(fx)
     }
 
     /// `team_dismiss` (KPlayer::TeamDismiss).
@@ -399,11 +597,21 @@ impl TeamManager {
                 format!("[{}] không đủ thống lĩnh để làm đội trưởng.", target_facts.name),
             ));
         }
+        let was_open = t.open;
+        let new_open = was_open && t.members.len() < member_cap(&target_facts);
         t.members[slot] = leader.to_string();
         t.leader = target.to_string();
         t.invites = Default::default();
         t.invite_pos = 0;
+        t.open = new_open;
+        t.applications.clear();
         let mut fx = vec![Effect::RestoreCamp(target.to_string())];
+        if was_open {
+            fx.push(Effect::MenuState(leader.to_string(), 0));
+        }
+        if new_open {
+            fx.push(Effect::MenuState(target.to_string(), 1));
+        }
         for m in &t.members {
             fx.push(Effect::SetCamp(m.clone(), target_facts.camp));
         }
@@ -691,5 +899,76 @@ mod tests {
     #[test]
     fn fnv1a_normalizes_case_and_whitespace() {
         assert_eq!(fnv1a("  Alice "), fnv1a("alice"));
+    }
+
+    #[test]
+    fn team_open_apply_reply_and_auto_close_620() {
+        let w = world(&[("a", 1, 1), ("b", 1, 3), ("c", 1, 3)]);
+        let mut m = TeamManager::default();
+        // Create party for "a" (cap = 1): `KPlayerTeam::CreateTeam` auto-opens recruitment (`0x080e5528`)
+        let fx_create = m.invite("a", "b", &lookup(&w)).unwrap();
+        assert!(m.team_of("a").unwrap().open);
+        assert!(m.is_leader_open("a"));
+        assert!(fx_create.contains(&Effect::MenuState("a".into(), 1)));
+
+        // Non-leader cannot open or close
+        assert_eq!(m.set_open("b", true, &lookup(&w)).unwrap_err().code, "team_not_leader");
+        // Leader cannot apply to self
+        assert_eq!(m.apply("a", "a", &lookup(&w)).unwrap_err().code, "team_self");
+
+        // Closing recruitment emits MenuState("a", 0) and blocks applications
+        let fx_close = m.set_open("a", false, &lookup(&w)).unwrap();
+        assert!(!m.team_of("a").unwrap().open);
+        assert!(fx_close.contains(&Effect::MenuState("a".into(), 0)));
+        assert_eq!(m.apply("b", "a", &lookup(&w)).unwrap_err().code, "team_not_open");
+
+        // Leader re-opens party -> emits MenuState("a", 1)
+        let fx = m.set_open("a", true, &lookup(&w)).unwrap();
+        assert!(m.team_of("a").unwrap().open);
+        assert!(m.is_leader_open("a"));
+        assert!(fx.contains(&Effect::MenuState("a".into(), 1)));
+
+        // Both b and c apply
+        let fx = m.apply("b", "a", &lookup(&w)).unwrap();
+        assert!(fx.iter().any(|e| matches!(e, Effect::Line(who, l) if who == "a" && l.starts_with("team_apply_req "))));
+        m.apply("c", "a", &lookup(&w)).unwrap();
+
+        // Reject c
+        m.reply_apply("a", "c", false, &lookup(&w)).unwrap();
+        assert_eq!(m.team_of("a").unwrap().applications.len(), 1);
+
+        // Approve b -> party is now full (cap = 1), so `open` auto-closes and emits MenuState("a", 0)!
+        let fx = m.reply_apply("a", "b", true, &lookup(&w)).unwrap();
+        assert!(!m.team_of("a").unwrap().open);
+        assert!(!m.is_leader_open("a"));
+        assert!(fx.contains(&Effect::MenuState("a".into(), 0)));
+        assert!(m.team_of("b").is_some());
+
+        // Cannot re-open while full
+        assert_eq!(m.set_open("a", true, &lookup(&w)).unwrap_err().code, "team_full");
+
+        // b leaves -> can re-open -> close_open_if_leader closes it with MenuState("a", 0)
+        m.leave("b", &lookup(&w));
+        m.set_open("a", true, &lookup(&w)).unwrap();
+        let fx = m.close_open_if_leader("a");
+        assert!(fx.contains(&Effect::MenuState("a".into(), 0)));
+        assert!(!m.team_of("a").unwrap().open);
+
+        // Transferring captain clears old leader's open state and transfers flag to new leader (`0x080d0603`)
+        let w2 = world(&[("a", 1, 3), ("b", 1, 3)]);
+        m.dismiss("a").unwrap();
+        m.invite("a", "b", &lookup(&w2)).unwrap();
+        m.reply("b", "a", true, &lookup(&w2)).unwrap();
+        assert!(m.is_leader_open("a"));
+        let fx = m.change_leader("a", "b", &lookup(&w2)).unwrap();
+        assert!(fx.contains(&Effect::MenuState("a".into(), 0)));
+        assert!(fx.contains(&Effect::MenuState("b".into(), 1)));
+        assert!(!m.is_leader_open("a"));
+        assert!(m.is_leader_open("b"));
+
+        // Dismissing an open party emits MenuState(leader, 0)
+        let fx = m.dismiss("b").unwrap();
+        assert!(fx.contains(&Effect::MenuState("b".into(), 0)));
+        assert!(!m.is_leader_open("b"));
     }
 }

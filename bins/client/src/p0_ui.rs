@@ -8,30 +8,39 @@
 
 use std::sync::Arc;
 
-use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 use jx_spr::Spr;
 
+use crate::auto_ui::{spawn_auto_panel, AutoUiArt};
+pub use crate::auto_ui::{
+    auto_is_bare_at, scroll_auto_page, AutoSettingsPanelRoot, AUTO_PANEL_SIZE,
+};
 use crate::bitmap_font::{Align, BitmapText, UiFont};
 use crate::audio::{Audio, UiSound};
+use crate::datau_ui::{spawn_datau_panel, DaTauUiArt};
+pub use crate::datau_ui::{datau_is_bare_at, DaTauPanelRoot, DATAU_PANEL_SIZE};
 use crate::files::Files;
 use crate::hud_ui::{HudActions, PlayerStats, SkillCatalog};
 use crate::inv_ui::{ClientItem, HeldOrigin, InventoryState};
 use crate::chat_ui::ChatState;
 use crate::store_box_layout::{BoxBtn, MoneyPrompt};
 use crate::ui::{load_spr_frame, load_spr_frames, Ini, Rect4};
+use crate::ui_kit::{
+    hit_test, InputOutcome, KeyboardFocusOwner, NumberField, TextField, UiKeyboardFocus, UiWindow,
+};
 use crate::ui_manager::{UiLayer, UiLayoutMetrics, UiPointerState, UiSurface, UiSurfaceKind};
 
-const PANEL_BG: Color = Color::srgba(0.08, 0.06, 0.04, 0.94);
-const PANEL_BORDER: Color = Color::srgb(0.68, 0.54, 0.28);
+pub(crate) const PANEL_BG: Color = Color::srgba(0.08, 0.06, 0.04, 0.94);
+pub(crate) const PANEL_BORDER: Color = Color::srgb(0.68, 0.54, 0.28);
 const HEADER_BG: Color = Color::srgba(0.18, 0.12, 0.06, 0.96);
-const BTN_BG: Color = Color::srgba(0.20, 0.15, 0.09, 0.95);
-const BTN_ACTIVE: Color = Color::srgba(0.16, 0.44, 0.22, 0.96);
-const BTN_GOLD: Color = Color::srgba(0.46, 0.34, 0.10, 0.96);
-const BTN_DANGER: Color = Color::srgba(0.48, 0.14, 0.12, 0.96);
-const TEXT_MAIN: Color = Color::srgb(0.95, 0.92, 0.84);
-const TEXT_GOLD: Color = Color::srgb(1.0, 0.86, 0.32);
-const TEXT_MUTED: Color = Color::srgb(0.72, 0.68, 0.60);
+pub(crate) const BTN_BG: Color = Color::srgba(0.20, 0.15, 0.09, 0.95);
+pub(crate) const BTN_ACTIVE: Color = Color::srgba(0.16, 0.44, 0.22, 0.96);
+pub(crate) const BTN_GOLD: Color = Color::srgba(0.46, 0.34, 0.10, 0.96);
+pub(crate) const BTN_DANGER: Color = Color::srgba(0.48, 0.14, 0.12, 0.96);
+pub(crate) const TEXT_MAIN: Color = Color::srgb(0.95, 0.92, 0.84);
+pub(crate) const TEXT_GOLD: Color = Color::srgb(1.0, 0.86, 0.32);
+pub(crate) const TEXT_MUTED: Color = Color::srgb(0.72, 0.68, 0.60);
 
 pub use jx_auto::{AutoAction, AutoConfig, AutoState, PickupFilter};
 
@@ -46,6 +55,8 @@ pub struct AutoPlayConfig {
     pub preset_editing: bool,
     pub last_notice: String,
     pub custom_base_dir: Option<std::path::PathBuf>,
+    pub filter_attr_idx: usize,
+    pub filter_min_val: i32,
 }
 
 impl Default for AutoPlayConfig {
@@ -60,6 +71,8 @@ impl Default for AutoPlayConfig {
             preset_editing: false,
             last_notice: String::new(),
             custom_base_dir: None,
+            filter_attr_idx: 0,
+            filter_min_val: 50,
         }
     }
 }
@@ -248,6 +261,28 @@ impl SplitPrompt {
         let room = if self.origin == HeldOrigin::StoreBox { "box" } else { "bag" };
         format!("{room}_split {} {qty}", self.uid)
     }
+
+    fn to_number_field(&self) -> NumberField {
+        NumberField::new(0, i64::from(self.max_qty.max(1)))
+            .with_raw(self.input.clone())
+            .with_max_digits(2)
+    }
+
+    pub fn handle_key(&mut self, ev: &KeyboardInput) -> InputOutcome {
+        let mut nf = self.to_number_field();
+        let outcome = nf.handle_key(ev);
+        if outcome == InputOutcome::Changed {
+            self.input = nf.raw;
+        }
+        outcome
+    }
+
+    pub fn step(&mut self, delta: i32) {
+        let cur = self.input.parse::<i64>().unwrap_or(1);
+        let mut nf = NumberField::new(1, i64::from(self.max_qty.max(1))).with_value(cur);
+        nf.step(i64::from(delta));
+        self.input = nf.value().to_string();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -260,12 +295,40 @@ pub enum AutoPlayTab {
 }
 
 impl AutoPlayTab {
-    const ALL: [(Self, &'static str, &'static str); 4] = [
+    pub(crate) const ALL: [(Self, &'static str, &'static str); 4] = [
         (Self::Recovery, "RecoveryBtn", "Phục hồi"),
         (Self::Pick, "PickBtn", "Nhặt đồ"),
         (Self::Fight, "FightBtn", "Chiến đấu"),
         (Self::Other, "OtherBtn", "Hậu cần"),
     ];
+}
+
+/// Compact HUD quick-bar button and sprite dimensions (`P0BarRoot`).
+pub const HUD_BAR_BTN_PX: f32 = 18.0;
+pub const HUD_BAR_ICON_W: f32 = 14.0;
+pub const HUD_BAR_ICON_H: f32 = 14.0;
+pub const HUD_BAR_CFG_H: f32 = 15.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HudBarSignature {
+    pub auto_enabled: bool,
+    pub auto_settings_open: bool,
+    pub companion_available: bool,
+    pub companion_open: bool,
+    pub admin_visible: bool,
+    pub admin_open: bool,
+}
+
+/// Ordered buttons shown on `P0BarRoot` for the given HUD state.
+pub fn hud_bar_buttons(sig: HudBarSignature) -> Vec<P0Btn> {
+    let mut out = vec![P0Btn::ToggleAuto, P0Btn::OpenAutoSettings];
+    if sig.companion_available {
+        out.push(P0Btn::ToggleCompanion);
+    }
+    if sig.admin_visible {
+        out.push(P0Btn::ToggleAdmin);
+    }
+    out
 }
 
 #[derive(Resource, Default)]
@@ -288,7 +351,7 @@ pub struct P0State {
     pub trade: crate::trade_ui::TradeState,
     pub ktc: crate::ktc_ui::KtcState,
     pub ui_dirty: bool,
-    pub bar_sig: (bool, bool),
+    pub bar_sig: HudBarSignature,
 }
 
 impl P0State {
@@ -317,6 +380,23 @@ impl P0State {
         self.hovered_box_uid = None;
         self.hovered_box_btn = None;
         self.ui_dirty = true;
+    }
+
+    pub fn has_commerce_window_open(&self) -> bool {
+        self.box_open || self.enchase.open || self.trade.open
+    }
+
+    /// Close chest, enchase, and trade windows together and notify the server as needed.
+    pub fn close_commerce_windows(&mut self, net: &crate::Net) {
+        if self.box_open {
+            let _ = net.tx.send("box_close".into());
+            self.close_box();
+        }
+        self.enchase.close();
+        if self.trade.open {
+            let _ = net.tx.send("trade_cancel".into());
+            self.trade.close();
+        }
     }
 
     pub fn close_modals(&mut self) {
@@ -519,46 +599,91 @@ pub struct P0BarRoot;
 #[derive(Component)]
 pub struct P0PanelRoot;
 
-pub const AUTO_PANEL_SIZE: Vec2 = Vec2::new(312.0, 464.0);
-pub const DATAU_PANEL_SIZE: Vec2 = Vec2::new(433.0, 286.0);
-
-pub fn auto_is_bare_at(p: Vec2) -> bool {
-    if p.x < 0.0 || p.y < 0.0 || p.x >= AUTO_PANEL_SIZE.x || p.y >= AUTO_PANEL_SIZE.y {
-        return false;
-    }
-    let inside = |x: f32, y: f32, w: f32, h: f32| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
-    !(inside(9.0, 39.0, 294.0, 24.0)
-        || inside(8.0, 68.0, 296.0, 358.0)
-        || inside(12.0, 432.0, 288.0, 26.0))
-}
-
-pub fn datau_is_bare_at(p: Vec2) -> bool {
-    if p.x < 0.0 || p.y < 0.0 || p.x >= DATAU_PANEL_SIZE.x || p.y >= DATAU_PANEL_SIZE.y {
-        return false;
-    }
-    let inside = |x: f32, y: f32, w: f32, h: f32| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
-    !(inside(30.0, 40.0, 373.0, 140.0) || inside(20.0, 185.0, 393.0, 92.0))
-}
-
 #[derive(Component)]
-pub struct AutoSettingsPanelRoot;
+pub struct SplitModalRoot;
 
-#[derive(Component)]
-pub struct DaTauPanelRoot;
-
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum P0Btn {
     ToggleAuto,
     OpenAutoSettings,
+    ToggleCompanion,
+    ToggleAdmin,
     AutoTab(AutoPlayTab),
     CloseModals,
     // Auto settings
     AutoCycleRadius,
+    AutoToggleKillNpc,
+    AutoToggleFightNear,
+    AutoCycleFightNearDist,
+    AutoToggleFollowTarget,
+    AutoToggleOverTarget,
+    AutoToggleAnchorRadius,
+    AutoCycleKeepDistance,
+    AutoCycleOpenerSkill,
+    AutoCycleBossSkill,
+    AutoCycleCombatSkill(u8),
+    AutoToggleLife,
     AutoCycleHpPct,
+    AutoCycleLifeCd,
+    AutoToggleMana,
     AutoCycleMpPct,
+    AutoCycleManaCd,
+    AutoToggleComboLife,
+    AutoCycleComboStop,
+    AutoCycleComboGap,
+    AutoToggleAntiPoison,
+    AutoToggleTpLife,
+    AutoToggleTpMana,
+    AutoToggleTpNoBlood,
+    AutoToggleTpNoMana,
+    AutoToggleTpHighMoney,
+    AutoToggleTpDamageEquip,
+    AutoToggleTpBagFull,
+    AutoToggleReturnPortal,
+    AutoCycleReturnPortalSecs,
     AutoToggleBuff,
+    AutoCycleBuffMode,
+    AutoCycleSupportSkill(u8),
+    AutoCycleSupportRepeat(u8),
+    AutoCycleAuraSkill(u8),
+    AutoCycleAuraRepeat(u8),
+    AutoToggleLifeRep,
+    AutoCycleLifeRepPct,
+    AutoCycleLifeRepSkill,
     AutoCyclePickup,
+    AutoTogglePickMoney,
+    AutoTogglePickEquip,
+    AutoTogglePickNotEquip,
+    AutoCyclePickKind,
+    AutoToggleFollowPick,
+    AutoTogglePickFightNone,
+    AutoToggleSaveJewelry,
+    AutoToggleFilterEquip,
+    AutoCycleFilterAttr,
+    AutoCycleFilterMin,
+    AutoFilterAdd,
+    AutoFilterDel,
+    AutoFilterDelAll,
     AutoToggleReturn,
+    AutoToggleStashItems,
+    AutoToggleStashMoney,
+    AutoToggleWithdrawMoney,
+    AutoToggleSortBag,
+    AutoToggleFollow,
+    AutoCycleFollowRadius,
+    AutoToggleMoveWaypoints,
+    AutoWaypointAdd,
+    AutoWaypointDelAll,
+    AutoToggleParty,
+    AutoCyclePartyKind,
+    AutoToggleAutoHorse,
+    AutoToggleRepair,
+    AutoToggleSellTrash,
+    AutoCycleSaveTrashPrice,
+    AutoToggleBuyHp,
+    AutoCycleBuyHpTarget,
+    AutoToggleBuyMp,
+    AutoCycleBuyMpTarget,
     AutoTogglePortal,
     AutoFocusPresetInput,
     AutoExportConfig,
@@ -576,7 +701,7 @@ pub enum P0Btn {
     SplitCancel,
 }
 
-fn spawn_btn(
+pub(crate) fn spawn_btn(
     parent: &mut ChildSpawnerCommands,
     label: impl Into<String>,
     action: P0Btn,
@@ -605,9 +730,22 @@ fn spawn_btn(
         });
 }
 
+#[derive(Default)]
+pub struct AutoBarIcons {
+    loaded: bool,
+    sword_frames: Vec<Handle<Image>>,
+    cfg_frames: Vec<Handle<Image>>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn rebuild_p0_bar(
     mut commands: Commands,
     mut p0: ResMut<P0State>,
+    companion: Option<Res<crate::companion_ui::CompanionState>>,
+    test_tool: Option<Res<crate::test_tool_ui::TestToolState>>,
+    files: Res<Files>,
+    mut images: ResMut<Assets<Image>>,
+    mut icons: Local<AutoBarIcons>,
     in_game: Query<(), With<crate::Player>>,
     existing: Query<Entity, With<P0BarRoot>>,
 ) {
@@ -617,7 +755,19 @@ pub fn rebuild_p0_bar(
         }
         return;
     }
-    let sig = (p0.auto.state.enabled, p0.auto.settings_open);
+    if !icons.loaded {
+        icons.sword_frames = load_spr_frames(&files, &mut images, r"\Spr\Ui3\VTauto\Sword20.spr");
+        icons.cfg_frames = load_spr_frames(&files, &mut images, r"\Spr\Ui3\UiAutoPlay\autopk.spr");
+        icons.loaded = true;
+    }
+    let sig = HudBarSignature {
+        auto_enabled: p0.auto.state.enabled,
+        auto_settings_open: p0.auto.settings_open,
+        companion_available: companion.is_some(),
+        companion_open: companion.as_deref().is_some_and(|c| c.open),
+        admin_visible: test_tool.as_deref().is_some_and(|t| t.is_admin),
+        admin_open: test_tool.as_deref().is_some_and(|t| t.open),
+    };
     if !existing.is_empty() && p0.bar_sig == sig && !p0.ui_dirty {
         return;
     }
@@ -626,144 +776,137 @@ pub fn rebuild_p0_bar(
         commands.entity(e).despawn();
     }
 
-    let auto_bg = if p0.auto.state.enabled { BTN_ACTIVE } else { BTN_BG };
-    let auto_lbl = if p0.auto.state.enabled {
-        "[Z] Auto: BẬT"
-    } else {
-        "[Z] Auto: Tắt"
+    let sword_frame = if sig.auto_enabled { 1 } else { 0 };
+    let sword_img = icons
+        .sword_frames
+        .get(sword_frame)
+        .or_else(|| icons.sword_frames.first())
+        .cloned();
+    let cfg_frame = if sig.auto_settings_open { 1 } else { 0 };
+    let cfg_img = icons
+        .cfg_frames
+        .get(cfg_frame)
+        .or_else(|| icons.cfg_frames.first())
+        .cloned();
+
+    let idle_border = Color::srgba(0.62, 0.48, 0.24, 0.82);
+    let active_green = Color::srgb_u8(120, 232, 128);
+    let auto_border = if sig.auto_enabled { active_green } else { idle_border };
+    let cfg_border = if sig.auto_settings_open { TEXT_GOLD } else { idle_border };
+    let comp_border = if sig.companion_open { active_green } else { idle_border };
+    let admin_border = if sig.admin_open { TEXT_GOLD } else { idle_border };
+
+    let btn_node = || Node {
+        width: Val::Px(HUD_BAR_BTN_PX),
+        height: Val::Px(HUD_BAR_BTN_PX),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        border: UiRect::all(Val::Px(1.0)),
+        border_radius: BorderRadius::all(Val::Px(2.0)),
+        ..default()
     };
-    let cfg_bg = if p0.auto.settings_open { BTN_GOLD } else { BTN_BG };
 
     commands
         .spawn((
             P0BarRoot,
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(21.0),
-                left: Val::Px(6.0),
+                top: Val::Px(crate::ui_manager::MINIMAP_TOP + 2.0),
+                right: Val::Px(crate::ui_manager::MINIMAP_STRIP_W + 4.0),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(4.0),
-                padding: UiRect::axes(Val::Px(5.0), Val::Px(3.0)),
+                column_gap: Val::Px(2.0),
+                padding: UiRect::all(Val::Px(2.0)),
                 border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(4.0)),
+                border_radius: BorderRadius::all(Val::Px(3.0)),
                 ..default()
             },
             BackgroundColor(Color::srgba(0.06, 0.05, 0.03, 0.86)),
-            BorderColor::all(Color::srgba(0.62, 0.48, 0.24, 0.82)),
+            BorderColor::all(idle_border),
             GlobalZIndex(UiLayer::HUD_QUICKBAR),
             UiSurface::new(UiSurfaceKind::AutoBar, UiLayer::HUD_QUICKBAR),
         ))
         .with_children(|row| {
-            spawn_btn(row, auto_lbl, P0Btn::ToggleAuto, auto_bg, TEXT_MAIN, 11.5);
-            spawn_btn(row, "Cài đặt", P0Btn::OpenAutoSettings, cfg_bg, TEXT_GOLD, 11.5);
+            for btn in hud_bar_buttons(sig) {
+                match btn {
+                    P0Btn::ToggleAuto => {
+                        let mut b = row.spawn((
+                            btn_node(),
+                            BackgroundColor(if sig.auto_enabled { BTN_ACTIVE } else { BTN_BG }),
+                            BorderColor::all(auto_border),
+                            P0Btn::ToggleAuto,
+                        ));
+                        if let Some(img) = sword_img.clone() {
+                            b.with_children(|c| {
+                                c.spawn((
+                                    Node {
+                                        width: Val::Px(HUD_BAR_ICON_W),
+                                        height: Val::Px(HUD_BAR_ICON_H),
+                                        ..default()
+                                    },
+                                    ImageNode::new(img),
+                                ));
+                            });
+                        } else {
+                            b.with_children(|c| {
+                                c.spawn(BitmapText::label("Z", 9.0, TEXT_MAIN));
+                            });
+                        }
+                    }
+                    P0Btn::OpenAutoSettings => {
+                        let mut b = row.spawn((
+                            btn_node(),
+                            BackgroundColor(if sig.auto_settings_open { BTN_GOLD } else { BTN_BG }),
+                            BorderColor::all(cfg_border),
+                            P0Btn::OpenAutoSettings,
+                        ));
+                        if let Some(img) = cfg_img.clone() {
+                            b.with_children(|c| {
+                                c.spawn((
+                                    Node {
+                                        width: Val::Px(HUD_BAR_ICON_W),
+                                        height: Val::Px(HUD_BAR_CFG_H),
+                                        ..default()
+                                    },
+                                    ImageNode::new(img),
+                                ));
+                            });
+                        } else {
+                            b.with_children(|c| {
+                                c.spawn(BitmapText::label("A", 9.0, TEXT_GOLD));
+                            });
+                        }
+                    }
+                    P0Btn::ToggleCompanion => {
+                        row.spawn((
+                            btn_node(),
+                            BackgroundColor(if sig.companion_open { BTN_ACTIVE } else { BTN_BG }),
+                            BorderColor::all(comp_border),
+                            P0Btn::ToggleCompanion,
+                        ))
+                        .with_children(|c| {
+                            c.spawn(BitmapText::label(
+                                "Đ",
+                                9.5,
+                                if sig.companion_open { TEXT_MAIN } else { TEXT_GOLD },
+                            ));
+                        });
+                    }
+                    P0Btn::ToggleAdmin => {
+                        row.spawn((
+                            btn_node(),
+                            BackgroundColor(if sig.admin_open { BTN_GOLD } else { BTN_BG }),
+                            BorderColor::all(admin_border),
+                            P0Btn::ToggleAdmin,
+                        ))
+                        .with_children(|c| {
+                            c.spawn(BitmapText::label("GM", 8.0, TEXT_GOLD));
+                        });
+                    }
+                    _ => {}
+                }
+            }
         });
-}
-
-#[derive(Clone, Debug)]
-struct DaTauLayout {
-    main: Rect4,
-    main_img: String,
-    notice: Rect4,
-    notice_color: Color,
-    reward_imgs: [String; 6],
-    slot_rects: [Rect4; 3],
-}
-
-impl DaTauLayout {
-    fn load(files: &Files) -> Self {
-        let ini = Ini::load(files, "UiDaTau");
-        let rect_or = |sec: &str, def: Rect4| {
-            ini.find(sec)
-                .map(|s| s.rect())
-                .filter(|r| r.w > 0.0 && r.h > 0.0)
-                .unwrap_or(def)
-        };
-        let main = rect_or("Main", Rect4 { x: 200.0, y: 150.0, w: 400.0, h: 400.0 });
-        let main_img = ini
-            .find("Main")
-            .and_then(|s| s.str("Image"))
-            .unwrap_or(r"\Spr\Ui\Custom\DaTau\Main.spr")
-            .to_string();
-        let notice = rect_or("Notice", Rect4 { x: 30.0, y: 40.0, w: 373.0, h: 140.0 });
-        let notice_color = ini
-            .find("Notice")
-            .and_then(|s| s.color("Color"))
-            .unwrap_or(Color::srgb_u8(255, 250, 196));
-        let img = |sec: &str, def: &str| {
-            ini.find(sec)
-                .and_then(|s| s.str("Image"))
-                .unwrap_or(def)
-                .to_string()
-        };
-        Self {
-            main,
-            main_img,
-            notice,
-            notice_color,
-            reward_imgs: [
-                img("ExpBtn", r"\Spr\Ui\Custom\DaTau\ExpBtn.spr"),
-                img("MoneyBtn", r"\Spr\Ui\Custom\DaTau\Money.spr"),
-                img("ItemBtn", r"\Spr\Ui\Custom\DaTau\Item.spr"),
-                img("PointBtn", r"\Spr\Ui\Custom\DaTau\PointBtn.spr"),
-                img("LuckyBtn", r"\Spr\Ui\Custom\DaTau\Lucky.spr"),
-                img("RandomBtn", r"\Spr\Ui\Custom\DaTau\Random.spr"),
-            ],
-            slot_rects: [
-                rect_or("ExpBtn", Rect4 { x: 68.0, y: 192.0, w: 50.0, h: 50.0 }),
-                rect_or("PointBtn", Rect4 { x: 188.0, y: 192.0, w: 50.0, h: 50.0 }),
-                rect_or("LuckyBtn", Rect4 { x: 316.0, y: 192.0, w: 50.0, h: 50.0 }),
-            ],
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-struct AutoPlayLayout {
-    main: Rect4,
-    main_img: String,
-    tab_img: String,
-    tabs: [Rect4; 4],
-    page: Rect4,
-    start_rect: Rect4,
-    start_img: String,
-    stop_img: String,
-    hide_rect: Rect4,
-    hide_img: String,
-}
-
-impl AutoPlayLayout {
-    fn load(files: &Files) -> Self {
-        let ini = Ini::load(files, "UiAutoPlay");
-        let rect_or = |sec: &str, def: Rect4| {
-            ini.find(sec)
-                .map(|s| s.rect())
-                .filter(|r| r.w > 0.0 && r.h > 0.0)
-                .unwrap_or(def)
-        };
-        let str_or = |sec: &str, def: &str| {
-            ini.find(sec)
-                .and_then(|s| s.str("Image"))
-                .unwrap_or(def)
-                .to_string()
-        };
-        let main = rect_or("Main", Rect4 { x: 244.0, y: 64.0, w: 320.0, h: 444.0 });
-        let main_img = str_or("Main", r"\Spr\Ui\UiAutoPlay\bg.spr");
-        let tab_img = str_or("RecoveryBtn", r"\Spr\Ui\UiAutoPlay\tab.spr");
-        let tabs = [
-            rect_or("RecoveryBtn", Rect4 { x: 9.0, y: 39.0, w: 72.0, h: 24.0 }),
-            rect_or("PickBtn", Rect4 { x: 83.0, y: 39.0, w: 72.0, h: 24.0 }),
-            rect_or("FightBtn", Rect4 { x: 157.0, y: 39.0, w: 72.0, h: 24.0 }),
-            rect_or("OtherBtn", Rect4 { x: 231.0, y: 39.0, w: 72.0, h: 24.0 }),
-        ];
-        let page = rect_or("Page", Rect4 { x: 8.0, y: 68.0, w: 296.0, h: 358.0 });
-        let start_rect = rect_or("UnActiveText", Rect4 { x: 12.0, y: 432.0, w: 130.0, h: 26.0 });
-        let start_img = str_or("UnActiveText", r"\Spr\Ui\UiAutoPlay\btn_start.spr");
-        let stop_img = str_or("ActiveText", r"\Spr\Ui\UiAutoPlay\btn_stop.spr");
-        let hide_rect = rect_or("CloseText", Rect4 { x: 170.0, y: 432.0, w: 130.0, h: 26.0 });
-        let hide_img = str_or("CloseText", r"\Spr\Ui\UiAutoPlay\btn_hide.spr");
-        Self { main, main_img, tab_img, tabs, page, start_rect, start_img, stop_img, hide_rect, hide_img }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -846,15 +989,8 @@ impl BreakItemLayout {
 
 #[derive(Default)]
 pub struct P0UiArt {
-    datau_layout: Option<DaTauLayout>,
-    datau_bg: Option<Handle<Image>>,
-    datau_reward_icons: [Option<Handle<Image>>; 6],
-    auto_layout: Option<AutoPlayLayout>,
-    auto_bg: Option<Handle<Image>>,
-    auto_tab_frames: Vec<Handle<Image>>,
-    auto_start: Option<Handle<Image>>,
-    auto_stop: Option<Handle<Image>>,
-    auto_hide: Option<Handle<Image>>,
+    datau: DaTauUiArt,
+    auto: AutoUiArt,
     break_layout: Option<BreakItemLayout>,
     break_bg: Option<Handle<Image>>,
     break_inc: Option<Handle<Image>>,
@@ -862,27 +998,17 @@ pub struct P0UiArt {
     break_split: Option<Handle<Image>>,
     break_ok: Option<Handle<Image>>,
     break_cancel: Option<Handle<Image>>,
+    /// Per-panel open state from the last rebuild so closing/opening one panel
+    /// does not despawn/respawn unrelated open panels.
+    last_auto_open: bool,
+    last_datau_open: bool,
+    last_split_open: bool,
 }
 
 impl P0UiArt {
     fn ensure_loaded(&mut self, files: &Files, images: &mut Assets<Image>) {
-        if self.datau_layout.is_none() {
-            let dt = DaTauLayout::load(files);
-            self.datau_bg = load_spr_frame(files, images, &dt.main_img, 0);
-            for (i, p) in dt.reward_imgs.iter().enumerate() {
-                self.datau_reward_icons[i] = load_spr_frame(files, images, p, 0);
-            }
-            self.datau_layout = Some(dt);
-        }
-        if self.auto_layout.is_none() {
-            let al = AutoPlayLayout::load(files);
-            self.auto_bg = load_spr_frame(files, images, &al.main_img, 0);
-            self.auto_tab_frames = load_spr_frames(files, images, &al.tab_img);
-            self.auto_start = load_spr_frame(files, images, &al.start_img, 0);
-            self.auto_stop = load_spr_frame(files, images, &al.stop_img, 0);
-            self.auto_hide = load_spr_frame(files, images, &al.hide_img, 0);
-            self.auto_layout = Some(al);
-        }
+        self.datau.ensure_loaded(files, images);
+        self.auto.ensure_loaded(files, images);
         if self.break_layout.is_none() {
             let bl = BreakItemLayout::load(files);
             self.break_bg = load_spr_frame(files, images, &bl.main_img, 0);
@@ -896,10 +1022,13 @@ impl P0UiArt {
     }
 }
 
+/// Spawn only the P0 panels whose state changed; delegates Auto-Play to `auto_ui`
+/// and Dã Tẩu to `datau_ui`, keeping `SplitModal` tagged with `ui_kit::UiWindow`.
 #[allow(clippy::too_many_arguments)]
 pub fn rebuild_p0_panels(
     mut commands: Commands,
     stats: Res<PlayerStats>,
+    catalog: Res<SkillCatalog>,
     layout: Res<UiLayoutMetrics>,
     mut p0: ResMut<P0State>,
     files: Res<Files>,
@@ -907,505 +1036,67 @@ pub fn rebuild_p0_panels(
     mut art: Local<P0UiArt>,
     in_game: Query<(), With<crate::Player>>,
     existing: Query<Entity, With<P0PanelRoot>>,
+    auto_existing: Query<Entity, With<AutoSettingsPanelRoot>>,
+    datau_existing: Query<Entity, With<DaTauPanelRoot>>,
+    split_existing: Query<Entity, With<SplitModalRoot>>,
 ) {
     if in_game.is_empty() {
         for e in &existing {
             commands.entity(e).despawn();
         }
+        art.last_auto_open = false;
+        art.last_datau_open = false;
+        art.last_split_open = false;
         return;
     }
     if !p0.ui_dirty {
         return;
     }
     p0.ui_dirty = false;
-    for e in &existing {
-        commands.entity(e).despawn();
-    }
 
-    if !p0.any_modal_open() {
+    let want_auto = p0.auto.settings_open;
+    let want_datau = p0.datau.open;
+    let want_split = p0.split.is_some();
+
+    if !want_auto && !want_datau && !want_split {
+        for e in &existing {
+            commands.entity(e).despawn();
+        }
+        art.last_auto_open = false;
+        art.last_datau_open = false;
+        art.last_split_open = false;
         return;
     }
     art.ensure_loaded(&files, &mut images);
 
-    // 1. Auto-Play Settings Panel (UiAutoPlay.ini, fallback gọn nếu thiếu sprite)
-    if p0.auto.settings_open {
-        let a = p0.auto.clone();
-        let active_tab = p0.auto_tab;
-        let al = art.auto_layout.as_ref().expect("auto_layout loaded");
-        let has_bg = art.auto_bg.is_some();
-        let mut root = commands.spawn((
-            P0PanelRoot,
-            AutoSettingsPanelRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(layout.left_dock_top),
-                left: Val::Px(layout.left_dock_left),
-                width: Val::Px(al.main.w),
-                height: Val::Px(al.main.h),
-                border: if has_bg { UiRect::ZERO } else { UiRect::all(Val::Px(1.5)) },
-                border_radius: if has_bg { BorderRadius::ZERO } else { BorderRadius::all(Val::Px(6.0)) },
-                ..default()
-            },
-            GlobalZIndex(UiLayer::DOCK_LEFT),
-            UiSurface::new(UiSurfaceKind::AutoSettingsPanel, UiLayer::DOCK_LEFT),
-        ));
-        if let Some(bg) = art.auto_bg.clone() {
-            root.insert(ImageNode::new(bg));
-        } else {
-            root.insert((BackgroundColor(PANEL_BG), BorderColor::all(PANEL_BORDER)));
+    // 1. Auto-Play Settings Panel (delegated to `auto_ui.rs`)
+    if want_auto || art.last_auto_open {
+        for e in &auto_existing {
+            commands.entity(e).despawn();
         }
-        root.with_children(|col| {
-            // Title centered in top bar
-            col.spawn(Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                top: Val::Px(10.0),
-                width: Val::Px(al.main.w),
-                height: Val::Px(18.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            })
-            .with_children(|h| {
-                h.spawn(BitmapText {
-                    align: Align::Center,
-                    ..BitmapText::label("Tự Động Luyện Công [Z]", 13.0, TEXT_GOLD)
-                });
-            });
-
-            // 4 tabs at exact UiAutoPlay.ini coordinates
-            for ((tab, _, label), rect) in AutoPlayTab::ALL.into_iter().zip(al.tabs) {
-                let is_active = active_tab == tab;
-                let frame = if is_active { 1 } else { 0 };
-                let tab_img = art.auto_tab_frames.get(frame).or_else(|| art.auto_tab_frames.first()).cloned();
-                let fg = if is_active { Color::srgb_u8(255, 248, 178) } else { Color::srgb_u8(218, 224, 186) };
-                let mut b = col.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(rect.x),
-                        top: Val::Px(rect.y),
-                        width: Val::Px(rect.w),
-                        height: Val::Px(rect.h),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    P0Btn::AutoTab(tab),
-                ));
-                if let Some(img) = tab_img {
-                    b.insert(ImageNode::new(img));
-                } else {
-                    b.insert(BackgroundColor(if is_active { BTN_GOLD } else { BTN_BG }));
-                }
-                b.with_children(|c| {
-                    c.spawn(BitmapText {
-                        align: Align::Center,
-                        ..BitmapText::label(label, 12.0, fg)
-                    });
-                });
-            }
-
-            // Page container at exact [Page] rect
-            col.spawn(Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(al.page.x),
-                top: Val::Px(al.page.y),
-                width: Val::Px(al.page.w),
-                height: Val::Px(al.page.h),
-                padding: UiRect::all(Val::Px(12.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(10.0),
-                ..default()
-            })
-            .with_children(|page| {
-                let row_item = |parent: &mut ChildSpawnerCommands, label: &str, btn_lbl: String, act: P0Btn, active: bool| {
-                    parent
-                        .spawn(Node {
-                            width: Val::Percent(100.0),
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            ..default()
-                        })
-                        .with_children(|r| {
-                            r.spawn(BitmapText::label(label, 12.0, Color::srgb_u8(232, 230, 214)));
-                            spawn_btn(r, btn_lbl, act, if active { BTN_ACTIVE } else { BTN_BG }, TEXT_MAIN, 11.5);
-                        });
-                };
-
-                match active_tab {
-                    AutoPlayTab::Recovery => {
-                        page.spawn(BitmapText::label("Tự dùng dược phẩm & thoát hiểm", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Tự bơm Sinh lực (Ô 1 & 3):", format!("< {}%", a.config.hp_pct), P0Btn::AutoCycleHpPct, true);
-                        row_item(page, "Tự bơm Nội lực (Ô 2):", format!("< {}%", a.config.mp_pct), P0Btn::AutoCycleMpPct, true);
-                        row_item(page, "Tự Thổ Địa Phù (HP<18%):", if a.config.auto_portal { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoTogglePortal, a.config.auto_portal);
-                    }
-                    AutoPlayTab::Pick => {
-                        page.spawn(BitmapText::label("Thiết lập nhặt vật phẩm", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Tự Nhặt vật phẩm & bạc:", a.config.pickup.label().into(), P0Btn::AutoCyclePickup, a.config.pickup != PickupFilter::Off);
-                    }
-                    AutoPlayTab::Fight => {
-                        page.spawn(BitmapText::label("Thiết lập chiến đấu", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Trạng thái Auto:", if a.state.enabled { "ĐANG CHẠY".into() } else { "Đang tắt".into() }, P0Btn::ToggleAuto, a.state.enabled);
-                        row_item(page, "Bán kính đánh quanh bãi:", format!("{} px", a.config.radius as i32), P0Btn::AutoCycleRadius, false);
-                        row_item(page, "Tự Buff phụ trợ (24s):", if a.config.auto_buff { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleBuff, a.config.auto_buff);
-                    }
-                    AutoPlayTab::Other => {
-                        page.spawn(BitmapText::label("Thiết lập hậu cần", 12.0, Color::srgb_u8(245, 232, 164)));
-                        row_item(page, "Tự quay về tâm bãi:", if a.config.return_to_anchor { "Bật".into() } else { "Tắt".into() }, P0Btn::AutoToggleReturn, a.config.return_to_anchor);
-
-                        page.spawn(BitmapText::label("Lưu / Xuất / Nhập cấu hình", 12.0, Color::srgb_u8(245, 232, 164)));
-                        let preset_display = if a.preset_editing {
-                            format!("{}|", a.preset_name)
-                        } else if a.preset_name.is_empty() {
-                            "(nhập tên)".to_string()
-                        } else {
-                            a.preset_name.clone()
-                        };
-                        row_item(
-                            page,
-                            "Tên file cấu hình:",
-                            preset_display,
-                            P0Btn::AutoFocusPresetInput,
-                            a.preset_editing,
-                        );
-                        page.spawn(Node {
-                            width: Val::Percent(100.0),
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(8.0),
-                            ..default()
-                        })
-                        .with_children(|r| {
-                            spawn_btn(r, "Xuất cấu hình", P0Btn::AutoExportConfig, BTN_GOLD, TEXT_MAIN, 11.5);
-                            spawn_btn(r, "Nhập cấu hình", P0Btn::AutoImportConfig, BTN_ACTIVE, TEXT_MAIN, 11.5);
-                        });
-                        page.spawn(Node {
-                            width: Val::Percent(100.0),
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            ..default()
-                        })
-                        .with_children(|r| {
-                            r.spawn(BitmapText::label("Khôi phục mặc định:", 12.0, Color::srgb_u8(232, 230, 214)));
-                            spawn_btn(r, "Reset auto", P0Btn::AutoResetConfig, BTN_DANGER, TEXT_MAIN, 11.5);
-                        });
-                        if !a.last_notice.is_empty() {
-                            page.spawn(
-                                BitmapText::label(a.last_notice.clone(), 11.0, TEXT_GOLD)
-                                    .wrapped(al.page.w - 24.0),
-                            );
-                        }
-                    }
-                }
-
-                page.spawn((
-                    BitmapText::label(
-                        "Mẹo: Gán chiêu đánh vào ô Phải hoặc F2–F8, bật [Z] ngoài thành để Auto tự đánh, tự buff, tự bơm thuốc.",
-                        11.0,
-                        TEXT_MUTED,
-                    )
-                    .wrapped(al.page.w - 24.0),
-                ));
-            });
-
-            // Bottom Start/Stop button at exact [ActiveText]/[UnActiveText] rect
-            let toggle_img = if a.state.enabled { art.auto_stop.clone() } else { art.auto_start.clone() };
-            let mut start_btn = col.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(al.start_rect.x),
-                    top: Val::Px(al.start_rect.y),
-                    width: Val::Px(al.start_rect.w),
-                    height: Val::Px(al.start_rect.h),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-                P0Btn::ToggleAuto,
-            ));
-            if let Some(img) = toggle_img {
-                start_btn.insert(ImageNode::new(img));
-            } else {
-                start_btn.insert(BackgroundColor(if a.state.enabled { BTN_DANGER } else { BTN_ACTIVE }));
-                start_btn.with_children(|c| {
-                    c.spawn(BitmapText::label(if a.state.enabled { "Dừng Auto" } else { "Bắt đầu" }, 12.0, TEXT_MAIN));
-                });
-            }
-
-            // Bottom Hide button at exact [CloseText] rect
-            let mut hide_btn = col.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(al.hide_rect.x),
-                    top: Val::Px(al.hide_rect.y),
-                    width: Val::Px(al.hide_rect.w),
-                    height: Val::Px(al.hide_rect.h),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-                P0Btn::CloseModals,
-            ));
-            if let Some(img) = art.auto_hide.clone() {
-                hide_btn.insert(ImageNode::new(img));
-            } else {
-                hide_btn.insert(BackgroundColor(BTN_BG));
-                hide_btn.with_children(|c| {
-                    c.spawn(BitmapText::label("Ẩn", 12.0, TEXT_MAIN));
-                });
-            }
-        });
     }
+    if want_auto {
+        spawn_auto_panel(&mut commands, &p0, &catalog, &layout, &art.auto);
+    }
+    art.last_auto_open = want_auto;
 
-    // 2. Dã Tẩu Panel (UiDaTau.ini + Prise 3-choice reward sprites, fallback 5 nút legacy khi chưa có prise_open)
-    if p0.datau.open {
-        let dt = p0.datau.clone();
-        let can_complete = dt.is_completable(stats.cash);
-        let dt_layout = art.datau_layout.as_ref().expect("datau_layout loaded");
-        let has_bg = art.datau_bg.is_some();
-        let spare_x = ((layout.win_w - crate::ui::W) * 0.5).max(0.0);
-        let spare_y = ((layout.win_h - crate::ui::H) * 0.5).max(0.0);
-        let left_px = (dt_layout.main.x + spare_x).floor();
-        let top_px = (dt_layout.main.y + spare_y).floor();
-        let mut root = commands.spawn((
-            P0PanelRoot,
-            DaTauPanelRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(top_px),
-                left: Val::Px(left_px),
-                width: Val::Px(dt_layout.main.w),
-                height: Val::Px(dt_layout.main.h),
-                border: if has_bg { UiRect::ZERO } else { UiRect::all(Val::Px(1.5)) },
-                border_radius: if has_bg { BorderRadius::ZERO } else { BorderRadius::all(Val::Px(6.0)) },
-                ..default()
-            },
-            GlobalZIndex(UiLayer::DOCK_LEFT),
-            UiSurface::new(UiSurfaceKind::DaTauPanel, UiLayer::DOCK_LEFT),
-        ));
-        if let Some(bg) = art.datau_bg.clone() {
-            root.insert(ImageNode::new(bg));
-        } else {
-            root.insert((BackgroundColor(PANEL_BG), BorderColor::all(PANEL_BORDER)));
+    // 2. Dã Tẩu Panel (delegated to `datau_ui.rs`)
+    if want_datau || art.last_datau_open {
+        for e in &datau_existing {
+            commands.entity(e).despawn();
         }
-        root.with_children(|col| {
-            if !dt.prise_options.is_empty() {
-                // [Notice] area (30, 40, 373×140, HAlign=1)
-                col.spawn(Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(dt_layout.notice.x),
-                    top: Val::Px(dt_layout.notice.y),
-                    width: Val::Px(dt_layout.notice.w),
-                    height: Val::Px(dt_layout.notice.h),
-                    flex_direction: FlexDirection::Column,
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    row_gap: Val::Px(8.0),
-                    ..default()
-                })
-                .with_children(|notice| {
-                    let heading = if !dt.prise_title.is_empty() {
-                        dt.prise_title.clone()
-                    } else {
-                        dt.quest_desc()
-                    };
-                    notice.spawn(
-                        BitmapText {
-                            align: Align::Center,
-                            ..BitmapText::label(heading, UiFont::SM_F32, dt_layout.notice_color)
-                        }
-                        .wrapped(dt_layout.notice.w),
-                    );
-                    for (idx, (lbl, _)) in dt.prise_options.iter().take(3).enumerate() {
-                        notice.spawn(
-                            BitmapText {
-                                align: Align::Center,
-                                ..BitmapText::label(format!("{}. {lbl}", idx + 1), UiFont::SM_F32, TEXT_GOLD)
-                            }
-                            .wrapped(dt_layout.notice.w),
-                        );
-                    }
-                });
-
-                // 3 Prise reward buttons at exact UiDaTau.ini coordinates (68, 192), (188, 192), (316, 192)
-                for (idx, (lbl, icon_id)) in dt.prise_options.iter().take(3).enumerate() {
-                    let r = dt_layout.slot_rects[idx];
-                    let (spr_idx, short_lbl) = match icon_id {
-                        3 => (1, "Ngân lượng"),
-                        4 => (0, "Kinh nghiệm"),
-                        5 => (2, "Vật phẩm"),
-                        6 => (5, "Ngẫu nhiên"),
-                        7 => (3, "Danh vọng"),
-                        _ => (4, "May mắn"),
-                    };
-                    let mut btn = col.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(r.x),
-                            top: Val::Px(r.y),
-                            width: Val::Px(r.w),
-                            height: Val::Px(r.h),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            ..default()
-                        },
-                        P0Btn::DaTauReward(idx as u8),
-                    ));
-                    if let Some(icon) = art.datau_reward_icons[spr_idx].clone() {
-                        btn.insert(ImageNode::new(icon));
-                    } else {
-                        btn.insert(BackgroundColor(BTN_GOLD));
-                        btn.with_children(|c| {
-                            c.spawn(BitmapText {
-                                align: Align::Center,
-                                ..BitmapText::label(lbl.as_str(), 11.0, TEXT_MAIN)
-                            });
-                        });
-                    }
-                    col.spawn(Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(r.x + r.w * 0.5 - 58.0),
-                        top: Val::Px(r.y + r.h + 4.0),
-                        width: Val::Px(116.0),
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    })
-                    .with_children(|c| {
-                        c.spawn(BitmapText {
-                            align: Align::Center,
-                            ..BitmapText::label(short_lbl, 11.0, TEXT_MAIN)
-                        });
-                    });
-                }
-            } else {
-                // Title centered at top + close button at top-right (legacy flow before #407)
-                col.spawn(Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(28.0),
-                    top: Val::Px(8.0),
-                    width: Val::Px(dt_layout.main.w - 56.0),
-                    height: Val::Px(20.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                })
-                .with_children(|h| {
-                    h.spawn(BitmapText {
-                        align: Align::Center,
-                        ..BitmapText::label(format!("Dã Tẩu — Chuỗi {}", dt.streak), UiFont::SM_F32, TEXT_GOLD)
-                    });
-                });
-
-                col.spawn(Node {
-                    position_type: PositionType::Absolute,
-                    right: Val::Px(8.0),
-                    top: Val::Px(8.0),
-                    ..default()
-                })
-                .with_children(|h| {
-                    spawn_btn(h, "X", P0Btn::CloseModals, BTN_DANGER, TEXT_MAIN, UiFont::XS_F32);
-                });
-
-                // [Notice] area: quest description + streak note
-                col.spawn(Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(dt_layout.notice.x),
-                    top: Val::Px(dt_layout.notice.y),
-                    width: Val::Px(dt_layout.notice.w),
-                    height: Val::Px(dt_layout.notice.h),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(8.0),
-                    ..default()
-                })
-                .with_children(|notice| {
-                    notice.spawn(
-                        BitmapText::label(dt.quest_desc(), UiFont::SM_F32, dt_layout.notice_color)
-                            .wrapped(dt_layout.notice.w),
-                    );
-                    if dt.reward_ready {
-                        notice.spawn(
-                            BitmapText::label("Hoàn thành nhiệm vụ! Hãy chọn 1 trong 5 phần thưởng bên dưới:", UiFont::SM_F32, TEXT_GOLD)
-                                .wrapped(dt_layout.notice.w),
-                        );
-                    } else {
-                        notice.spawn(
-                            BitmapText::label("Mốc chuỗi 5, 10, 15... chắc chắn thưởng Trang bị Hoàng Kim ở ô Trang bị.", UiFont::XS_F32, TEXT_MUTED)
-                                .wrapped(dt_layout.notice.w),
-                        );
-                    }
-                });
-
-                // Bottom action/reward area (y=192)
-                if dt.reward_ready {
-                    let labels = ["Kinh nghiệm", "Ngân lượng", "Trang bị", "Tiềm năng", "May mắn"];
-                    let xs = [34.0, 112.0, 190.0, 268.0, 346.0];
-                    for idx in 0..5 {
-                        let x = xs[idx];
-                        let mut btn = col.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(x),
-                                top: Val::Px(192.0),
-                                width: Val::Px(50.0),
-                                height: Val::Px(50.0),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                ..default()
-                            },
-                            P0Btn::DaTauReward(idx as u8),
-                        ));
-                        if let Some(icon) = art.datau_reward_icons[idx].clone() {
-                            btn.insert(ImageNode::new(icon));
-                        } else {
-                            btn.insert(BackgroundColor(BTN_GOLD));
-                            btn.with_children(|c| {
-                                c.spawn(BitmapText {
-                                    align: Align::Center,
-                                    ..BitmapText::label(format!("{}", idx + 1), 13.0, TEXT_MAIN)
-                                });
-                            });
-                        }
-                        col.spawn(Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(x - 10.0),
-                            top: Val::Px(246.0),
-                            width: Val::Px(70.0),
-                            height: Val::Px(16.0),
-                            justify_content: JustifyContent::Center,
-                            ..default()
-                        })
-                        .with_children(|l| {
-                            l.spawn(BitmapText {
-                                align: Align::Center,
-                                ..BitmapText::label(labels[idx], 10.5, TEXT_MAIN)
-                            });
-                        });
-                    }
-                } else {
-                    col.spawn(Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(dt_layout.notice.x),
-                        top: Val::Px(204.0),
-                        width: Val::Px(dt_layout.notice.w),
-                        justify_content: JustifyContent::Center,
-                        column_gap: Val::Px(12.0),
-                        ..default()
-                    })
-                    .with_children(|r| {
-                        if dt.kind == 0 {
-                            spawn_btn(r, "Nhận Nhiệm Vụ Mới", P0Btn::DaTauAccept, BTN_ACTIVE, TEXT_MAIN, 12.5);
-                        } else {
-                            if can_complete {
-                                spawn_btn(r, "Hoàn Thành & Nhận Thưởng", P0Btn::DaTauComplete, BTN_GOLD, TEXT_MAIN, 12.5);
-                            }
-                            spawn_btn(r, "Hủy Nhiệm Vụ", P0Btn::DaTauCancel, BTN_DANGER, TEXT_MAIN, 12.0);
-                        }
-                    });
-                }
-            }
-        });
     }
+    if want_datau {
+        spawn_datau_panel(&mut commands, &p0, stats.cash, &layout, &art.datau);
+    }
+    art.last_datau_open = want_datau;
+
     // 3. Tách Vật Phẩm Popup (Shift + Click chuột trái lên vật phẩm xếp chồng)
+    if want_split || art.last_split_open {
+        for e in &split_existing {
+            commands.entity(e).despawn();
+        }
+    }
     if let Some(sp) = p0.split.clone() {
         let total = sp.max_qty.saturating_add(1);
         let display_val = if sp.input.is_empty() {
@@ -1416,6 +1107,10 @@ pub fn rebuild_p0_panels(
         commands
             .spawn((
                 P0PanelRoot,
+                SplitModalRoot,
+                UiWindow::new("split_modal", UiSurfaceKind::SplitModal, UiLayer::MODAL_DIALOG - 1)
+                    .modal(true)
+                    .initially_open(true),
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(0.0),
@@ -1433,15 +1128,13 @@ pub fn rebuild_p0_panels(
             .with_children(|root| {
                 let bl = art.break_layout.as_ref().expect("break_layout loaded");
                 let has_bg = art.break_bg.is_some();
-                let mut dialog = root.spawn((
-                    Node {
-                        width: Val::Px(bl.main.w),
-                        height: Val::Px(bl.main.h),
-                        border: if has_bg { UiRect::ZERO } else { UiRect::all(Val::Px(1.5)) },
-                        border_radius: if has_bg { BorderRadius::ZERO } else { BorderRadius::all(Val::Px(6.0)) },
-                        ..default()
-                    },
-                ));
+                let mut dialog = root.spawn(Node {
+                    width: Val::Px(bl.main.w),
+                    height: Val::Px(bl.main.h),
+                    border: if has_bg { UiRect::ZERO } else { UiRect::all(Val::Px(1.5)) },
+                    border_radius: if has_bg { BorderRadius::ZERO } else { BorderRadius::all(Val::Px(6.0)) },
+                    ..default()
+                });
                 if let Some(bg) = art.break_bg.clone() {
                     dialog.insert(ImageNode::new(bg));
                 } else {
@@ -1458,21 +1151,18 @@ pub fn rebuild_p0_panels(
                         align_items: AlignItems::Center,
                         ..default()
                     };
-                    // [Title]
                     col.spawn(abs(bl.title)).with_children(|c| {
                         c.spawn(BitmapText {
                             align: Align::Center,
                             ..BitmapText::label("Tách vật phẩm", UiFont::SM_F32, bl.title_color)
                         });
                     });
-                    // [ItemName]
                     col.spawn(abs(bl.item_name)).with_children(|c| {
                         c.spawn(BitmapText {
                             align: Align::Center,
                             ..BitmapText::label(format!("{} (x{total})", sp.name), UiFont::SM_F32, bl.item_color)
                         });
                     });
-                    // [StringInput]
                     col.spawn(abs(bl.input)).with_children(|c| {
                         c.spawn(BitmapText {
                             align: Align::Center,
@@ -1502,11 +1192,15 @@ pub fn rebuild_p0_panels(
                 });
             });
     }
+    art.last_split_open = want_split;
 }
 
 fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfaceKind> {
     match btn {
-        P0Btn::ToggleAuto | P0Btn::OpenAutoSettings => {
+        P0Btn::ToggleAuto
+        | P0Btn::OpenAutoSettings
+        | P0Btn::ToggleCompanion
+        | P0Btn::ToggleAdmin => {
             // ToggleAuto appears both on AutoBar and inside AutoSettingsPanel.
             if btn == P0Btn::ToggleAuto && top == Some(UiSurfaceKind::AutoSettingsPanel) {
                 Some(UiSurfaceKind::AutoSettingsPanel)
@@ -1521,11 +1215,78 @@ fn surface_for_p0_btn(btn: P0Btn, top: Option<UiSurfaceKind>) -> Option<UiSurfac
         },
         P0Btn::AutoTab(_)
         | P0Btn::AutoCycleRadius
+        | P0Btn::AutoToggleKillNpc
+        | P0Btn::AutoToggleFightNear
+        | P0Btn::AutoCycleFightNearDist
+        | P0Btn::AutoToggleFollowTarget
+        | P0Btn::AutoToggleOverTarget
+        | P0Btn::AutoToggleAnchorRadius
+        | P0Btn::AutoCycleKeepDistance
+        | P0Btn::AutoCycleOpenerSkill
+        | P0Btn::AutoCycleBossSkill
+        | P0Btn::AutoCycleCombatSkill(_)
+        | P0Btn::AutoToggleLife
         | P0Btn::AutoCycleHpPct
+        | P0Btn::AutoCycleLifeCd
+        | P0Btn::AutoToggleMana
         | P0Btn::AutoCycleMpPct
+        | P0Btn::AutoCycleManaCd
+        | P0Btn::AutoToggleComboLife
+        | P0Btn::AutoCycleComboStop
+        | P0Btn::AutoCycleComboGap
+        | P0Btn::AutoToggleAntiPoison
+        | P0Btn::AutoToggleTpLife
+        | P0Btn::AutoToggleTpMana
+        | P0Btn::AutoToggleTpNoBlood
+        | P0Btn::AutoToggleTpNoMana
+        | P0Btn::AutoToggleTpHighMoney
+        | P0Btn::AutoToggleTpDamageEquip
+        | P0Btn::AutoToggleTpBagFull
+        | P0Btn::AutoToggleReturnPortal
+        | P0Btn::AutoCycleReturnPortalSecs
         | P0Btn::AutoToggleBuff
+        | P0Btn::AutoCycleBuffMode
+        | P0Btn::AutoCycleSupportSkill(_)
+        | P0Btn::AutoCycleSupportRepeat(_)
+        | P0Btn::AutoCycleAuraSkill(_)
+        | P0Btn::AutoCycleAuraRepeat(_)
+        | P0Btn::AutoToggleLifeRep
+        | P0Btn::AutoCycleLifeRepPct
+        | P0Btn::AutoCycleLifeRepSkill
         | P0Btn::AutoCyclePickup
+        | P0Btn::AutoTogglePickMoney
+        | P0Btn::AutoTogglePickEquip
+        | P0Btn::AutoTogglePickNotEquip
+        | P0Btn::AutoCyclePickKind
+        | P0Btn::AutoToggleFollowPick
+        | P0Btn::AutoTogglePickFightNone
+        | P0Btn::AutoToggleSaveJewelry
+        | P0Btn::AutoToggleFilterEquip
+        | P0Btn::AutoCycleFilterAttr
+        | P0Btn::AutoCycleFilterMin
+        | P0Btn::AutoFilterAdd
+        | P0Btn::AutoFilterDel
+        | P0Btn::AutoFilterDelAll
         | P0Btn::AutoToggleReturn
+        | P0Btn::AutoToggleStashItems
+        | P0Btn::AutoToggleStashMoney
+        | P0Btn::AutoToggleWithdrawMoney
+        | P0Btn::AutoToggleSortBag
+        | P0Btn::AutoToggleFollow
+        | P0Btn::AutoCycleFollowRadius
+        | P0Btn::AutoToggleMoveWaypoints
+        | P0Btn::AutoWaypointAdd
+        | P0Btn::AutoWaypointDelAll
+        | P0Btn::AutoToggleParty
+        | P0Btn::AutoCyclePartyKind
+        | P0Btn::AutoToggleAutoHorse
+        | P0Btn::AutoToggleRepair
+        | P0Btn::AutoToggleSellTrash
+        | P0Btn::AutoCycleSaveTrashPrice
+        | P0Btn::AutoToggleBuyHp
+        | P0Btn::AutoCycleBuyHpTarget
+        | P0Btn::AutoToggleBuyMp
+        | P0Btn::AutoCycleBuyMpTarget
         | P0Btn::AutoTogglePortal
         | P0Btn::AutoFocusPresetInput
         | P0Btn::AutoExportConfig
@@ -1549,9 +1310,14 @@ pub fn handle_p0_buttons_and_keys(
     mouse: Res<ButtonInput<MouseButton>>,
     audio: Res<Audio>,
     mut p0: ResMut<P0State>,
+    stats: Res<PlayerStats>,
+    catalog: Res<SkillCatalog>,
     mut inv: ResMut<InventoryState>,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
+    mut kb_focus: Option<ResMut<UiKeyboardFocus>>,
+    mut companion: Option<ResMut<crate::companion_ui::CompanionState>>,
+    mut test_tool: Option<ResMut<crate::test_tool_ui::TestToolState>>,
     net: Res<crate::Net>,
     player_q: Query<&crate::Player>,
     btn_q: Query<(&P0Btn, &ComputedNode, &UiGlobalTransform)>,
@@ -1561,38 +1327,16 @@ pub fn handle_p0_buttons_and_keys(
     };
 
     if p0.split.is_some() {
+        if let Some(focus) = &mut kb_focus {
+            focus.claim(KeyboardFocusOwner::P0Input);
+        }
         let mut confirm_split = false;
         for ev in kb.read() {
-            if !ev.state.is_pressed() {
-                continue;
-            }
-            match &ev.logical_key {
-                Key::Enter => {
-                    confirm_split = true;
-                }
-                Key::Backspace => {
-                    if let Some(sp) = p0.split.as_mut() {
-                        if sp.input.pop().is_some() {
-                            p0.ui_dirty = true;
-                        }
-                    }
-                }
-                _ => {
-                    if let (Some(t), Some(sp)) = (&ev.text, p0.split.as_mut()) {
-                        let mut changed = false;
-                        for ch in t.chars().filter(|c| c.is_ascii_digit()) {
-                            if sp.input.len() < 2 {
-                                if sp.input == "0" {
-                                    sp.input.clear();
-                                }
-                                sp.input.push(ch);
-                                changed = true;
-                            }
-                        }
-                        if changed {
-                            p0.ui_dirty = true;
-                        }
-                    }
+            if let Some(sp) = p0.split.as_mut() {
+                match sp.handle_key(ev) {
+                    InputOutcome::Submit => confirm_split = true,
+                    InputOutcome::Changed => p0.ui_dirty = true,
+                    InputOutcome::Cancel | InputOutcome::Unchanged => {}
                 }
             }
         }
@@ -1610,42 +1354,39 @@ pub fn handle_p0_buttons_and_keys(
             }
         }
     } else if p0.auto.settings_open && p0.auto.preset_editing {
+        if let Some(focus) = &mut kb_focus {
+            focus.claim(KeyboardFocusOwner::P0Input);
+        }
+        let mut field = TextField::new()
+            .with_max_chars(28)
+            .with_initial(p0.auto.preset_name.clone());
+        let mut dirty = false;
         for ev in kb.read() {
-            if !ev.state.is_pressed() {
-                continue;
-            }
-            match &ev.logical_key {
-                Key::Enter | Key::Escape => {
+            match field.handle_key_filtered(ev, |c| !c.is_control() && c != '/' && c != '\\') {
+                InputOutcome::Submit | InputOutcome::Cancel => {
                     p0.auto.preset_editing = false;
-                    p0.ui_dirty = true;
+                    dirty = true;
                 }
-                Key::Backspace => {
-                    if p0.auto.preset_name.pop().is_some() {
-                        p0.ui_dirty = true;
-                    }
-                }
-                _ => {
-                    if let Some(t) = &ev.text {
-                        let mut changed = false;
-                        for ch in t.chars().filter(|c| !c.is_control() && *c != '/' && *c != '\\') {
-                            if p0.auto.preset_name.chars().count() < 28 {
-                                p0.auto.preset_name.push(ch);
-                                changed = true;
-                            }
-                        }
-                        if changed {
-                            p0.ui_dirty = true;
-                        }
-                    }
-                }
+                InputOutcome::Changed => dirty = true,
+                InputOutcome::Unchanged => {}
             }
         }
+        if dirty {
+            p0.auto.preset_name = field.value;
+            p0.ui_dirty = true;
+        }
     } else {
+        if let Some(focus) = &mut kb_focus {
+            if p0.money_prompt().is_none() {
+                focus.release(KeyboardFocusOwner::P0Input);
+            }
+        }
         kb.clear();
     }
 
     // Hotkeys (disabled while typing in chat or the money box, or when a modal is active)
-    if !chat.typing && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
+    let kit_blocks_keys = kb_focus.as_deref().is_some_and(|k| k.is_blocked());
+    if !chat.typing && !p0.blocks_keyboard() && !kit_blocks_keys && ui_pointer.active_modal.is_none() {
         if hotkeys.pressed(crate::hotkeys::HotkeyAction::ToggleAuto) {
             toggle_auto(&mut p0, player.pos, &mut chat);
         }
@@ -1661,7 +1402,7 @@ pub fn handle_p0_buttons_and_keys(
         let Some(surf) = surface_for_p0_btn(*btn, ui_pointer.top_surface) else {
             continue;
         };
-        if ui_pointer.allows(surf) && node.size.x > 0.0 && node.contains_point(*gt, cursor) {
+        if ui_pointer.allows(surf) && hit_test(node, gt, cursor) {
             hovered = Some((*btn, surf));
         }
     }
@@ -1695,6 +1436,25 @@ pub fn handle_p0_buttons_and_keys(
                 }
                 p0.ui_dirty = true;
             }
+            P0Btn::ToggleCompanion => {
+                if let Some(comp) = companion.as_deref_mut() {
+                    comp.open = !comp.open;
+                    if comp.open {
+                        let _ = net.tx.send("simbot_list".to_string());
+                    } else {
+                        comp.confirm_delete_id = None;
+                    }
+                    p0.ui_dirty = true;
+                }
+            }
+            P0Btn::ToggleAdmin => {
+                if let Some(tool) = test_tool.as_deref_mut() {
+                    if tool.is_admin {
+                        tool.toggle();
+                        p0.ui_dirty = true;
+                    }
+                }
+            }
             P0Btn::CloseModals => {
                 if surf == UiSurfaceKind::AutoSettingsPanel {
                     p0.auto.settings_open = false;
@@ -1719,12 +1479,115 @@ pub fn handle_p0_buttons_and_keys(
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
+            P0Btn::AutoToggleKillNpc => {
+                p0.auto.config.kill_npc = !p0.auto.config.kill_npc;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFightNear => {
+                p0.auto.config.fight_near = !p0.auto.config.fight_near;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleFightNearDist => {
+                p0.auto.config.fight_near_dist = match p0.auto.config.fight_near_dist as i32 {
+                    0..=180 => 220.0,
+                    181..=280 => 320.0,
+                    _ => 150.0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFollowTarget => {
+                p0.auto.config.follow_target = !p0.auto.config.follow_target;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleOverTarget => {
+                p0.auto.config.over_target = !p0.auto.config.over_target;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleAnchorRadius => {
+                p0.auto.config.anchor_radius_enabled = !p0.auto.config.anchor_radius_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleKeepDistance => {
+                p0.auto.config.keep_distance = match p0.auto.config.keep_distance as i32 {
+                    0 => 180.0,
+                    1..=200 => 280.0,
+                    201..=320 => 380.0,
+                    _ => 0.0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleOpenerSkill
+            | P0Btn::AutoCycleBossSkill
+            | P0Btn::AutoCycleCombatSkill(_) => {
+                // Only show learned combat skills capped at level 9x (SHXT scope).
+                let mut learned: Vec<u16> = vec![0];
+                for sk in &stats.skills {
+                    if sk.level < 1 || sk.req_level > 90 {
+                        continue;
+                    }
+                    if matches!(sk.id, 210 | 710 | 40 | 713) {
+                        continue;
+                    }
+                    if let Some(meta) = catalog.0.get(&sk.id) {
+                        if meta.skill_style != 2 && meta.skill_style != 3 && !meta.is_aura {
+                            learned.push(sk.id);
+                        }
+                    }
+                }
+                let next_skill = |cur: u16| -> u16 {
+                    let pos = learned.iter().position(|&id| id == cur).unwrap_or(0);
+                    learned[(pos + 1) % learned.len()]
+                };
+                match btn {
+                    P0Btn::AutoCycleOpenerSkill => {
+                        p0.auto.config.opener_skill = next_skill(p0.auto.config.opener_skill);
+                    }
+                    P0Btn::AutoCycleBossSkill => {
+                        p0.auto.config.boss_skill = next_skill(p0.auto.config.boss_skill);
+                    }
+                    P0Btn::AutoCycleCombatSkill(idx) => {
+                        if let Some(slot) = p0.auto.config.combat_skills.get_mut(idx as usize) {
+                            *slot = next_skill(*slot);
+                        }
+                    }
+                    _ => {}
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
             P0Btn::AutoCycleHpPct => {
                 p0.auto.config.hp_pct = match p0.auto.config.hp_pct {
                     0..=55 => 65,
                     56..=72 => 80,
                     _ => 50,
                 };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleLife => {
+                p0.auto.config.life_enabled = !p0.auto.config.life_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleLifeCd => {
+                p0.auto.config.life_cd_ms = match p0.auto.config.life_cd_ms {
+                    0..=500 => 850,
+                    501..=1000 => 1500,
+                    1001..=2000 => 3000,
+                    _ => 500,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleMana => {
+                p0.auto.config.mana_enabled = !p0.auto.config.mana_enabled;
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
@@ -1737,8 +1600,200 @@ pub fn handle_p0_buttons_and_keys(
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
+            P0Btn::AutoCycleManaCd => {
+                p0.auto.config.mana_cd_ms = match p0.auto.config.mana_cd_ms {
+                    0..=500 => 850,
+                    501..=1000 => 1500,
+                    1001..=2000 => 3000,
+                    _ => 500,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleComboLife => {
+                p0.auto.config.combo_life_enabled = !p0.auto.config.combo_life_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleComboStop => {
+                p0.auto.config.combo_life_stop_pct = match p0.auto.config.combo_life_stop_pct {
+                    0..=75 => 85,
+                    76..=90 => 95,
+                    _ => 70,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleComboGap => {
+                p0.auto.config.combo_life_gap_ms = match p0.auto.config.combo_life_gap_ms {
+                    0..=200 => 300,
+                    201..=400 => 600,
+                    _ => 150,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleAntiPoison => {
+                p0.auto.config.anti_poison = !p0.auto.config.anti_poison;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpLife => {
+                p0.auto.config.tp_life_less = !p0.auto.config.tp_life_less;
+                if p0.auto.config.tp_life_less && p0.auto.config.tp_life_val <= 0 {
+                    p0.auto.config.tp_life_val = 500;
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpMana => {
+                p0.auto.config.tp_mana_less = !p0.auto.config.tp_mana_less;
+                if p0.auto.config.tp_mana_less && p0.auto.config.tp_mana_val <= 0 {
+                    p0.auto.config.tp_mana_val = 150;
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpNoBlood => {
+                p0.auto.config.tp_no_blood = !p0.auto.config.tp_no_blood;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpNoMana => {
+                p0.auto.config.tp_no_mana = !p0.auto.config.tp_no_mana;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpHighMoney => {
+                p0.auto.config.tp_high_money = !p0.auto.config.tp_high_money;
+                if p0.auto.config.tp_high_money && p0.auto.config.tp_high_money_van <= 0 {
+                    p0.auto.config.tp_high_money_van = 100;
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpDamageEquip => {
+                p0.auto.config.tp_damage_equip = !p0.auto.config.tp_damage_equip;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleTpBagFull => {
+                p0.auto.config.tp_bag_full = !p0.auto.config.tp_bag_full;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleReturnPortal => {
+                p0.auto.config.return_from_portal = !p0.auto.config.return_from_portal;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleReturnPortalSecs => {
+                p0.auto.config.return_from_portal_secs = match p0.auto.config.return_from_portal_secs {
+                    0..=5 => 10,
+                    6..=15 => 20,
+                    16..=30 => 45,
+                    _ => 5,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
             P0Btn::AutoToggleBuff => {
                 p0.auto.config.auto_buff = !p0.auto.config.auto_buff;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleBuffMode => {
+                p0.auto.config.buff_mode = p0.auto.config.buff_mode.next();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleSupportSkill(idx) => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.skill_style == 2 && !meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                if let Some(slot) = p0.auto.config.support_skills.get_mut(idx as usize) {
+                    let pos = list.iter().position(|&id| id == *slot).unwrap_or(0);
+                    *slot = list[(pos + 1) % list.len()];
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleSupportRepeat(idx) => {
+                if let Some(ms) = p0.auto.config.support_repeat_ms.get_mut(idx as usize) {
+                    *ms = match *ms {
+                        0..=10_000 => 15_000,
+                        10_001..=20_000 => 24_000,
+                        20_001..=35_000 => 45_000,
+                        _ => 10_000,
+                    };
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleAuraSkill(idx) => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                if let Some(slot) = p0.auto.config.aura_skills.get_mut(idx as usize) {
+                    let pos = list.iter().position(|&id| id == *slot).unwrap_or(0);
+                    *slot = list[(pos + 1) % list.len()];
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleAuraRepeat(idx) => {
+                if let Some(ms) = p0.auto.config.aura_repeat_ms.get_mut(idx as usize) {
+                    *ms = match *ms {
+                        0..=5_000 => 10_000,
+                        5_001..=12_000 => 15_000,
+                        12_001..=20_000 => 30_000,
+                        _ => 5_000,
+                    };
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleLifeRep => {
+                p0.auto.config.life_rep_enabled = !p0.auto.config.life_rep_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleLifeRepPct => {
+                p0.auto.config.life_rep_pct = match p0.auto.config.life_rep_pct {
+                    0..=55 => 75,
+                    56..=80 => 90,
+                    _ => 50,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleLifeRepSkill => {
+                let mut list = vec![0u16];
+                for sk in &stats.skills {
+                    if sk.level >= 1 && sk.req_level <= 90 {
+                        if let Some(meta) = catalog.0.get(&sk.id) {
+                            if meta.skill_style == 2 && !meta.is_aura {
+                                list.push(sk.id);
+                            }
+                        }
+                    }
+                }
+                let pos = list.iter().position(|&id| id == p0.auto.config.life_rep_skill).unwrap_or(0);
+                p0.auto.config.life_rep_skill = list[(pos + 1) % list.len()];
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
@@ -1747,8 +1802,201 @@ pub fn handle_p0_buttons_and_keys(
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
+            P0Btn::AutoTogglePickMoney => {
+                p0.auto.config.pick_money = !p0.auto.config.pick_money;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoTogglePickEquip => {
+                p0.auto.config.pick_equip = !p0.auto.config.pick_equip;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoTogglePickNotEquip => {
+                p0.auto.config.pick_not_equip = !p0.auto.config.pick_not_equip;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCyclePickKind => {
+                p0.auto.config.pick_kind = p0.auto.config.pick_kind.next();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFollowPick => {
+                p0.auto.config.follow_pick = !p0.auto.config.follow_pick;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoTogglePickFightNone => {
+                p0.auto.config.pick_fight_none = !p0.auto.config.pick_fight_none;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleSaveJewelry => {
+                p0.auto.config.save_jewelry = !p0.auto.config.save_jewelry;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFilterEquip => {
+                p0.auto.config.filter_equip_enabled = !p0.auto.config.filter_equip_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleFilterAttr => {
+                p0.auto.filter_attr_idx = (p0.auto.filter_attr_idx + 1) % 13;
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleFilterMin => {
+                p0.auto.filter_min_val = match p0.auto.filter_min_val {
+                    0..=15 => 25,
+                    16..=40 => 50,
+                    41..=80 => 100,
+                    81..=140 => 150,
+                    _ => 10,
+                };
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoFilterAdd => {
+                const ATTR_IDS: [u16; 13] = [85, 89, 97, 98, 99, 100, 101, 102, 103, 104, 105, 111, 115];
+                let attrib_id = ATTR_IDS[p0.auto.filter_attr_idx % ATTR_IDS.len()];
+                let min_value = p0.auto.filter_min_val;
+                if let Some(existing) = p0.auto.config.filter_magic.iter_mut().find(|r| r.attrib_id == attrib_id) {
+                    existing.min_value = min_value;
+                } else {
+                    p0.auto.config.filter_magic.push(jx_auto::MagicFilterRule { attrib_id, min_value });
+                }
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoFilterDel => {
+                p0.auto.config.filter_magic.pop();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoFilterDelAll => {
+                p0.auto.config.filter_magic.clear();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
             P0Btn::AutoToggleReturn => {
                 p0.auto.config.return_to_anchor = !p0.auto.config.return_to_anchor;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleStashItems => {
+                p0.auto.config.stash_items = !p0.auto.config.stash_items;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleStashMoney => {
+                p0.auto.config.stash_money = !p0.auto.config.stash_money;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleWithdrawMoney => {
+                p0.auto.config.withdraw_money = !p0.auto.config.withdraw_money;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleSortBag => {
+                p0.auto.config.sort_bag = !p0.auto.config.sort_bag;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleFollow => {
+                p0.auto.config.follow_enabled = !p0.auto.config.follow_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleFollowRadius => {
+                p0.auto.config.follow_radius = match p0.auto.config.follow_radius as i32 {
+                    0..=150 => 180.0,
+                    151..=220 => 280.0,
+                    221..=350 => 400.0,
+                    _ => 120.0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleMoveWaypoints => {
+                p0.auto.config.move_waypoints_enabled = !p0.auto.config.move_waypoints_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoWaypointAdd => {
+                p0.auto.config.move_waypoints.push([player.pos.x as i32, player.pos.y as i32]);
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoWaypointDelAll => {
+                p0.auto.config.move_waypoints.clear();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleParty => {
+                p0.auto.config.party_enabled = !p0.auto.config.party_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCyclePartyKind => {
+                p0.auto.config.party_kind = p0.auto.config.party_kind.next();
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleAutoHorse => {
+                p0.auto.config.auto_horse = !p0.auto.config.auto_horse;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleRepair => {
+                p0.auto.config.auto_repair = !p0.auto.config.auto_repair;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleSellTrash => {
+                p0.auto.config.sell_trash = !p0.auto.config.sell_trash;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleSaveTrashPrice => {
+                p0.auto.config.save_trash_price = match p0.auto.config.save_trash_price {
+                    0 => 1_000,
+                    1..=2_000 => 5_000,
+                    2_001..=10_000 => 20_000,
+                    _ => 0,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleBuyHp => {
+                p0.auto.config.buy_hp_enabled = !p0.auto.config.buy_hp_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleBuyHpTarget => {
+                p0.auto.config.buy_hp_target = match p0.auto.config.buy_hp_target {
+                    0..=20 => 40,
+                    21..=50 => 80,
+                    51..=100 => 150,
+                    101..=180 => 200,
+                    _ => 20,
+                };
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoToggleBuyMp => {
+                p0.auto.config.buy_mp_enabled = !p0.auto.config.buy_mp_enabled;
+                p0.auto.save_current(&mut chat);
+                p0.ui_dirty = true;
+            }
+            P0Btn::AutoCycleBuyMpTarget => {
+                p0.auto.config.buy_mp_target = match p0.auto.config.buy_mp_target {
+                    0..=20 => 40,
+                    21..=50 => 80,
+                    51..=100 => 150,
+                    101..=180 => 200,
+                    _ => 20,
+                };
                 p0.auto.save_current(&mut chat);
                 p0.ui_dirty = true;
             }
@@ -1797,9 +2045,7 @@ pub fn handle_p0_buttons_and_keys(
             }
             P0Btn::SplitStep(delta) => {
                 if let Some(sp) = p0.split.as_mut() {
-                    let cur = sp.input.parse::<i32>().unwrap_or(1);
-                    let next = (cur + delta).clamp(1, sp.max_qty as i32);
-                    sp.input = next.to_string();
+                    sp.step(delta);
                     p0.ui_dirty = true;
                 }
             }
@@ -1884,13 +2130,22 @@ pub fn tick_auto_play(
                 id: sk.id,
                 is_aura: meta.is_aura,
                 is_physical: meta.is_physical,
+                remaining_secs: stats
+                    .skill_states
+                    .iter()
+                    .find(|s| s.skill_id == sk.id)
+                    .map(|s| s.remaining_secs)
+                    .unwrap_or(0.0),
             })
         })
         .collect();
 
     let mut combat_candidates: Vec<jx_auto::CombatCandidate> = Vec::new();
     let mut push_combat = |sid: u16| {
-        if matches!(sid, 210 | 710 | 40 | 713) {
+        if sid == 0 || matches!(sid, 210 | 710 | 40 | 713) {
+            return;
+        }
+        if combat_candidates.iter().any(|c| c.id == sid) {
             return;
         }
         let usable = if let Some(meta) = catalog.0.get(&sid) {
@@ -1904,6 +2159,11 @@ pub fn tick_auto_play(
         };
         combat_candidates.push(jx_auto::CombatCandidate { id: sid, usable });
     };
+    push_combat(p0.auto.config.boss_skill);
+    push_combat(p0.auto.config.opener_skill);
+    for sid in p0.auto.config.combat_skills {
+        push_combat(sid);
+    }
     if let Some(rs) = stats.right_skill {
         push_combat(rs);
     }
@@ -1922,6 +2182,9 @@ pub fn tick_auto_play(
                 pos: [pos.x, pos.y],
                 is_money,
                 quality,
+                genre: 0,
+                detail: 0,
+                magics: Vec::new(),
             }
         })
         .collect();
@@ -1935,8 +2198,29 @@ pub fn tick_auto_play(
             hp_max: n.hp_max,
             alive: n.action != crate::npcres::NpcAction::Dead,
             is_monster: n.kind == 0,
+            is_boss: false,
+            is_contested: false,
         })
         .collect();
+
+    let min_equip_durability = inv
+        .equipped
+        .iter()
+        .flatten()
+        .filter(|it| it.max_durability > 0 && it.durability >= 0)
+        .map(|it| it.durability)
+        .min();
+    let occupied_cells: i32 = inv
+        .bag
+        .iter()
+        .filter(|it| it.grid_tab == 0)
+        .map(|it| (it.width.max(1) as i32) * (it.height.max(1) as i32))
+        .sum();
+    let bag_free_cells = (60 - occupied_cells).max(0);
+    let anti_poison_slot = stats.quick_potions.iter().enumerate().find_map(|(i, q)| {
+        let (genre, detail, _, _) = (*q)?;
+        (genre == 1 && detail == 2 && stats.potions[i] > 0).then_some((i + 1) as u8)
+    });
 
     let player_snap = jx_auto::AutoPlayer {
         pos: [p.pos.x, p.pos.y],
@@ -1946,6 +2230,11 @@ pub fn tick_auto_play(
         mp_max: stats.mp_max,
         fight_state: stats.fight_state.clamp(0, 255) as u8,
         potions: [stats.potions[0], stats.potions[1], stats.potions[2]],
+        is_poisoned: false,
+        anti_poison_slot,
+        money: stats.cash,
+        min_equip_durability,
+        bag_free_cells,
         is_jumping: p.jump.is_some(),
         attack_cd: p.attack_cd,
         attack_target: p.attack_target,
@@ -1964,6 +2253,7 @@ pub fn tick_auto_play(
             basic_skill: stats.basic_skill_id(),
             npcs: &npcs,
             drops: &drops,
+            allies: &[],
         };
         jx_auto::tick(&mut auto.auto.state, &input)
     };
@@ -1972,6 +2262,10 @@ pub fn tick_auto_play(
         match act {
             AutoAction::UsePortal => {
                 let _ = net.tx.send("use_portal".into());
+                p0.ui_dirty = true;
+            }
+            AutoAction::ReturnFromPortal => {
+                let _ = net.tx.send("return_portal".into());
                 p0.ui_dirty = true;
             }
             AutoAction::UsePotion(slot) => {
@@ -1986,6 +2280,14 @@ pub fn tick_auto_play(
                 if !is_aura {
                     p.attack_cd = stats.attack_cycle_secs(is_physical);
                 }
+                let _ = net.tx.send(format!("cast {skill_id}"));
+            }
+            AutoAction::HealAlly {
+                target_id: _,
+                skill_id,
+            } => {
+                actions.pending_buffs.push(skill_id);
+                p.attack_cd = stats.attack_cycle_secs(false);
                 let _ = net.tx.send(format!("cast {skill_id}"));
             }
             AutoAction::PickDrop(did) => {
@@ -2004,13 +2306,53 @@ pub fn tick_auto_play(
                 p.attack_skill = skill_id;
                 p.talk_target = None;
             }
+            AutoAction::MoveAway(pos) => {
+                p.sitting = false;
+                p.target = Some(Vec2::new(pos[0], pos[1]));
+            }
             AutoAction::MoveToAnchor(pos) => {
                 p.sitting = false;
                 p.target = Some(Vec2::new(pos[0], pos[1]));
             }
-            AutoAction::SystemMessage(msg) => {
-                chat.push_sys(msg);
+            AutoAction::SystemMessage(notice) => {
+                chat.push_sys(auto_notice_vi(notice));
             }
+        }
+    }
+}
+
+fn auto_notice_vi(notice: jx_auto::AutoNotice) -> &'static str {
+    use jx_auto::AutoNotice;
+    match notice {
+        AutoNotice::EmergencyPortal => {
+            "Auto: Sinh lực nguy kịch & hết thuốc - tự dùng Thổ Địa Phù hồi thành!"
+        }
+        AutoNotice::PortalLifeLess => {
+            "Auto: Sinh lực dưới ngưỡng cài đặt - tự dùng Thổ Địa Phù hồi thành!"
+        }
+        AutoNotice::PortalManaLess => {
+            "Auto: Nội lực dưới ngưỡng cài đặt - tự dùng Thổ Địa Phù hồi thành!"
+        }
+        AutoNotice::PortalNoBlood => "Auto: Hết bình sinh lực - tự dùng Thổ Địa Phù hồi thành!",
+        AutoNotice::PortalNoMana => "Auto: Hết bình nội lực - tự dùng Thổ Địa Phù hồi thành!",
+        AutoNotice::PortalHighMoney => "Auto: Ngân lượng vượt ngưỡng - tự dùng Thổ Địa Phù hồi thành!",
+        AutoNotice::PortalDamagedEquip => {
+            "Auto: Trang bị sắp hỏng - tự dùng Thổ Địa Phù hồi thành!"
+        }
+        AutoNotice::PortalBagFull => "Auto: Hành trang sắp đầy - tự dùng Thổ Địa Phù hồi thành!",
+        AutoNotice::ReturnFromPortal => "Auto: Quay lại bãi luyện công qua Thổ Địa Phù!",
+        AutoNotice::SafeZone => {
+            "Auto: Bạn đang trong khu an toàn - hãy ra ngoài thành hoặc đi Xa Phu tới bản đồ luyện công."
+        }
+        AutoNotice::LogisticsNoMoney => {
+            "Auto hậu cần: Không đủ bạc để mua thuốc - dừng bước mua."
+        }
+        AutoNotice::LogisticsNoNpc => {
+            "Auto hậu cần: Không tới được NPC cửa hàng/thợ rèn - dừng bước hậu cần."
+        }
+        AutoNotice::StashFull => "Auto rương: Rương chứa đồ đã đầy - dừng cất vật phẩm.",
+        AutoNotice::StashLocked => {
+            "Auto rương: Rương đang khóa mật khẩu - dừng thao tác rương (Auto không lưu mật khẩu)."
         }
     }
 }
@@ -2018,6 +2360,8 @@ pub fn tick_auto_play(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auto_ui::AutoPlayLayout;
+    use crate::datau_ui::DaTauLayout;
     use std::path::PathBuf;
 
     #[test]
@@ -2258,5 +2602,48 @@ mod tests {
         assert!(chat_c.sys_text().contains("bị hỏng"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hud_bar_icons_are_compact_and_gate_admin_visibility() {
+        assert_eq!(HUD_BAR_BTN_PX, 18.0);
+        assert!(HUD_BAR_ICON_W < HUD_BAR_BTN_PX && HUD_BAR_CFG_H < HUD_BAR_BTN_PX);
+
+        // Non-admin with companion module: Auto + AutoSettings + Companion (no Admin).
+        let player_sig = HudBarSignature {
+            companion_available: true,
+            admin_visible: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            hud_bar_buttons(player_sig),
+            vec![P0Btn::ToggleAuto, P0Btn::OpenAutoSettings, P0Btn::ToggleCompanion]
+        );
+
+        // Admin with companion module: includes Admin toggle at the end.
+        let admin_sig = HudBarSignature {
+            companion_available: true,
+            admin_visible: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            hud_bar_buttons(admin_sig),
+            vec![
+                P0Btn::ToggleAuto,
+                P0Btn::OpenAutoSettings,
+                P0Btn::ToggleCompanion,
+                P0Btn::ToggleAdmin,
+            ]
+        );
+
+        // Both new buttons route hit-testing to AutoBar.
+        assert_eq!(
+            surface_for_p0_btn(P0Btn::ToggleCompanion, Some(UiSurfaceKind::AutoBar)),
+            Some(UiSurfaceKind::AutoBar)
+        );
+        assert_eq!(
+            surface_for_p0_btn(P0Btn::ToggleAdmin, Some(UiSurfaceKind::AutoBar)),
+            Some(UiSurfaceKind::AutoBar)
+        );
     }
 }

@@ -2,7 +2,8 @@
 
 use std::sync::atomic::Ordering;
 
-use jx_role::{faction_id_from_str, starter_role_data};
+use crate::player::faction_id_u8 as faction_id_from_str;
+use jx_role::starter_role_data;
 use jx_simbot::{ArchetypeConfig, BotProfile};
 use jx_simbot::companion_paths::CompanionPath;
 
@@ -33,6 +34,9 @@ pub fn build_companion_role(world: &World, profile: &BotProfile, path: &Companio
         id: path.id.clone(),
         faction: path.faction.clone(),
         skill_priority: path.skill_priority(),
+        buff_skills: Vec::new(),
+        aura_skills: Vec::new(),
+        auto: None,
         role: path.role.clone(),
     };
     build_role_with_path(world, profile, Some(&arch), Some(path))
@@ -102,6 +106,10 @@ fn build_role_with_path(
     }
     let _ = crate::listen::sync_zone_fight_state(&world.safe_zones, &mut role);
     role.is_simbot = true;
+    {
+        let tongs = world.tongs.lock().expect("tongs");
+        crate::tong::sync_role_with_manager(&tongs, &mut role);
+    }
     role
 }
 
@@ -166,7 +174,7 @@ fn spend_points(role: &mut Role, world: &World, arch: Option<&ArchetypeConfig>) 
 }
 
 /// Starting clothes and weapon of the level: common blue items, never gold or purple ones.
-fn dress(role: &mut Role, world: &World, arch: Option<&ArchetypeConfig>, path: Option<&CompanionPath>, seed: u32) {
+pub(super) fn dress(role: &mut Role, world: &World, arch: Option<&ArchetypeConfig>, path: Option<&CompanionPath>, seed: u32) {
     let tables = &world.player_tables;
     // Kiếm for a character without attack skills.
     // Equip the chosen path's weapon even before its level-90 skill is unlocked.
@@ -269,7 +277,7 @@ mod companion_tests {
             std::env::temp_dir().join("jx-companion-paths-test-no-config.json"),
         );
         let mut world = crate::listen::new_simbot_test_world(host);
-        world.item_catalog = crate::item::ItemCatalog::load(&world.root.lock().unwrap());
+        world.item_catalog = jx_legacy_loader::load_item_catalog(&world.root.lock().unwrap());
         let tables = &world.player_tables;
         for (n, path) in companion_paths().iter().enumerate() {
             let allowed = crate::player::sect_skill_list(&path.faction);
@@ -280,7 +288,7 @@ mod companion_tests {
                 .collect();
             assert_eq!(raw.len(), raw.iter().collect::<HashSet<_>>().len(), "{}", path.id);
             for id in raw {
-                assert!(!crate::player::is_trap_skill(id), "{}: trap {id}", path.id);
+                assert!(!tables.is_trap_skill(id), "{}: trap {id}", path.id);
                 assert!(allowed.contains(&id), "{}: {id}", path.id);
                 assert!(tables.skill_def(id).is_some(), "{}: {id}", path.id);
                 assert!(tables.skill_limits(id).0 <= 90, "{}: {id}", path.id);

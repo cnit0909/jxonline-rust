@@ -314,7 +314,7 @@ fn load_real_maps(sc: &mut ScenarioWorld, ids: &[i32]) {
         .iter()
         .map(|id| crate::region::load_map(root, slots.iter().find(|s| s.id == *id).expect("slot")).expect("map"))
         .collect();
-    let templates = crate::combat::NpcTemplateTable::load(root);
+    let templates = jx_legacy_loader::load_npc_templates(root);
     let mut npcs = crate::combat::build_npcs(root, &maps, &templates);
     npcs.retain(|n| n.kind == 3);
     w.trap_scripts = index_trap_scripts(root);
@@ -610,7 +610,7 @@ fn scenario_simbot_tianwang_route_669() {
             let empty = HashMap::new();
             let scene = Scene { world: &sc.world, now: turn, cfg: &cfg, bands: &[], teams: &teams,
                 leaders: &empty, positions: &HashMap::new(), heal_targets: &empty,
-                npcs: &npcs, ground: &[], pk_targets: &HashMap::new() };
+                npcs: &npcs, ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &HashMap::new() };
             sect::next(&plan, &scene, role)
         };
         match step {

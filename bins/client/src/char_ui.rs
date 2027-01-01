@@ -16,24 +16,11 @@ use jx_spr::Spr;
 use crate::bitmap_font::{BitmapText, UiFont};
 use crate::audio::{Audio, UiSound};
 use crate::files::{full_frame_image, rgba_image, window_image, Files};
+use crate::ui_kit::hit_test;
 use crate::{Form, Net};
 
-const BG_BACKDROP: Color = Color::srgba(0.02, 0.02, 0.025, 0.72);
-const BG_PANEL: Color = Color::srgba(0.065, 0.058, 0.050, 0.92);
-const BG_HEADER: Color = Color::srgb_u8(34, 28, 22);
-const BG_CARD: Color = Color::srgba(0.105, 0.092, 0.078, 0.90);
-const BG_CARD_SEL: Color = Color::srgba(0.185, 0.148, 0.098, 0.96);
-const BG_CARD_HOVER: Color = Color::srgba(0.145, 0.122, 0.090, 0.94);
-const BG_CARD_DISABLED: Color = Color::srgba(0.07, 0.065, 0.06, 0.65);
 const BG_BTN: Color = Color::srgb_u8(46, 39, 31);
-const BG_BTN_HOVER: Color = Color::srgb_u8(76, 63, 45);
-const BG_BTN_PRESS: Color = Color::srgb_u8(32, 26, 20);
-const BG_BTN_PRIMARY: Color = Color::srgb_u8(54, 78, 46);
-const BG_BTN_PRIMARY_HOVER: Color = Color::srgb_u8(72, 106, 60);
-const BG_BTN_DISABLED: Color = Color::srgb_u8(34, 31, 28);
 const BORDER_GOLD: Color = Color::srgb_u8(186, 149, 86);
-const BORDER_GOLD_HI: Color = Color::srgb_u8(248, 214, 124);
-const BORDER_DIM: Color = Color::srgb_u8(88, 74, 54);
 const TEXT_MAIN: Color = Color::srgb_u8(244, 235, 218);
 const TEXT_DIM: Color = Color::srgb_u8(168, 156, 136);
 const TEXT_GOLD: Color = Color::srgb_u8(248, 216, 120);
@@ -513,13 +500,15 @@ pub fn cover_bg_node(win_w: f32, win_h: f32, img_w: f32, img_h: f32) -> Node {
 
 pub fn sync_cover_bg_images(
     win: Query<&Window>,
+    ui_scale: Res<bevy::ui::UiScale>,
     mut q: Query<(&CoverBgImage, &mut Node)>,
 ) {
     let Some(w) = win.iter().next() else {
         return;
     };
-    let win_w = w.width().max(1.0);
-    let win_h = w.height().max(1.0);
+    let ui = ui_scale.0.max(0.1);
+    let win_w = (w.width() / ui).max(1.0);
+    let win_h = (w.height() / ui).max(1.0);
     for (bg, mut node) in &mut q {
         let scale = (win_w / bg.img_w.max(1.0)).max(win_h / bg.img_h.max(1.0));
         let target_w = bg.img_w * scale;
@@ -539,11 +528,7 @@ pub struct CharSeriesIcon(pub u8);
 
 #[derive(Component)]
 pub enum CharTextTag {
-    HeaderTitle,
-    AccountTitle,
-    PlaceTitle,
     PlaceDesc,
-    CreatePlaceLabel,
     GenderHint(i32),
     LoreAndStats,
     NameInput,
@@ -613,39 +598,6 @@ pub fn play_role_voice(
         audio.play_select_voice(vp);
     }
     char_ui.last_voice_key = Some((s, sx));
-}
-
-fn spawn_btn(
-    parent: &mut ChildSpawnerCommands,
-    kind: CharBtnKind,
-    label: &str,
-    w: Val,
-    h: f32,
-    font_px: f32,
-    bg: Color,
-) {
-    parent
-        .spawn((
-            Node {
-                width: w,
-                height: Val::Px(h),
-                padding: UiRect::axes(Val::Px(8.0), Val::Px(0.0)),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: BorderRadius::all(Val::Px(7.0)),
-                ..default()
-            },
-            BackgroundColor(bg),
-            BorderColor::all(BORDER_GOLD),
-            CharActionBtn(kind),
-        ))
-        .with_children(|b| {
-            b.spawn((
-                BitmapText::label(label, font_px, TEXT_GOLD),
-                CharTextTag::BtnLabel(kind),
-            ));
-        });
 }
 
 fn abs_node(left: f32, top: f32, width: f32, height: f32) -> Node {
@@ -1093,6 +1045,8 @@ pub fn sync_char_screen_lifecycle(
     if wanted && (!char_ui.spawned || char_q.is_empty()) {
         let (win_w, win_h) =
             win.iter().next().map(|w| (w.width(), w.height())).unwrap_or((1920.0, 1080.0));
+        let ui = crate::pregame_ui::stage_scale(win_w, win_h);
+        let (win_w, win_h) = (win_w / ui, win_h / ui);
         spawn_char_screen(&mut commands, &assets, win_w, win_h);
         char_ui.spawned = true;
     } else if !wanted && (char_ui.spawned || !char_q.is_empty()) {
@@ -1198,7 +1152,7 @@ pub fn update_char_select_input(
 
     char_ui.hover_btn = phys_cursor.and_then(|pt| {
         btns_q.iter().find_map(|(btn, cn, tf)| {
-            (btn_active_in_phase(btn.0, f.phase) && cn.size.x > 0.0 && cn.contains_point(*tf, pt))
+            (btn_active_in_phase(btn.0, f.phase) && hit_test(cn, tf, pt))
                 .then_some(btn.0)
         })
     });
@@ -1549,48 +1503,10 @@ pub fn sync_char_texts(
 
     for (tag, mut text) in &mut texts_q {
         match tag {
-            CharTextTag::HeaderTitle => {
-                let s = match f.phase {
-                    LoginPhase::NativePlace => "Chọn Thôn Sinh Ra — Tân Thủ Thôn",
-                    LoginPhase::CharCreate => "Tạo Nhân Vật Mới — Chọn Ngũ Hành",
-                    _ => "",
-                };
-                if text.text != s {
-                    text.text = s.to_string();
-                }
-            }
-            CharTextTag::AccountTitle => {
-                let s = format!(
-                    "Tài khoản: {} ({}/{})",
-                    f.account,
-                    char_ui.roles.len(),
-                    MAX_ROLES_PER_ACCOUNT
-                );
-                if text.text != s {
-                    text.text = s;
-                }
-            }
-            CharTextTag::PlaceTitle => {
-                let s = cur_place
-                    .map(|p| format!("{} (ID {})", p.name_vi, p.id))
-                    .unwrap_or_default();
-                if text.text != s {
-                    text.text = s;
-                }
-            }
             CharTextTag::PlaceDesc => {
                 let s = cur_place.map(|p| p.desc_vi.as_str()).unwrap_or("");
                 if text.text != s {
                     text.text = s.to_string();
-                }
-            }
-            CharTextTag::CreatePlaceLabel => {
-                let place_name = cur_place
-                    .map(|p| format!("{} (ID {})", p.name_vi, p.id))
-                    .unwrap_or_else(|| "Ba Lăng Huyện (53)".to_string());
-                let s = format!("Thôn sinh ra: {place_name}");
-                if text.text != s {
-                    text.text = s;
                 }
             }
             CharTextTag::GenderHint(sx) => {

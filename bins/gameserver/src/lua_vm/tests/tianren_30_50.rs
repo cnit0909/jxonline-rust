@@ -99,7 +99,7 @@ fn follow(
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_30_40_full_lua_flow_money_decoy_and_repeat() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut p = player(&tables, 29, 30);
     step(&root, &tables, &mut p, TR05, "main");
     assert_eq!(task(&p, 4), 30 * 256);
@@ -199,7 +199,7 @@ fn tianren_30_40_full_lua_flow_money_decoy_and_repeat() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_50_three_chests_all_orders_keys_and_repeats() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     for order in [
         [0, 1, 2],
         [0, 2, 1],
@@ -263,7 +263,7 @@ fn tianren_50_three_chests_all_orders_keys_and_repeats() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_50_shared_1003_and_tangmen_123_branches_remain_reachable() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut p = player(&tables, 60, 50);
     p.stats.tasks.insert(1003, 360);
     p.stats.tasks.insert(123, 60);
@@ -315,7 +315,7 @@ fn tianren_50_shared_1003_and_tangmen_123_branches_remain_reachable() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_50_key_drop_thresholds_use_original_lua() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     // Chỉ cố định RNG trong bản sao script kiểm thử; không thay điều kiện OnDeath.
     let tmp = std::env::temp_dir().join(format!("jx571-rolls-{}", std::process::id()));
     std::fs::create_dir_all(tmp.join("settings/item")).unwrap();

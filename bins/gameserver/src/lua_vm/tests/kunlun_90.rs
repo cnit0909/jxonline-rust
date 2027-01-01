@@ -32,7 +32,7 @@ fn player90(tables: &PlayerTables, level: i32, camp: i32, faction: &str, task9: 
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn kunlun_level90_task130_gates_orders_and_dual_rewards_575() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let worlds = [(131, (1530, 3228)), (228, (1600, 3224))].into_iter().collect();
 
     // 1. Chặn các điều kiện khóa: cấp < 90, danh vọng < 240, chưa ký danh, bạch danh, đang ở phái.
@@ -107,6 +107,14 @@ fn kunlun_level90_task130_gates_orders_and_dual_rewards_575() {
     assert!(!matches!(out.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld130_finish"));
     assert_eq!(p.stats.repute(), rep_after);
 
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn kunlun_level90_other_faction_cannot_receive_both_endings_578() {
+    let root = server_data().expect("cần data/server");
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let worlds = [(131, (1530, 3228)), (228, (1600, 3224))].into_iter().collect();
     // 3. Nhánh 245 (phái khác) theo thứ tự Yu -> Shao (30 -> 36 -> 40).
     let mut other = player90(&tables, 90, 4, "shaolin", 0);
     other.stats.tasks.insert(130, 30);
@@ -127,4 +135,9 @@ fn kunlun_level90_task130_gates_orders_and_dual_rewards_575() {
     assert_eq!(other.stats.have_magic(372), -1);
     assert_eq!(other.stats.have_magic(375), -1);
     assert_eq!(other.stats.have_magic(394), -1);
+    let repute_after = other.stats.repute();
+    let out = run_script(&root, &tables, &worlds, TANXI, "main", &mut other).unwrap();
+    assert!(!matches!(out.dialog, Some(LuaDialog::Talk { ref callback, .. }) if callback == "Uworld130_finish"));
+    assert_eq!(other.stats.tasks[&130], 245);
+    assert_eq!(other.stats.repute(), repute_after);
 }

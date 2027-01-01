@@ -83,26 +83,22 @@ pub fn better_item(stats: &CharacterStats, skill: u16, tables: &PlayerTables) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::item::{ItemCatalog, ItemInstance, MagicLine};
+    use crate::item::{ItemInstance, MagicLine};
     use jx_data::DataRoot;
 
     fn tables() -> PlayerTables {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
-        PlayerTables::load(&DataRoot::open(path).expect("data/server"))
+        jx_legacy_loader::load_player_tables(&DataRoot::open(path).expect("data/server"))
     }
 
     /// A plain item. `detail` 0 weapon, 2 armor, 3 ring.
     fn item(uid: u32, detail: u16, level: i32) -> ItemInstance {
-        let mut i = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || uid).remove(0);
-        i.magic = Vec::new();
-        (i.detail, i.particular, i.level, i.req_level) = (detail, 0, level, 1);
-        (i.min_dmg, i.max_dmg, i.defense, i.attack_rating_pct) = (0, 0, 0, 0);
-        (i.req_str, i.req_dex, i.req_vit, i.req_eng) = (0, 0, 0, 0);
-        (i.req_sex, i.req_series, i.req_faction) = (None, None, None);
-        (i.gold_id, i.gold_set_id, i.magic_level_sum) = (0, 0, 0);
-        (i.durability, i.max_durability, i.width, i.height) = (-1, 0, 1, 1);
-        (i.grid_x, i.grid_y, i.grid_tab) = (u8::MAX, u8::MAX, 0);
-        i
+        ItemInstance {
+            uid,
+            detail,
+            level,
+            ..Default::default()
+        }
     }
 
     fn bot(tables: &PlayerTables) -> CharacterStats {

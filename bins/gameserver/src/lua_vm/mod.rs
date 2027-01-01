@@ -42,6 +42,186 @@ if string then string.dump = nil end
 
 use jx_lua::compat::{lua4_compat_source, LUA4_PRELUDE};
 
+/// SHXT-specific Lua stubs, dialog wrappers, and post-SHXT no-op shims loaded only by GameServer.
+const SHXT_LUA_PRELUDE: &str = r#"
+-- `LuaCallPlayerFunction` (`0x0813c420`): switches `PlayerIndex`, invokes `fn` (function or global name),
+-- restores `PlayerIndex`, and returns all values.
+CallPlayerFunction = function(pidx, fn, ...)
+    local old = PlayerIndex
+    PlayerIndex = pidx
+    local f = type(fn) == "string" and _G[fn] or fn
+    if type(f) ~= "function" then
+        PlayerIndex = old
+        return nil
+    end
+    local res = table.pack(f(...))
+    PlayerIndex = old
+    return table.unpack(res, 1, res.n)
+end
+nt_getTask = function(id) return GetTask(id) end
+nt_setTask = function(id, v) return SetTask(id, v) end
+nt_getCamp = function() return GetCamp() end
+GetTong = function() return "", 0 end
+HaveBeginWar = function() return 0 end
+WhichWarBegin = function() return 0 end
+PARTNER_Count = function() return 0 end
+tongwar_checkinphase = function() return 0 end
+CheckGlobalTradeFlag = function() return 1 end
+LG_GetLeagueObj = function() return 0 end
+LG_GetFirstLeague = function() return 0 end
+LG_GetNextLeague = function() return 0 end
+LG_GetLeagueInfo = function() return "" end
+LG_GetLeagueTask = function() return 0 end
+LG_CreateLeagueObj = function() return 0 end
+LGM_CreateMemberObj = function() return 0 end
+LG_SetLeagueInfo = function() end
+LGM_SetMemberInfo = function() end
+LG_AddMemberToObj = function() end
+LG_ApplyAddLeague = function() return 0 end
+LG_FreeLeagueObj = function() end
+LG_ApplySetLeagueTask = function() end
+LG_ApplyAppendLeagueTask = function() end
+LG_ApplyDoScript = function() end
+LG_GetMemberTask = function() return 0 end
+LG_ApplyAppendMemberTask = function() end
+OB_Create = function() return 0 end
+OB_Release = function() end
+RemoteExecute = function() end
+AddStatData = function() end
+SetSpecItemParam = function() end
+SyncItem = function() end
+SetItemBindState = function() end
+ITEM_SetExpiredTime = function() end
+GetItemName = function() return "" end
+SetNpcTimer = function() end
+CheckIsCanGet150SkillTask = function() return 0 end
+GetTimerId = function() return 0 end
+GetReputeLevel = function() return 0 end
+ReturnRepute = function(default_repute, max_level, reduce_rate)
+    local lv = GetLevel()
+    if lv <= (max_level or 0) then return default_repute or 0 end
+    local r = (default_repute or 0) - (lv - max_level) * (reduce_rate or 0)
+    if r < 1 then r = 1 end
+    return r
+end
+allbrother_0801_CheckIsDialog = function() return 0 end
+allbrother_0801_FindNpcTaskDialog = function() return 0 end
+vt06_isactive = function() return 0 end
+sf06_isactive = function() return 0 end
+tbVNG_LY2011 = { isActive = function() return 0 end }
+tbMasterGift = { getGift = function() end }
+EventSys = {
+    GetType = function()
+        return { OnEvent = function() end }
+    end,
+}
+G_ACTIVITY = { OnMessage = function() end }
+GetExtPoint = function() return 0 end
+GetServerName = function() return "jxonline" end
+-- `LuaGetProductRegion` (`0x08117c70`): name and number of `ProductRegion=4`.
+GetProductRegion = function() return "vn", 4 end
+-- `LuaDynamicExecuteByPlayer` (`0x0813df60`) runs a function of another script for a player.
+-- Post-SHXT hooks (`huoyuedu`, 2012 `activitysys\config\41\extend.lua` double-exp) are ignored
+-- in SHXT scope (returning the passthrough argument unchanged when called by `doubleexp.lua`).
+DynamicExecuteByPlayer = function(_, path, _func, ...)
+    local lower = strlower(path or "")
+    if strfind(lower, "huoyuedu", 1, true) then
+        return nil
+    end
+    if strfind(lower, "activitysys\\config\\41\\extend.lua", 1, true) then
+        return ...
+    end
+    error("DynamicExecuteByPlayer: " .. tostring(path))
+end
+GetAccount = function() return "" end
+GetTongName = function() return "", 0 end
+WriteLog = function() end
+ITEM_GetLatestItemVersion = function() return 0 end
+LV120_SKILL_STATE = 2450
+lvl120skill_learn = function()
+    Say("Nhiệm vụ kỹ năng cấp 120 sẽ sớm được mở.", 0)
+end
+NpcName2Replace = function(s) return s or "" end
+GetLastDiagNpc = function() return 0 end
+GetNpcId = function() return 0 end
+GetNpcName = function() return "" end
+CheckStoreBoxState = function() return 0 end
+-- Bỏ qua tu luyện kỹ năng 120, ngoài phạm vi SHXT.
+Add120SkillExp = function() end
+-- Vật phẩm trong túi được đếm và trừ qua các API túi.
+CalcEquiproomItemCount = function(genre, detail, particular, level)
+    return CalcItemCount(-1, genre, detail, particular, level)
+end
+ConsumeEquiproomItem = function(count, genre, detail, particular, level)
+    return ConsumeItem(-1, count, genre, detail, particular, level)
+end
+daiyitoushi_main = function()
+    Say("Đái nghệ đầu sư: Hiện tại tính năng chuyển môn phái chưa mở, mong hiệp sĩ chuyên tâm tu luyện võ công bản môn.", 0)
+end
+liqiushui = function()
+    Talk(1, "", "Lệ Thu Thủy: Ngươi chưa đủ điều kiện nhận nhiệm vụ chính tuyến này.")
+end
+PlayMusic = function() end
+wdnpc07_Default = function() Say("Đạo khả đạo, phi thường đạo.", 0) end
+OnCancel = function() end
+PrePay = function(n)
+    n = math.floor(n or 0)
+    if n <= 0 then return 1 end
+    if GetCash() >= n then
+        Pay(n)
+        return 1
+    end
+    return 0
+end
+Skill150Dialog = function() return 0 end
+CreateTaskSay = function(tb)
+    if type(tb) ~= "table" or #tb == 0 then return end
+    local title = tostring(tb[1] or ""):gsub("<dec><npc>", ""):gsub("<dec>", ""):gsub("<npc>", "")
+    local opts = {}
+    for i = 2, #tb do
+        opts[#opts + 1] = tb[i]
+    end
+    Say(title, #opts, opts)
+end
+Describe = function(text, n, ...)
+    Say(tostring(text or ""), n or 0, ...)
+end
+local function __jx_find_global_fn(fn)
+    if type(fn) == "string" then return fn end
+    if type(fn) ~= "function" then return "no" end
+    for k, v in pairs(_G) do
+        if v == fn and type(k) == "string" then
+            return k
+        end
+    end
+    return "no"
+end
+DailogClass = {}
+function DailogClass:new(name)
+    local obj = { szTitleMsg = "", tbOptionList = {}, szNpcName = name or "" }
+    setmetatable(obj, { __index = self })
+    return obj
+end
+function DailogClass:AddOptEntry(title, fn, params)
+    self.tbOptionList[#self.tbOptionList + 1] = { title = title, fn = fn, params = params }
+end
+function DailogClass:Show()
+    local title = tostring(self.szTitleMsg or ""):gsub("<npc>", ""):gsub("<dec>", "")
+    local opts = {}
+    for i = 1, #self.tbOptionList do
+        local e = self.tbOptionList[i]
+        local cb = __jx_find_global_fn(e.fn)
+        opts[i] = tostring(e.title or "") .. "/" .. cb
+    end
+    Say(title, #opts, opts)
+end
+tbDailog = DailogClass
+G_TASK = {
+    OnMessage = function() return 0 end,
+    ExecEx = function() return 0 end,
+}
+"#;
+
 type FnNewState = unsafe extern "C" fn() -> *mut c_void;
 type FnClose = unsafe extern "C" fn(*mut c_void);
 type FnOpenLibs = unsafe extern "C" fn(*mut c_void);
@@ -250,6 +430,7 @@ impl LuaState {
         let st = Self { lib, ptr };
         st.exec_chunk("jx_sandbox", LUA_SANDBOX)?;
         st.exec_chunk("jx_prelude", LUA4_PRELUDE)?;
+        st.exec_chunk("shxt_prelude", SHXT_LUA_PRELUDE)?;
         Ok(st)
     }
 
@@ -420,6 +601,12 @@ pub struct ScriptOutcome {
     pub open_box: bool,
     /// `FoundryItem()`: the client opens the khảm nạm window.
     pub open_enchase: bool,
+    /// `CreateTong()` / `OpenTong()`: the client opens the guild creation prompt (`tong_create_open`).
+    pub open_tong_create: bool,
+    /// `ForceLeaveTong()` was called; holds the previous guild name so the caller removes the player from `World.tongs` + `goddess`.
+    pub force_leave_tong: Option<String>,
+    /// `Msg2Tong(dwTongID, szMsg)` messages `(tong_name, msg)` to broadcast to online guild members.
+    pub tong_messages: Vec<(String, String)>,
     pub open_datau: bool,
     /// `KillPlayer()` killed the player while in fight mode.
     pub killed_player: bool,
@@ -433,10 +620,14 @@ pub struct ScriptOutcome {
     pub durability_updates: Vec<(i32, i32)>,
     /// `(skill_id, level, frames, state_type, keep_on_death)` skill states applied via `AddSkillState`.
     pub skill_states: Vec<(i32, i32, i32, i32, bool)>,
+    /// `(skill_id, level)` skills cast via `CastSkill` (`0x081207d0`, e.g. Pháo Hoa / Hoa hồng).
+    pub cast_skills: Vec<(u16, i32)>,
     /// `(event_type, callback)` registered via `AddPlayerEvent`.
     pub player_events: Vec<(i32, String)>,
     /// `(title, prompt, callback)` for `GiveItemUI`.
     pub give_item_ui: Option<(String, String, String)>,
+    /// `(callback, min, max, title)` for `AskClientForNumber` (`0x08138c50`).
+    pub ask_number: Option<(String, i32, i32, String)>,
     /// Mini-map object sync markers `(obj_id, world, x, y, label)`.
     pub minimap_objs: Vec<(i32, i32, i32, i32, String)>,
     /// Optional integer return value from calling a Lua function (e.g. `PickUp` returning `0`).
@@ -561,6 +752,16 @@ pub enum NpcOp {
     SetDeathScript { npc_id: u32, script: String },
     Hide { world_id: i32, name: String, frames: u64 },
     SetParam { npc_id: i32, idx: i32, val: i32 },
+    DropItem {
+        world_id: i32,
+        x: i32,
+        y: i32,
+        genre: u8,
+        detail: u16,
+        particular: u16,
+        level: i32,
+        series: u8,
+    },
     DropRateItem {
         npc_index: i32,
         count: i32,
@@ -616,6 +817,8 @@ pub struct LuaWorldSnapshot {
     pub map_info_files: HashMap<i32, String>,
     /// `npc_id -> (mps_x, mps_y, world_id)` for `GetNpcPos` (`0x0813ec60`).
     pub npc_positions: HashMap<u32, (i32, i32, i32)>,
+    /// Online player indices grouped by their current map.
+    pub map_players: HashMap<i32, Vec<u32>>,
 }
 
 impl Default for LuaWorldSnapshot {
@@ -632,6 +835,7 @@ impl Default for LuaWorldSnapshot {
             glb_values: HashMap::new(),
             map_info_files: HashMap::new(),
             npc_positions: HashMap::new(),
+            map_players: HashMap::new(),
         }
     }
 }
@@ -750,6 +954,8 @@ struct ScriptCtx<'a> {
     rand_seed: u64,
     /// Items on the enchasing table; only set while a script of `script/item/compound` runs.
     bench: Option<enchase::Bench<'a>>,
+    /// Read-only snapshot of guilds for `GetTongCamp`, `GetTongMaster`, `GetTongMemberCount`.
+    tongs: HashMap<String, api::tong::ScriptTongInfo>,
 }
 
 impl<'a> ScriptCtx<'a> {
@@ -858,7 +1064,7 @@ macro_rules! lua_cb {
 mod enchase;
 pub use enchase::{describe_item, preview_enchase, run_enchase, EnchaseEnv, EnchaseType, MAX_EXTRA, RESULT_UNKNOWN};
 
-mod api;
+pub(crate) mod api;
 
 /// Travel tables for the map graph of simbots.
 #[cfg(feature = "simbot")]
@@ -924,8 +1130,10 @@ fn register_jx_api(st: &LuaState) {
         ("IsDisabledUseTownP", cb_is_disabled_use_town_p),
         ("DisabledTeam", cb_disabled_team),
         ("IsDisabledTeam", cb_is_disabled_team),
-        ("DisabledUseHeart", cb_noop_zero),
-        ("DisabledStall", cb_noop_zero),
+        ("DisabledUseHeart", cb_disabled_use_heart),
+        ("IsDisabledUseHeart", cb_is_disabled_use_heart),
+        ("DisabledStall", cb_disabled_stall),
+        ("IsDisabledStall", cb_is_disabled_stall),
         ("SetPunish", cb_set_punish),
         ("SetLogoutRV", cb_set_logout_rv),
         ("SetPKFlag", cb_set_pk_flag),
@@ -973,6 +1181,16 @@ fn register_jx_api(st: &LuaState) {
         ("ConsumeItem", cb_consume_item),
         ("Msg2Faction", cb_msg2faction),
         ("Msg2Team", cb_msg2team),
+        ("Msg2Tong", cb_msg2tong),
+        ("CreateTong", cb_open_tong),
+        ("OpenTong", cb_open_tong),
+        ("GetTong", cb_get_tong),
+        ("GetTongName", cb_get_tong_name),
+        ("GetTongCamp", cb_get_tong_camp),
+        ("GetTongFigure", cb_get_tong_figure),
+        ("GetTongMaster", cb_get_tong_master),
+        ("GetTongMemberCount", cb_get_tong_member_count),
+        ("ForceLeaveTong", cb_force_leave_tong),
         ("Msg2SubWorld", cb_msg2subworld),
         ("AddGlobalNews", cb_add_global_news),
         ("AddGlobalCountNews", cb_add_global_count_news),
@@ -1027,6 +1245,7 @@ fn register_jx_api(st: &LuaState) {
         ("PutMessage", cb_put_message),
         ("GetPos", cb_get_pos),
         ("GetPlayerCount", cb_get_player_count),
+        ("GetMapPlayerList", cb_get_map_player_list),
         ("GetServerName", cb_get_server_name),
         ("SetDeathScript", cb_set_death_script),
         ("AddNpc", cb_add_npc),
@@ -1065,6 +1284,7 @@ fn register_jx_api(st: &LuaState) {
         ("IncludeForRegionVer", cb_noop_zero),
         ("ST_GetTransLifeCount", cb_noop_zero),
         ("Ladder_NewLadder", cb_noop_zero),
+        ("Ladder_GetLadderInfo", cb_noop_zero),
         ("GetMasterTaskState", cb_noop_zero),
         ("IsArenaBegin", cb_noop_zero),
         ("BT_LeaveBattle", cb_bt_leave_battle),
@@ -1111,6 +1331,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetLeadLevel", cb_get_lead_level),
         ("GetName", cb_get_name),
         ("SubWorldIdx2ID", cb_subworld_idx2id),
+        ("SubWorldIdx2MapCopy", cb_subworld_idx2id),
         ("SubWorldID2Idx", cb_subworld_id2idx),
         ("dofile", cb_dofile),
         ("ST_SyncMiniMapObj", cb_st_sync_minimap_obj),
@@ -1132,11 +1353,17 @@ fn register_jx_api(st: &LuaState) {
         ("AddVerItem", cb_add_ver_item),
         ("SetCurDurability", cb_set_cur_durability),
         ("AddSkillState", cb_add_skill_state),
+        ("CastSkill", cb_cast_skill),
         ("AddPlayerEvent", cb_add_player_event),
         ("GiveItemUI", cb_give_item_ui),
         ("GetGiveItemUnit", cb_get_give_item_unit),
         ("GetItemProp", cb_get_item_prop),
+        ("GetItemStackCount", cb_get_item_stack_count),
         ("GetItemMagicAttrib", cb_get_item_magic_attrib),
+        ("GetItemParam", cb_get_item_param),
+        ("GetItemName", cb_get_item_name),
+        ("SetSpecItemParam", cb_set_spec_item_param),
+        ("SyncItem", cb_sync_item),
         ("RemoveItemByIndex", cb_remove_item_by_index),
         ("Prise", cb_prise),
         ("GetByte", cb_get_byte),
@@ -1158,6 +1385,7 @@ fn register_jx_api(st: &LuaState) {
         ("GetNpcParam", cb_get_npc_param),
         ("SetNpcParam", cb_set_npc_param),
         ("NPCINFO_GetSeries", cb_npcinfo_get_series),
+        ("DropItem", cb_drop_item),
         ("ITEM_DropRateItem", cb_item_drop_rate_item),
         ("PushString", cb_push_string),
         ("AppendString", cb_append_string),
@@ -1501,6 +1729,7 @@ fn run_loaded_script_multi(
         str_stack: Vec::new(),
         rand_seed: 1,
         bench: None,
+        tongs: api::tong::current_tong_snapshot(),
     };
     ctx.included
         .insert(script_cache_key(script_vpath));

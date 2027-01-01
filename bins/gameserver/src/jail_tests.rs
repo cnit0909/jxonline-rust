@@ -77,7 +77,7 @@ fn call(
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn surrender_with_2_pk_clears_after_two_timer_ticks_and_leaves() {
     let root = server_root();
-    let tbl = PlayerTables::load(&root);
+    let tbl = jx_legacy_loader::load_player_tables(&root);
     let mut pv = make_pv(&tbl, 176, 2, 1234, 0, 1000);
     pv.stats.tasks.insert(93, 1); // Lâm An
 
@@ -117,7 +117,7 @@ fn surrender_with_2_pk_clears_after_two_timer_ticks_and_leaves() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn bail_out_early_and_visit_then_leave() {
     let root = server_root();
-    let tbl = PlayerTables::load(&root);
+    let tbl = jx_legacy_loader::load_player_tables(&root);
 
     // Bail out early: PK = 2 -> bail = 2 * 2 * 10000 = 40000.
     let mut pv = make_pv(&tbl, 208, 2, 50_000, 0, 1000);
@@ -155,7 +155,7 @@ fn bail_out_early_and_visit_then_leave() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn refuses_surrender_below_minus_50_exp_percent() {
     let root = server_root();
-    let tbl = PlayerTables::load(&root);
+    let tbl = jx_legacy_loader::load_player_tables(&root);
     let mut pv = make_pv(&tbl, 176, 2, 500, -510, 1000);
 
     let out = call(&root, &tbl, GUARD, "atone", &mut pv);
@@ -174,7 +174,7 @@ fn refuses_surrender_below_minus_50_exp_percent() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn get_exp_percent_and_disabled_team_lua_api() {
     let root = server_root();
-    let tbl = PlayerTables::load(&root);
+    let tbl = jx_legacy_loader::load_player_tables(&root);
     let dir = std::env::temp_dir().join(format!("jx_jail_probe_{}", std::process::id()));
     std::fs::create_dir_all(dir.join("script")).unwrap();
     std::fs::write(
@@ -208,8 +208,8 @@ fn get_exp_percent_and_disabled_team_lua_api() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn disabled_team_blocks_team_invite() {
     let root = server_root();
-    let tbl = PlayerTables::load(&root);
-    let catalog = ItemCatalog::load(&root);
+    let tbl = jx_legacy_loader::load_player_tables(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
     let mut role_a = make_role("A", &tbl, &catalog, 208);
     role_a.stats.disabled_team = true;
     let role_b = make_role("B", &tbl, &catalog, 208);
@@ -235,8 +235,8 @@ fn disabled_team_blocks_team_invite() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn disconnect_and_reload_in_jail_preserves_timer_and_disabled_team() {
     let root = server_root();
-    let tbl = PlayerTables::load(&root);
-    let catalog = ItemCatalog::load(&root);
+    let tbl = jx_legacy_loader::load_player_tables(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
     let mut role = make_role("Prisoner", &tbl, &catalog, 208);
     role.stats.timer_task_id = 9;
     role.stats.timer_rest_frames = 54321;

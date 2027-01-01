@@ -7,7 +7,7 @@ use crate::player::*;
 use crate::player::skill_eval::eval_skill_script_attribs;
 
 fn check_series_resistances(data: &str) {
-    let tables = PlayerTables::load(&DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join(data)).unwrap());
+    let tables = jx_legacy_loader::load_player_tables(&DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join(data)).unwrap());
     assert_eq!((tables.attack_frame, tables.cast_frame, tables.hurt_frame), (18, 18, 12));
     let want = [
         (1, [[0; 5]; 5]),
@@ -29,7 +29,7 @@ fn check_series_resistances(data: &str) {
 fn load_tables() -> PlayerTables {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let root = DataRoot::open(path).unwrap();
-    PlayerTables::load(&root)
+    jx_legacy_loader::load_player_tables(&root)
 }
 
     #[test]
@@ -37,7 +37,7 @@ fn load_tables() -> PlayerTables {
     fn split_skill_damage_distinguishes_inner_and_outer_skills() {
         let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
             .expect("open server DataRoot");
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         // Độc Sa chưởng (63): inner/elemental poison skill (IsPhysical=0)
         let inner_def = tables.skill_def(63);
         // Huyết Đao Độc Sát (65): outer poison skill (IsPhysical=1)
@@ -166,7 +166,7 @@ fn load_tables() -> PlayerTables {
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn phase4_deadly_skill_bonus_and_steal_helpers() {
         let root = DataRoot::open("../../data/server").unwrap();
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let mut stats = CharacterStats::new_wood(&tables);
         let l = |attr_id, val| crate::item::MagicLine { attr_id, val, param3: 0 };
         let f = || l(0, 0);
@@ -251,7 +251,7 @@ fn load_tables() -> PlayerTables {
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn buff_42_and_passive_66_per_element_resist_323() {
         let Ok(root) = DataRoot::open("../../data/client") else { return };
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let mut s = CharacterStats::new_wood(&tables);
         let base_res = s.resistances(&tables);
 
@@ -289,7 +289,7 @@ fn load_tables() -> PlayerTables {
     #[cfg_attr(no_client_data, ignore = "cần data/client")]
     fn kunlun_curses_175_392_393_394_and_stun_181_match_spec_339() {
         let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
 
         let mut status = crate::combat::CombatStatus::default();
         for sid in [175u16, 392, 393, 394] {
@@ -340,7 +340,7 @@ fn load_tables() -> PlayerTables {
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn tianren_buff_150_and_six_curses_evaluate_correctly_284() {
         let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
 
         // Buff 150 (Thiên Ma Giải Thể): all attributes parsed via extract_timed_bonus_from_attrs
         let s150 = tables.skill_def(150).expect("skill 150");
@@ -391,7 +391,7 @@ fn load_tables() -> PlayerTables {
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn base_resistances_follow_the_level_and_add_bonuses_before_the_cap_297() {
         check_series_resistances("../../data/server");
-        let tables = PlayerTables::load(&DataRoot::open("../../data/server").unwrap());
+        let tables = jx_legacy_loader::load_player_tables(&DataRoot::open("../../data/server").unwrap());
         let mut stats = CharacterStats::new_wood(&tables);
         let light = |s: &CharacterStats| s.resistances(&tables).2;
         stats.set_level(100, &tables);
@@ -415,7 +415,7 @@ fn load_tables() -> PlayerTables {
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn per_element_resist_splits_351_48_and_117_328() {
         let Ok(root) = DataRoot::open("../../data/server") else { return };
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let mut npc = crate::aura::tests::make_test_npc(1, 53, 1000, 1000, 10_000);
         npc.phys_res = 0;
         npc.cold_res = 0;

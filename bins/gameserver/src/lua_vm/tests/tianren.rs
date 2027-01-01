@@ -42,7 +42,7 @@ fn fire_player(tables: &PlayerTables, level: i32, world: i32) -> ScriptPlayerVie
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_enroll_high_level_only_grants_135_145_and_advances_uworld1000() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let empty = HashMap::new();
 
     // Chặn cấp < 10.
@@ -96,7 +96,7 @@ fn tianren_enroll_high_level_only_grants_135_145_and_advances_uworld1000() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_add_tr_removes_post_shxt_skills() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut p90 = fire_player(&tables, 90, 49);
     p90.stats.faction = "tianren".into();
 
@@ -113,7 +113,7 @@ fn tianren_add_tr_removes_post_shxt_skills() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_level10_and_level20_quests_full_lua_vm_flow() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let empty = HashMap::new();
 
     let mut p = fire_player(&tables, 10, 49);

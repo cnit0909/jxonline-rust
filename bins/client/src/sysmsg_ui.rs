@@ -20,6 +20,7 @@ use crate::friend_ui::wire_token;
 use crate::hud_ui::{InGameUiState, UiBlocker};
 use crate::quest_ui::QuestJournalState;
 use crate::ui::{load_spr_frame, load_spr_frames, Ini};
+use crate::ui_kit::{hit_test_opt, set_node_visible, sync_window_node, UiWindow};
 use crate::ui_manager::{BOTTOM_HUD_H, UiLayer, UiPointerState, UiSurface, UiSurfaceKind};
 use crate::{Form, Net};
 
@@ -116,6 +117,8 @@ pub enum SysMsgAction {
     OpenQuest,
     /// `byConfirmType = 7` (`SMCT_UI_TEAM_INVITE`): opens 3-button confirm for party invite.
     TeamInvite { leader_id: u32, leader_name: String },
+    /// Join application sent to a recruiting leader (`team_apply_req` -> `team_reply_apply`).
+    TeamApply { applicant_id: u32, applicant_name: String },
     /// `byConfirmType = 11` (`SMCT_UI_FRIEND_INVITE`): opens 3-button confirm for friend invite.
     FriendInvite { requester: String },
     /// `byConfirmType = 12` (`SMCT_UI_TRADE`): opens 3-button confirm for trade request.
@@ -132,7 +135,10 @@ impl SysMsgAction {
     pub fn needs_confirm(&self) -> bool {
         matches!(
             self,
-            Self::TeamInvite { .. } | Self::FriendInvite { .. } | Self::TradeInvite { .. }
+            Self::TeamInvite { .. }
+                | Self::TeamApply { .. }
+                | Self::FriendInvite { .. }
+                | Self::TradeInvite { .. }
         )
     }
 
@@ -146,6 +152,9 @@ impl SysMsgAction {
         match self {
             Self::TeamInvite { leader_id, .. } => {
                 Some(format!("team_reply {leader_id} {}", u8::from(accept)))
+            }
+            Self::TeamApply { applicant_id, .. } => {
+                Some(format!("team_reply_apply {applicant_id} {}", u8::from(accept)))
             }
             Self::FriendInvite { requester } => {
                 let tok = wire_token(requester);
@@ -241,6 +250,26 @@ impl SysMsgState {
             action: SysMsgAction::TeamInvite {
                 leader_id,
                 leader_name,
+            },
+            arrived_at: now,
+        })
+    }
+
+    /// Party join application queued for the recruiting leader (`team_apply_req`).
+    pub fn push_team_apply(
+        &mut self,
+        applicant_id: u32,
+        applicant_name: impl Into<String>,
+        now: f64,
+    ) -> bool {
+        let applicant_name = applicant_name.into();
+        self.push(SysMsgItem {
+            icon: SysMsgIcon::Team,
+            text: format!("{applicant_name} xin gia nhập nhóm của Bạn"),
+            priority: 2,
+            action: SysMsgAction::TeamApply {
+                applicant_id,
+                applicant_name,
             },
             arrived_at: now,
         })
@@ -565,6 +594,7 @@ pub fn spawn_sysmsg_ui(commands: &mut Commands, files: &Files, images: &mut Asse
             GlobalZIndex(UiLayer::POPUP),
             UiBlocker,
             UiSurface::new(UiSurfaceKind::SysMsgConfirm, UiLayer::POPUP),
+            UiWindow::new("sysmsg_confirm", UiSurfaceKind::SysMsgConfirm, UiLayer::POPUP).closable_by_esc(false),
             SysMsgConfirmRoot,
         ))
         .with_children(|bar| {
@@ -632,14 +662,10 @@ pub fn update_sysmsg_ui(
 
     // 1. Confirmation dialog interactions (`Đồng ý` / `Cự tuyệt` / `Xem nhẹ`).
     if state.active_confirm.is_some() {
-        let allow_confirm = pointer.allows(UiSurfaceKind::SysMsgConfirm);
-        let hovered = if allow_confirm {
-            cursor.and_then(|pt| {
-                btn_q
-                    .iter()
-                    .find(|(_, cn, tf)| cn.size.x > 0.0 && cn.contains_point(**tf, pt))
-                    .map(|(b, ..)| *b)
-            })
+        let hovered = if pointer.allows(UiSurfaceKind::SysMsgConfirm) {
+            btn_q
+                .iter()
+                .find_map(|(b, cn, tf)| hit_test_opt(cursor, cn, tf).then_some(*b))
         } else {
             None
         };
@@ -665,14 +691,9 @@ pub fn update_sysmsg_ui(
     }
 
     // 2. Bottom-right icon interactions (hover, left-click open, right-click quick dismiss).
-    let allow_icon = pointer.allows(UiSurfaceKind::SysMsgIcon);
     let over_icon = !state.queue.is_empty()
-        && allow_icon
-        && cursor.is_some_and(|pt| {
-            icon_q
-                .iter()
-                .any(|(cn, tf)| cn.size.x > 0.0 && cn.contains_point(*tf, pt))
-        });
+        && pointer.allows(UiSurfaceKind::SysMsgIcon)
+        && icon_q.iter().any(|(cn, tf)| hit_test_opt(cursor, cn, tf));
     if over_icon && !state.hovered_icon {
         audio.play_ui(UiSound::OverOutgameBtn);
     }
@@ -694,6 +715,7 @@ pub fn update_sysmsg_ui(
                     }
                     SysMsgAction::InfoOnly
                     | SysMsgAction::TeamInvite { .. }
+                    | SysMsgAction::TeamApply { .. }
                     | SysMsgAction::FriendInvite { .. }
                     | SysMsgAction::TradeInvite { .. } => {}
                 }
@@ -762,7 +784,7 @@ pub fn sync_sysmsg_ui(
         ),
     >,
     mut confirm_root_q: Query<
-        &mut Node,
+        (&mut UiWindow, &mut Node),
         (
             With<SysMsgConfirmRoot>,
             Without<SysMsgIconBtn>,
@@ -792,33 +814,21 @@ pub fn sync_sysmsg_ui(
     let blink_frame = ((time.elapsed_secs() * BLINK_HZ) as usize) & 1;
 
     for (mut node, mut img) in &mut icon_q {
-        if let Some(item) = top {
-            node.display = Display::Flex;
-            if let Some(assets) = assets.as_deref() {
-                let frames = &assets.frames[item.icon as usize];
-                let frame_idx = if item.action.blinks() && frames.len() > 1 {
-                    blink_frame
-                } else {
-                    0
-                };
-                if let Some(h) = frames.get(frame_idx).or_else(|| frames.first()) {
-                    if img.image != *h {
-                        img.image = h.clone();
-                    }
+        set_node_visible(&mut node, top.is_some());
+        if let (Some(item), Some(assets)) = (top, assets.as_deref()) {
+            let frames = &assets.frames[item.icon as usize];
+            let idx = if item.action.blinks() && frames.len() > 1 { blink_frame } else { 0 };
+            if let Some(h) = frames.get(idx).or_else(|| frames.first()) {
+                if img.image != *h {
+                    img.image = h.clone();
                 }
             }
-        } else {
-            node.display = Display::None;
         }
     }
 
     let show_badge = f.in_game && state.queue.len() > 1;
     for mut node in &mut badge_root_q {
-        node.display = if show_badge {
-            Display::Flex
-        } else {
-            Display::None
-        };
+        set_node_visible(&mut node, show_badge);
     }
     if show_badge {
         let count_str = state.queue.len().to_string();
@@ -831,11 +841,7 @@ pub fn sync_sysmsg_ui(
 
     let show_hover = state.hovered_icon && top.is_some() && state.active_confirm.is_none();
     for mut node in &mut hover_box_q {
-        node.display = if show_hover {
-            Display::Flex
-        } else {
-            Display::None
-        };
+        set_node_visible(&mut node, show_hover);
     }
     if let Some(item) = top.filter(|_| show_hover) {
         for mut txt in &mut hover_txt_q {
@@ -845,17 +851,9 @@ pub fn sync_sysmsg_ui(
         }
     }
 
-    let active = if f.in_game {
-        state.active_confirm.as_ref()
-    } else {
-        None
-    };
-    for mut node in &mut confirm_root_q {
-        node.display = if active.is_some() {
-            Display::Flex
-        } else {
-            Display::None
-        };
+    let active = if f.in_game { state.active_confirm.as_ref() } else { None };
+    for (mut win, mut node) in &mut confirm_root_q {
+        sync_window_node(&mut win, &mut node, active.is_some());
     }
     if let Some(item) = active {
         for mut txt in &mut confirm_txt_q {
@@ -1015,6 +1013,25 @@ mod tests {
             "KUiInformation3 confirm bar must sit directly above the bottom-right icon"
         );
         assert_eq!((24.0 * ICON_SCALE).round(), ICON_SIZE_PX);
+    }
+
+    #[test]
+    fn team_apply_sysmsg_confirm_commands_620() {
+        let mut st = SysMsgState::default();
+        assert!(st.push_team_apply(77, "Doan Du", 10.0));
+        assert!(!st.push_team_apply(77, "Doan Du", 11.0), "duplicate must be filtered");
+        let item = st.queue.pop().unwrap();
+        assert_eq!(item.icon, SysMsgIcon::Team);
+        assert!(item.action.needs_confirm());
+        assert_eq!(
+            item.action.confirm_command(SysMsgConfirmBtn::Accept).as_deref(),
+            Some("team_reply_apply 77 1")
+        );
+        assert_eq!(
+            item.action.confirm_command(SysMsgConfirmBtn::Refuse).as_deref(),
+            Some("team_reply_apply 77 0")
+        );
+        assert_eq!(item.action.confirm_command(SysMsgConfirmBtn::Ignore), None);
     }
 
     #[test]

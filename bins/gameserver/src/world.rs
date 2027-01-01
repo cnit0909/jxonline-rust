@@ -20,6 +20,7 @@ pub struct WorldSlot {
     pub index: i32,
     pub id: i32,
     pub folder: String,
+    pub npc_auto_level: Option<(i16, i16)>,
     pub state: WorldState,
 }
 
@@ -55,10 +56,23 @@ pub fn worlds_of(root: &DataRoot, ids: &[i32]) -> Vec<WorldSlot> {
         } else {
             wor_state(root, &folder)
         };
+        // Mirrors `KSubWorld::LoadMap` (`re/dump/src/KSubWorld.c:1980-1996`).
+        let npc_auto_level = if maplist.get_int("List", &format!("{id}_NpcAutoLevelFlag"), 0) != 0 {
+            let min = maplist.get_int("List", &format!("{id}_NpcAutoLevelMin"), 1);
+            let max = maplist.get_int("List", &format!("{id}_NpcAutoLevelMax"), 1);
+            if min < 1 || max < 1 || max < min {
+                Some((1, 1))
+            } else {
+                Some((min as i16, max as i16))
+            }
+        } else {
+            None
+        };
         slots.push(WorldSlot {
             index,
             id,
             folder,
+            npc_auto_level,
             state,
         });
     }

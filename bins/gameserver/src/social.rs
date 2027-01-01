@@ -4,7 +4,10 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use jx_role::{FriendEntry, OfflineWhisper, SocialData, DEFAULT_FRIEND_GROUP, MAX_OFFLINE_WHISPERS};
+use jx_role::{FriendEntry, OfflineWhisper, SocialData, MAX_OFFLINE_WHISPERS};
+
+/// Default friend group name (`KPlayerChat::Release` `0x081de8c7`, SHXT `"Hảo hữu"`).
+pub const DEFAULT_FRIEND_GROUP: &str = "Hảo hữu";
 
 use crate::listen::{Account, Role};
 

@@ -19,6 +19,7 @@ use crate::char_ui::{self, load_jpg_image, CharSelectState, CharUiAssets, LoginP
 use crate::files::{frame_image, Files};
 use crate::options_ui::OptionsUi;
 use crate::ui::{parse_ini, Rect4, Section, H, W};
+use crate::ui_kit::wheel_line_delta;
 use crate::{skip_pending_replies, Form, Net};
 
 const DOUBLE_CLICK_SECS: f32 = 0.4;
@@ -602,6 +603,11 @@ fn stage_in(win_w: f32, win_h: f32) -> (f32, Vec2) {
     (scale, Vec2::new((win_w - W * scale) / 2.0, (win_h - H * scale) / 2.0))
 }
 
+/// Scale that fits the 800x600 stage to a window (also used by the character creation screens).
+pub fn stage_scale(win_w: f32, win_h: f32) -> f32 {
+    stage_in(win_w, win_h).0
+}
+
 fn stage_cursor(win: &Window) -> Option<Vec2> {
     let (scale, corner) = stage_in(win.width(), win.height());
     win.cursor_position().map(|p| (p - corner) / scale)
@@ -945,7 +951,7 @@ pub fn update_input(
 ) {
     // Always drain, so a key pressed on another screen is not replayed here.
     let events: Vec<KeyboardInput> = key_events.read().cloned().collect();
-    let scroll: f32 = wheel.read().map(|w| w.y).sum();
+    let scroll: f32 = wheel_line_delta(&mut wheel);
     if ctx.options.open {
         return;
     }
@@ -1122,6 +1128,7 @@ pub fn sync_screen(
     let has_button = f.notice.as_ref().is_none_or(|n| n.kind != NoticeKind::Busy);
     let want_scale = match (screen, f.phase, win.iter().next()) {
         (Some(_), _, Some(w)) => stage_in(w.width(), w.height()).0,
+        (None, LoginPhase::NativePlace | LoginPhase::CharCreate, Some(w)) => stage_in(w.width(), w.height()).0,
         (None, LoginPhase::InGame, Some(w)) => crate::ui_manager::in_game_ui_scale(w.width(), w.height()),
         _ => 1.0,
     };

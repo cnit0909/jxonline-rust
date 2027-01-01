@@ -67,11 +67,20 @@ BINARY_SUFFIXES = {
 SKIP_DIRS = {"roledb", ".git", "original-jxonline-minhphung"}
 
 # TCVN3 (ABC / VLTK) single-byte Vietnamese. Values verified against the
-# 8012aa4c5 item-table conversion, plus remaining standard TCVN3 letters.
-# Bytes 0x80-0x9F are left unmapped except the curly quotes seen in those tables.
-TCVN3 = {
+# 8012aa4c5 item-table conversion, plus remaining standard TCVN3 letters and
+# CP1252 punctuation bytes used alongside TCVN3 in JX scripts/tables.
+CP1252_PUNCT = {
+    0x85: "\u2026",
+    0x91: "\u2018",
+    0x92: "\u2019",
     0x93: "\u201c",
     0x94: "\u201d",
+    0x96: "\u2013",
+    0x97: "\u2014",
+}
+
+TCVN3 = {
+    **CP1252_PUNCT,
     0xA1: "Ă",
     0xA2: "Â",
     0xA3: "Ê",
@@ -448,11 +457,72 @@ def repair_magicattrib_ge(source: Path | None) -> None:
     )
 
 
+C1_PUNCT_REPAIR = {chr(code): glyph for code, glyph in CP1252_PUNCT.items()}
+
+
+def _other_c1_count(text: str) -> int:
+    return sum(1 for ch in text if 0x80 <= ord(ch) <= 0x9F and ch not in C1_PUNCT_REPAIR)
+
+
+def repair_c1_punct_text(text: str) -> tuple[str, Counter]:
+    """Replace Latin-1 C1 punctuation leftovers (U+0085, U+0091..U+0097) in UTF-8 text.
+
+    Splits on `\\n` rather than `str.splitlines()` because Python treats U+0085
+    (NEL) as a line break. Skips files with >1 unmapped C1 control character
+    (e.g. mojibake player-name tables) and skips any individual line containing
+    unmapped C1 control characters.
+    """
+    counts: Counter = Counter()
+    if not any(ch in text for ch in C1_PUNCT_REPAIR):
+        return text, counts
+    if _other_c1_count(text) > 1:
+        return text, counts
+
+    out_lines: list[str] = []
+    for line in text.split("\n"):
+        if not any(ch in line for ch in C1_PUNCT_REPAIR) or _other_c1_count(line) > 0:
+            out_lines.append(line)
+            continue
+        chars = []
+        for ch in line:
+            repl = C1_PUNCT_REPAIR.get(ch)
+            if repl is not None:
+                counts[f"U+{ord(ch):04X}"] += 1
+                chars.append(repl)
+            else:
+                chars.append(ch)
+        out_lines.append("".join(chars))
+    return "\n".join(out_lines), counts
+
+
+def repair_c1_punct_tree(root: Path, dry_run: bool) -> Counter:
+    stats: Counter = Counter()
+    for path in iter_data_files(root):
+        data = path.read_bytes()
+        if is_probably_binary(path, data) or not is_text_candidate(path):
+            continue
+        has_bom = data.startswith(b"\xef\xbb\xbf")
+        try:
+            text = data.decode("utf-8-sig" if has_bom else "utf-8")
+        except UnicodeDecodeError:
+            continue
+        repaired, counts = repair_c1_punct_text(text)
+        if not counts:
+            continue
+        stats["files"] += 1
+        stats.update(counts)
+        if not dry_run:
+            prefix = b"\xef\xbb\xbf" if has_bom else b""
+            path.write_bytes(prefix + repaired.encode("utf-8"))
+    return stats
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--convert", action="store_true")
+    parser.add_argument("--repair-c1-punct", action="store_true")
     parser.add_argument("--restore-broken-res", action="store_true")
     parser.add_argument("--repair-magicattrib-ge", action="store_true")
     parser.add_argument(
@@ -470,6 +540,14 @@ def main() -> int:
         restore_broken_item_tables()
     if args.repair_magicattrib_ge:
         repair_magicattrib_ge(args.magicattrib_source if args.magicattrib_source.exists() else None)
+
+    if args.repair_c1_punct:
+        stats = repair_c1_punct_tree(args.root, dry_run=args.dry_run)
+        mode = "dry-run" if args.dry_run else "repair-c1-punct"
+        print(f"{mode} stats:")
+        for key, value in sorted(stats.items()):
+            print(f"{key:20} {value}")
+        return 0
 
     if args.inventory:
         counts = inventory(args.root)

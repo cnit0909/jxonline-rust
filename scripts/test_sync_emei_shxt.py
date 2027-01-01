@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from sync_emei_shxt import LATER_SKILLS, SCRIPT, patched, sync
+from sync_emei_shxt import LATER_SKILLS, REQ80_SKILLS, SCRIPT, SKILLS_TXT, patch_skills_txt, patched, sync
 
 
 GRANTS = b"".join(
@@ -105,6 +105,33 @@ class EmeiSyncTest(unittest.TestCase):
             self.skipTest("Thiếu dữ liệu client SHXT")
         source = path.read_bytes()
         self.assertEqual(patched(source), source)
+
+    def test_patch_skills_txt_fixes_93_name_and_req_level_80(self):
+        before = (
+            b"\xef\xbb\xbfSkillName\tSkillId\tReqLevel\r\n"
+            + "Từ Hàng Phổ D\t93\t20\r\n".encode("utf-8")
+            + "Tam Nga Tề Tuyết \t328\t90\r\n".encode("utf-8")
+            + "Ngọc Tuyền Tẩy Trần \t329\t90\r\n".encode("utf-8")
+            + "Kim Đỉnh Phật Quang \t331\t90\r\n".encode("utf-8")
+            + "Phổ Độ Chúng Sinh \t332\t90\r\n".encode("utf-8")
+            + "Phong Sương Toái Ảnh \t380\t80\r\n".encode("utf-8")
+        )
+        after = patch_skills_txt(before)
+        self.assertIn("Từ Hàng Phổ Độ\t93\t20\r\n".encode("utf-8"), after)
+        for sid in REQ80_SKILLS:
+            self.assertIn(f"\t{sid}\t80\r\n".encode("utf-8"), after)
+        # Idempotent and preserves BOM + CRLF.
+        self.assertTrue(after.startswith(b"\xef\xbb\xbf"))
+        self.assertEqual(patch_skills_txt(after), after)
+
+    def test_real_server_and_client_skills_txt_are_synced_107(self):
+        repo = Path(__file__).resolve().parents[1]
+        for side in ("data/server", "data/client"):
+            path = repo / side / SKILLS_TXT
+            if not path.is_file():
+                self.skipTest(f"Thiếu {side}/{SKILLS_TXT}")
+            raw = path.read_bytes()
+            self.assertEqual(patch_skills_txt(raw), raw, f"{side}/{SKILLS_TXT} chưa chạy sync_emei_shxt.py")
 
 
 if __name__ == "__main__":

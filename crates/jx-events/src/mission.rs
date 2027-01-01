@@ -5,8 +5,6 @@
 
 use std::collections::HashMap;
 
-use jx_data::DataRoot;
-
 pub const MAX_MISSION_VALUE_COUNT: usize = 100;
 pub const MAX_TIMER_PERMISSION: usize = 3;
 
@@ -241,6 +239,69 @@ impl Mission {
     }
 }
 
+/// One scheduled entry from `\settings\systemtimetask.txt` (`InitSystemTimeTask`, `0x08067360`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemTimeTask {
+    pub hour: u8,
+    pub min: u8,
+    pub script: String,
+}
+
+/// Converts `unix_secs` to local `(day_key, hour, min)` matching `localtime()` in
+/// `InitSystemTimeTask` (`0x08067360`) and `g_GetNextSystemTimeTask` (`0x08112c90`).
+pub fn local_day_hour_min(unix_secs: u64) -> (u64, u8, u8) {
+    #[cfg(unix)]
+    {
+        let t = unix_secs as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let res = unsafe { libc::localtime_r(&t, &mut tm) };
+        if !res.is_null() {
+            let year = (tm.tm_year as i64 + 1900).max(0) as u64;
+            let yday = tm.tm_yday.max(0) as u64;
+            return (year * 400 + yday, tm.tm_hour as u8, tm.tm_min as u8);
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct WinTm {
+            tm_sec: i32,
+            tm_min: i32,
+            tm_hour: i32,
+            tm_mday: i32,
+            tm_mon: i32,
+            tm_year: i32,
+            tm_wday: i32,
+            tm_yday: i32,
+            tm_isdst: i32,
+        }
+        extern "C" {
+            fn _localtime64_s(tm: *mut WinTm, time: *const i64) -> i32;
+        }
+        let t = unix_secs as i64;
+        let mut tm = WinTm {
+            tm_sec: 0,
+            tm_min: 0,
+            tm_hour: 0,
+            tm_mday: 0,
+            tm_mon: 0,
+            tm_year: 0,
+            tm_wday: 0,
+            tm_yday: 0,
+            tm_isdst: 0,
+        };
+        if unsafe { _localtime64_s(&mut tm, &t) } == 0 {
+            let year = (tm.tm_year as i64 + 1900).max(0) as u64;
+            let yday = tm.tm_yday.max(0) as u64;
+            return (year * 400 + yday, tm.tm_hour as u8, tm.tm_min as u8);
+        }
+    }
+    let total_mins = unix_secs / 60;
+    let day = total_mins / 1440;
+    let mins_of_day = (total_mins % 1440) as u32;
+    (day, (mins_of_day / 60) as u8, (mins_of_day % 60) as u8)
+}
+
 /// Manages all active missions keyed by `(world_id, mission_id)` plus loaded mapping tables.
 #[derive(Debug, Default)]
 pub struct MissionManager {
@@ -252,17 +313,54 @@ pub struct MissionManager {
     pub world_strings: HashMap<i32, HashMap<i32, String>>,
     pub timer_scripts: HashMap<u32, String>,
     pub mission_scripts: HashMap<u32, String>,
+    /// Scheduled wall-clock scripts loaded from `\settings\systemtimetask.txt`.
+    pub system_time_tasks: Vec<SystemTimeTask>,
+    /// Last `(day, hour, min)` slot processed by `take_due_system_time_tasks` to fire once per minute.
+    pub last_system_time_slot: Option<(u64, u8, u8)>,
 }
 
 impl MissionManager {
-    pub fn load(root: &mut DataRoot) -> Self {
+    pub fn from_parts(
+        timer_scripts: HashMap<u32, String>,
+        mission_scripts: HashMap<u32, String>,
+        system_time_tasks: Vec<SystemTimeTask>,
+    ) -> Self {
         Self {
             active: HashMap::new(),
             world_values: HashMap::new(),
             world_strings: HashMap::new(),
-            timer_scripts: load_id_script_table(root, r"\settings\TimerTask.txt"),
-            mission_scripts: load_id_script_table(root, r"\settings\task\missions.txt"),
+            timer_scripts,
+            mission_scripts,
+            system_time_tasks,
+            last_system_time_slot: None,
         }
+    }
+
+    /// Returns scripts due at the given local `(day_key, hour, min)` slot.
+    /// Each `(day_key, hour, min)` slot fires at most once (`g_GetNextSystemTimeTask`, `0x08112c90`).
+    pub fn take_due_system_time_tasks_at(
+        &mut self,
+        day_key: u64,
+        hour: u8,
+        min: u8,
+    ) -> Vec<String> {
+        let slot = (day_key, hour, min);
+        if self.last_system_time_slot == Some(slot) {
+            return Vec::new();
+        }
+        self.last_system_time_slot = Some(slot);
+        self.system_time_tasks
+            .iter()
+            .filter(|t| t.hour == hour && t.min == min)
+            .map(|t| t.script.clone())
+            .collect()
+    }
+
+    /// Returns scripts due at local wall-clock time derived from `unix_secs` via `localtime()`
+    /// (`InitSystemTimeTask` `0x08067360`, `g_GetNextSystemTimeTask` `0x08112c90`).
+    pub fn take_due_system_time_tasks(&mut self, unix_secs: u64) -> Vec<String> {
+        let (day_key, hour, min) = local_day_hour_min(unix_secs);
+        self.take_due_system_time_tasks_at(day_key, hour, min)
     }
 
     /// Mirrors `LuaInitMission` (`0x08146490`): returns `true` if newly opened,
@@ -401,38 +499,6 @@ impl MissionManager {
     }
 }
 
-/// Parses a two-column tab-separated file (`ID\tSCRIPT`), handling UTF-8 BOM or GBK bytes.
-pub fn load_id_script_table(root: &mut DataRoot, vpath: &str) -> HashMap<u32, String> {
-    let mut out = HashMap::new();
-    let Ok(bytes) = root.read(vpath) else {
-        return out;
-    };
-    let text = String::from_utf8(bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    for line in text.lines().skip(1) {
-        let mut cols = line.split('\t');
-        let Some(id_s) = cols.next().map(str::trim) else {
-            continue;
-        };
-        let Some(script_raw) = cols.next() else {
-            continue;
-        };
-        let script_s = script_raw
-            .split_once("--")
-            .map(|(head, _)| head)
-            .unwrap_or(script_raw)
-            .trim();
-        let Ok(id) = id_s.parse::<u32>() else {
-            continue;
-        };
-        if !script_s.is_empty() {
-            out.insert(id, jx_data::ten_file::to_new(script_s).replace('/', "\\"));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,21 +585,39 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn loads_real_timer_task_and_missions_tables() {
-        let root_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("data")
-            .join("server");
-        if !root_dir.exists() {
-            return;
-        }
-        let mut root = DataRoot::open(&root_dir).expect("open data/server");
-        let mgr = MissionManager::load(&mut root);
-        assert!(mgr.timer_scripts.contains_key(&1));
-        assert!(mgr.timer_scripts.contains_key(&20));
-        assert!(mgr.mission_scripts.contains_key(&1));
-        assert!(mgr.mission_scripts.contains_key(&10));
+    fn system_time_task_fires_once_per_minute_slot() {
+        let mut mgr = MissionManager::default();
+        mgr.system_time_tasks.push(SystemTimeTask {
+            hour: 0,
+            min: 0,
+            script: r"\script\missions\fengling_ferry\fldmap_boat1.lua".into(),
+        });
+        mgr.system_time_tasks.push(SystemTimeTask {
+            hour: 1,
+            min: 0,
+            script: r"\script\missions\fengling_ferry\fldmap_boat1.lua".into(),
+        });
+
+        // Explicit local slot: 00:00 -> fires once, second call in same minute is ignored.
+        assert_eq!(mgr.take_due_system_time_tasks_at(1, 0, 0).len(), 1);
+        assert!(mgr.take_due_system_time_tasks_at(1, 0, 0).is_empty());
+        // 00:01 -> no entry for minute 1
+        assert!(mgr.take_due_system_time_tasks_at(1, 0, 1).is_empty());
+        // 01:00 -> fires once
+        assert_eq!(mgr.take_due_system_time_tasks_at(1, 1, 0).len(), 1);
+        assert!(mgr.take_due_system_time_tasks_at(1, 1, 0).is_empty());
+        // Next day 00:00 -> fires again
+        assert_eq!(mgr.take_due_system_time_tasks_at(2, 0, 0).len(), 1);
+
+        // `take_due_system_time_tasks(unix_secs)` uses `local_day_hour_min(unix_secs)` consistently.
+        let mut mgr2 = MissionManager::default();
+        let (_, local_h, local_m) = local_day_hour_min(1_700_000_000);
+        mgr2.system_time_tasks.push(SystemTimeTask {
+            hour: local_h,
+            min: local_m,
+            script: r"\script\missions\fengling_ferry\fldmap_boat1.lua".into(),
+        });
+        assert_eq!(mgr2.take_due_system_time_tasks(1_700_000_000).len(), 1);
+        assert!(mgr2.take_due_system_time_tasks(1_700_000_010).is_empty());
     }
 }

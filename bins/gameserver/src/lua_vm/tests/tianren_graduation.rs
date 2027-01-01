@@ -119,7 +119,7 @@ fn choose_say_label(
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn trnpc09_cleaned_of_post_shxt_hooks_and_blocks_under_lv50() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let source = root.read_text(TR09).expect("đọc trnpc09.lua");
     for banned in [
         "tbVNG_LY2011",
@@ -150,7 +150,7 @@ fn trnpc09_cleaned_of_post_shxt_hooks_and_blocks_under_lv50() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_graduation_five_swords_byte_isolation_and_shaolin_preserved() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut p = player(&tables, 50, 660);
     choose(&root, &tables, &mut p, TR09, "L60_get_yes");
     assert_eq!(task(&p, 4), 60 * 256 + 20);
@@ -274,7 +274,7 @@ fn tianren_graduation_five_swords_byte_isolation_and_shaolin_preserved() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_graduation_sanctum_rejoin_and_free_departure() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut p = player(&tables, 60, 50_000);
     p.stats.tasks.insert(4, 60 * 256 + 50);
 

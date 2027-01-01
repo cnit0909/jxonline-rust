@@ -10,6 +10,7 @@ mod scenario;
 #[cfg(feature = "simbot")]
 mod session;
 mod six_sects;
+mod tay_tuy_dao;
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
@@ -25,6 +26,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -32,8 +34,8 @@ fn admin_card_redeems_rewards_through_game_commands() {
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -67,6 +69,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -87,6 +90,7 @@ fn admin_card_redeems_rewards_through_game_commands() {
         let mut accounts = world.accounts.lock().unwrap();
         let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
         role.stats.faction = "唐门".into();
+        assert!(crate::module::admin_card::issue(role, &world, "cardtest"));
         role.stats.bag.iter().find(|it| crate::module::admin_card::is_card(it)).unwrap().clone()
     };
     let use_card = format!("useitem {}", card.uid);
@@ -141,7 +145,7 @@ fail admin_card_denied
     }
 
     for detail in 0..10 {
-        let blue = world.item_catalog.make_card_blue(detail, 1, 100 + u32::from(detail)).unwrap();
+        let blue = world.item_catalog.roll_random_blue(detail, 10, 1, 100 + u32::from(detail)).unwrap();
         assert_eq!(blue.quality, 1);
         assert_eq!(blue.detail, u16::from(detail));
     }
@@ -276,7 +280,7 @@ fail admin_card_denied
 fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let root = DataRoot::open(path).expect("server data");
-    let npc_templates = NpcTemplateTable::load(&root);
+    let npc_templates = jx_legacy_loader::load_npc_templates(&root);
     let world = World {
         accounts: Default::default(),
         spawn_world: 53,
@@ -285,6 +289,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -292,8 +297,8 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -332,6 +337,7 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
     };
     crate::module::admin_card::set_admins(&world.modules, &["cardtest"]);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -347,16 +353,17 @@ fn admin_card_spawn_gold_boss_spawns_and_broadcasts_without_deadlock() {
 
     let mut account = None;
     assert!(command("token boss-ticket", &mut account, 1, &world).starts_with("ok BossTester"));
-    let card_uid = world.accounts.lock().unwrap()["cardtest"]
-        .role
-        .as_ref()
-        .unwrap()
-        .stats
-        .bag
-        .iter()
-        .find(|it| crate::module::admin_card::is_card(it))
-        .unwrap()
-        .uid;
+    let card_uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("cardtest").unwrap().role.as_mut().unwrap();
+        assert!(crate::module::admin_card::issue(role, &world, "cardtest"));
+        role.stats
+            .bag
+            .iter()
+            .find(|it| crate::module::admin_card::is_card(it))
+            .unwrap()
+            .uid
+    };
     let find_opt = |menu: &str, needle: &str| -> usize {
         menu.lines()
             .filter_map(|line| line.strip_prefix("dlg_opt "))
@@ -603,8 +610,8 @@ fn server_jump_raycast_leaps_jumpfly_and_stops_at_normal_wall() {
 fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
-    let tables = PlayerTables::load(&root);
-    let catalog = ItemCatalog::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
 
     let mut role = Role {
         name: "Huy".into(),
@@ -630,6 +637,9 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -701,8 +711,8 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
 fn role_data_roundtrip_preserves_horse_slot_10() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
-    let tables = PlayerTables::load(&root);
-    let catalog = ItemCatalog::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
 
     let mut role = Role {
         name: "Huy".into(),
@@ -728,6 +738,9 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         action_ready_frame: 0,
         skill_next_cast_frame: HashMap::new(),
         last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
         pk_switch_at: None,
         revenge: None,
@@ -979,10 +992,13 @@ fn zero_ne4_ring_cast_uses_resolved_layout_and_weapon_gate() {
         stats.skills = vec![PlayerSkill { id: 141, level: 10, exp: 0 }];
         stats.mana = 500;
         stats.fight_state = 0;
-        stats.equipped[2] = particular.map(|particular| {
-            let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
-            weapon.particular = particular;
-            weapon
+        stats.equipped[2] = particular.map(|particular| crate::item::ItemInstance {
+            uid: 1,
+            detail: 0,
+            particular,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
         });
     };
     equip(None);
@@ -1118,7 +1134,12 @@ fn o3fl_configured_areas_spawn_at_target_and_expire() {
                 assert_eq!(missile.stationary_area_cells, Some(cells));
                 assert_eq!(missile.life_left, life);
                 assert!((missile.x - 321.0).abs() < 0.001);
-                let offset = (index as f64 - (count - 1) as f64 / 2.0) * 32.0;
+                // `KSkill::CastWall` (`0x08106850`): starts at `(-step * count) / 2`, stepping `+step`.
+                let offset = if count > 1 {
+                    (-(32 * count as i32) / 2) as f64 + index as f64 * 32.0
+                } else {
+                    0.0
+                };
                 assert!((missile.y - (1.0 + offset)).abs() < 0.001);
             }
         }
@@ -1164,8 +1185,8 @@ pub(crate) fn world_with_role(acct: &str) -> Option<World> {
 }
 
 fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
-    let player_tables = PlayerTables::load(&root);
-    let item_catalog = ItemCatalog::load(&root);
+    let player_tables = jx_legacy_loader::load_player_tables(&root);
+    let item_catalog = jx_legacy_loader::load_item_catalog(&root);
     let data = jx_role::starter_role_data(acct, "Tester", 1, 0, 53);
     let role = Role::from_role_data(&data, &player_tables, &item_catalog, &HashMap::new(), (53, 1, 1));
     let account = Account { password: String::new(), role: Some(role), active_session: Some(1) };
@@ -1187,8 +1208,10 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         next_session: AtomicU64::new(2),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -1196,7 +1219,7 @@ fn world_with_role_from_root(acct: &str, root: DataRoot) -> World {
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        gold_templates: NpcGoldTemplateTable::load(&root),
+        gold_templates: jx_legacy_loader::load_npc_gold_templates(&root),
         npc_templates: Default::default(),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
@@ -1240,7 +1263,14 @@ fn issue282_skill_accuracy_survives_gear_swap_for_projectile_and_pk() {
         add_role(&world, "defender", "");
         let tables = &world.player_tables;
         let skill = tables.skill_def(id).unwrap();
-        let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
+        let mut weapon = crate::item::ItemInstance {
+            uid: 1,
+            detail: 0,
+            particular: 3,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        };
         weapon.attack_rating_pct = 0;
         weapon.magic = vec![crate::item::MagicLine { attr_id: 56, val: 100, param3: 0 }];
         let (rating, eval) = {
@@ -1322,10 +1352,7 @@ fn only_the_people_of_a_channel_read_it() {
     };
     assert!(say("say all xin chào").ends_with("ok say\n"));
     assert_eq!(readers(), ["kin", "mate", "other"]);
-    for closed in ["tong"] {
-        assert!(say(&format!("say {closed} bí mật")).ends_with("fail channel_closed\n"));
-        assert!(readers().is_empty(), "{closed}");
-    }
+    assert!(say("say tong bí mật").ends_with("fail no_tong\n"));
     assert!(say("say team a").ends_with("fail no_team\n"));
     assert!(say("say faction a").ends_with("fail no_faction\n"));
     assert!(readers().is_empty());
@@ -1337,6 +1364,14 @@ fn only_the_people_of_a_channel_read_it() {
     world.frames.fetch_add(20, Ordering::Relaxed);
     assert!(say("say team a").ends_with("ok say\n"));
     assert_eq!(readers(), ["mate"]);
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        accounts.get_mut("me").unwrap().role.as_mut().unwrap().stats.tong_name = "Hắc Hổ".into();
+        accounts.get_mut("other").unwrap().role.as_mut().unwrap().stats.tong_name = "Hắc Hổ".into();
+    }
+    world.frames.fetch_add(20, Ordering::Relaxed);
+    assert!(say("say tong bí mật").ends_with("ok say\n"));
+    assert_eq!(readers(), ["other"]);
 }
 
 #[test]
@@ -1415,8 +1450,17 @@ fn fill(world: &World, box_room: bool, items: &[(u32, u8, u8, u8, u8, u8)]) {
     let room = if box_room { &mut role.stats.store_box } else { &mut role.stats.bag };
     room.clear();
     for &(uid, width, height, grid_tab, grid_x, grid_y) in items {
-        let mut it = ItemCatalog::make_horse(uid, "x", 1, "a.spr");
-        (it.width, it.height, it.grid_tab, it.grid_x, it.grid_y) = (width, height, grid_tab, grid_x, grid_y);
+        let it = crate::item::ItemInstance {
+            uid,
+            name: "x".into(),
+            detail: 10,
+            width,
+            height,
+            grid_tab,
+            grid_x,
+            grid_y,
+            ..Default::default()
+        };
         room.push(it);
     }
 }
@@ -1539,8 +1583,14 @@ fn a_worn_item_goes_to_the_asked_cell_or_stays_worn() {
     let Some(world) = world_with_role("acc") else { return };
     let run = |line: &str| command(line, &mut Some("acc".to_string()), 1, &world);
     let wear = || {
-        let mut it = ItemCatalog::make_horse(50, "x", 1, "a.spr");
-        (it.width, it.height) = (2, 2);
+        let it = crate::item::ItemInstance {
+            uid: 50,
+            name: "x".into(),
+            detail: 10,
+            width: 2,
+            height: 2,
+            ..Default::default()
+        };
         world.accounts.lock().unwrap().get_mut("acc").unwrap().role.as_mut().unwrap().stats.equipped[10] = Some(it);
     };
     let worn = || world.accounts.lock().unwrap()["acc"].role.as_ref().unwrap().stats.equipped[10].is_some();
@@ -1809,8 +1859,8 @@ fn quickbar_supports_magicscript_rejects_invalid_and_duplicates_and_swaps_or_cle
 fn transitioning_from_safe_zone_to_map_without_safe_zones_enables_fight_state() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
     let Ok(root) = DataRoot::open(path) else { return };
-    let tables = PlayerTables::load(&root);
-    let catalog = crate::item::ItemCatalog::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
     let obs = HashMap::new();
     let mut role = Role::from_role_data(
         &jx_role::starter_role_data("acc", "tester", 1, 0, 174),
@@ -2175,6 +2225,65 @@ fn legacy_portals_counter_migrates_to_bag_items() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn useitem_townportal_s_passes_item_uid_updates_param_warps_and_consumes_at_100_942() {
+    let Some(mut world) = world_with_role("acc") else { return };
+    world.revive_positions.insert((53, 19), (51200, 102400));
+    world.loaded_worlds.insert(53, (51200, 102400));
+    let uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        let uid = world.next_uid.fetch_add(1, Ordering::Relaxed);
+        let item = world
+            .item_catalog
+            .make_lua_item(ITEM_GENRE_MAGIC, 1, 1082, 1, 0, uid)
+            .expect("Hồi thành phù (nhỏ) 6,1,1082");
+        role.stats.add_to_bag(item).unwrap();
+        role.stats.rev_pos = (53, 19);
+        role.stats.fight_state = 1;
+        role.stats.disabled_use_town_p = false;
+        uid
+    };
+    let mut acct = Some("acc".to_string());
+
+    // First use: increments ma_levels[0] = 1, syncs inv, warps to town 53 with real revival coords.
+    let res1 = command(&format!("useitem {uid}"), &mut acct, 1, &world);
+    assert!(res1.contains(&format!("ok useitem {uid}")), "use 1: {res1}");
+    assert!(!res1.contains("fail lua"), "must not fail lua: {res1}");
+    assert!(res1.contains("warp 53 51200 102400\n"), "must resolve real revival coords: {res1}");
+    assert!(res1.contains("inv_end\n"), "SyncItem must resend inv_lines: {res1}");
+    assert!(res1.contains("99"), "expected remaining 99 uses msg: {res1}");
+
+    // Verify persistence of ma_levels[0] through RoleData round-trip and set up 100th use.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        assert_eq!(role.stats.fight_state, 0);
+        let saved = role.to_role_data("acc");
+        let saved_it = saved.bag.iter().find(|i| i.particular == 1082).expect("saved talisman");
+        assert_eq!(saved_it.ma_levels[0], 1, "ma_levels must persist in RoleData");
+
+        let it = role.stats.bag.iter_mut().find(|i| i.uid == uid).expect("talisman kept");
+        assert_eq!(it.ma_levels[0], 1);
+        it.ma_levels[0] = 99;
+        role.stats.fight_state = 1;
+    }
+
+    // 100th use: removes talisman via RemoveItemByIndex and warps to town.
+    let res100 = command(&format!("useitem {uid}"), &mut acct, 1, &world);
+    assert!(res100.contains(&format!("ok useitem {uid}")), "use 100: {res100}");
+    assert!(res100.contains("warp 53 "), "use 100 warp: {res100}");
+    assert!(res100.contains("inv_end\n"), "use 100 inv sync: {res100}");
+    assert!(res100.contains("100"), "expected 100-uses exhausted msg: {res100}");
+    let accounts = world.accounts.lock().unwrap();
+    let role = accounts["acc"].role.as_ref().unwrap();
+    assert!(
+        !role.stats.bag.iter().any(|i| i.uid == uid),
+        "talisman must be removed after 100th use"
+    );
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn stunned_player_shows_status50_and_cannot_move_cast_or_attack() {
     let Some(world) = world_with_role("acc") else { return };
     let (x, y) = {
@@ -2220,7 +2329,7 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
             has_skill_cold: true,
             ..Default::default()
         };
-        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_zero, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_zero, Some(crate::player::SkillElement::Cold), 0, 10);
         assert_eq!(target.status.slow_until, 0, "0 slow_frames must not slow monster");
 
         let eval_17 = crate::player::EvaluatedSkillDamage {
@@ -2229,16 +2338,16 @@ fn cold_slow_does_not_refresh_on_monster_or_pk_7hc7() {
             has_skill_cold: true,
             ..Default::default()
         };
-        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 100, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 0, 10);
         let first_until = target.status.slow_until;
         assert_eq!(first_until, 117);
 
         // Next hit while already slowed must NOT extend slow_until.
-        apply_skill_element_effect_inner(target, 110, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 110, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 0, 10);
         assert_eq!(target.status.slow_until, first_until, "monster slow must not refresh while active");
 
         // After slow expires, next hit applies slow again.
-        apply_skill_element_effect_inner(target, 117, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 10);
+        apply_skill_element_effect_inner(target, 117, "acc", 1, &eval_17, Some(crate::player::SkillElement::Cold), 0, 10);
         assert_eq!(target.status.slow_until, 134);
     }
 
@@ -3737,9 +3846,14 @@ fn melee_318_fires_two_independent_strikes_and_spends_mana_once_318() {
         role.stats.fight_state = 1;
         role.reset_action_timers();
         if weapon >= 0 {
-            let mut w = ItemCatalog::make_sect_gold_weapons("少林派", &mut || 1).remove(0);
-            w.particular = weapon as u16;
-            role.stats.equipped[2] = Some(w);
+            role.stats.equipped[2] = Some(crate::item::ItemInstance {
+                uid: 1,
+                detail: 0,
+                particular: weapon as u16,
+                min_dmg: 85,
+                max_dmg: 145,
+                ..Default::default()
+            });
         } else {
             role.stats.equipped[2] = None;
         }
@@ -3854,9 +3968,14 @@ fn cast_spread_angles_and_level_params_336() {
             role.stats.mana = 500;
             role.stats.fight_state = 1;
             role.reset_action_timers();
-            let mut w = ItemCatalog::make_sect_gold_weapons("丐帮", &mut || 1).remove(0);
-            w.particular = weapon.max(0) as u16;
-            role.stats.equipped[2] = Some(w);
+            role.stats.equipped[2] = Some(crate::item::ItemInstance {
+                uid: 1,
+                detail: 0,
+                particular: weapon.max(0) as u16,
+                min_dmg: 85,
+                max_dmg: 145,
+                ..Default::default()
+            });
         }
         let mut acct = Some("acc".to_string());
         let resp = command("cast 125", &mut acct, 1, &world);
@@ -3905,10 +4024,14 @@ fn pvp_missiles_straight_pierce_area_and_pk_gate_253() {
         role.stats.mana = 500;
         role.stats.skills.push(crate::player::PlayerSkill { id: 339, level: 10, exp: 0 });
         if eqt >= 0 {
-            let mut w = ItemCatalog::make_sect_gold_weapons("唐门", &mut || 1).remove(0);
-            w.detail = (eqt / 100) as u16;
-            w.particular = (eqt % 100) as u16;
-            role.stats.equipped[2] = Some(w);
+            role.stats.equipped[2] = Some(crate::item::ItemInstance {
+                uid: 1,
+                detail: (eqt / 100) as u16,
+                particular: (eqt % 100) as u16,
+                min_dmg: 85,
+                max_dmg: 145,
+                ..Default::default()
+            });
         }
     }
     make_player(&world, "victim", FLY_ORIGIN.0 + 120, FLY_ORIGIN.1, 1, 0, 1);
@@ -4111,10 +4234,14 @@ fn ground_cast_target_only_and_skillexp_roll_358() {
         role.stats.mana_max = 500;
         role.stats.skills.push(crate::player::PlayerSkill { id: free_id, level: 1, exp: 0 });
         if eqt >= 0 {
-            let mut w = ItemCatalog::make_sect_gold_weapons("唐门", &mut || 1).remove(0);
-            w.detail = (eqt / 100) as u16;
-            w.particular = (eqt % 100) as u16;
-            role.stats.equipped[2] = Some(w);
+            role.stats.equipped[2] = Some(crate::item::ItemInstance {
+                uid: 1,
+                detail: (eqt / 100) as u16,
+                particular: (eqt % 100) as u16,
+                min_dmg: 85,
+                max_dmg: 145,
+                ..Default::default()
+            });
         }
     }
     let rx = listen_to_pushes(&world);
@@ -4200,10 +4327,14 @@ fn skill_release_delay_matches_is_reach_frame_60() {
         role.stats.mana_max = 500;
         role.reset_action_timers();
         role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: 2, exp: 0 });
-        let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
-        w.detail = 0;
-        w.particular = 1;
-        role.stats.equipped[2] = Some(w);
+        role.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 1,
+            detail: 0,
+            particular: 1,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        });
     }
     let resp = command(&format!("cast 362 {tx} {ty}"), &mut acct, 1, &world);
     assert!(resp.contains("ok cast 362"), "resp={resp}");
@@ -4291,10 +4422,14 @@ fn tianren_362_vanish_event_spawns_363_at_missile_pos_266() {
             role.stats.skills.retain(|s| s.id != 362);
             role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: skill_lv, exp: 0 });
             // Equip a blade (detail=0, particular=1) so EqtLimit=1 passes for 362.
-            let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
-            w.detail = 0;
-            w.particular = 1;
-            role.stats.equipped[2] = Some(w);
+            role.stats.equipped[2] = Some(crate::item::ItemInstance {
+                uid: 1,
+                detail: 0,
+                particular: 1,
+                min_dmg: 85,
+                max_dmg: 145,
+                ..Default::default()
+            });
         }
         let resp = command(&format!("cast 362 {tx} {ty}"), &mut acct, 1, &world);
         assert!(resp.contains("ok cast 362"), "lv={skill_lv} resp={resp}");
@@ -4347,10 +4482,14 @@ fn targeted_cast_tracks_moving_npc_at_release_frame_60() {
         role.stats.mana_max = 500;
         role.reset_action_timers();
         role.stats.skills.push(crate::player::PlayerSkill { id: 362, level: 2, exp: 0 });
-        let mut w = ItemCatalog::make_sect_gold_weapons("天忍", &mut || 1).remove(0);
-        w.detail = 0;
-        w.particular = 1;
-        role.stats.equipped[2] = Some(w);
+        role.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 1,
+            detail: 0,
+            particular: 1,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        });
     }
     let rx = listen_to_pushes(&world);
     let mut acct = Some("acc".to_string());
@@ -4681,7 +4820,7 @@ fn social_friends_groups_blacklist_enemy_presence_relog_727() {
         let accounts = world.accounts.lock().unwrap();
         assert_eq!(
             accounts["acct_a"].role.as_ref().unwrap().stats.social.friends[0].group,
-            jx_role::DEFAULT_FRIEND_GROUP
+            crate::social::DEFAULT_FRIEND_GROUP
         );
     }
 
@@ -4771,9 +4910,14 @@ fn issue274_physical_sources_reach_both_npc_and_pk_damage() {
     let mut accounts = world.accounts.lock().unwrap();
     let mut attacker = accounts.remove("atk").unwrap().role.unwrap();
     let mut defender = accounts.remove("def").unwrap().role.unwrap();
-    let mut weapon = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 1).remove(0);
-    weapon.detail = 0;
-    weapon.magic.clear();
+    let weapon = crate::item::ItemInstance {
+        uid: 1,
+        detail: 0,
+        particular: 3,
+        min_dmg: 85,
+        max_dmg: 145,
+        ..Default::default()
+    };
     let verify = |attacker: &mut Role, defender: &mut Role, id, expected, base| {
         let root = world.root.lock().unwrap();
         let eval = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
@@ -5036,6 +5180,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -5043,8 +5188,8 @@ end
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -5078,6 +5223,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -5176,6 +5322,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -5183,8 +5330,8 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -5218,6 +5365,7 @@ fn task_temps_stay_in_session_and_clear_on_reenter() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -5766,6 +5914,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -5773,8 +5922,8 @@ end
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -5808,6 +5957,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6034,6 +6184,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -6041,8 +6192,8 @@ end
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -6076,6 +6227,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6131,12 +6283,13 @@ fn shop_sell_475_partial_stack_validation_and_rounding() {
     let Some(world) = world_with_role("acc_sell") else { return };
     let mut acct = Some("acc_sell".to_string());
 
-    let make_stack = |uid: u32, price: i32, count: u16| {
-        let mut it = ItemCatalog::make_horse(uid, "Thuốc thử", 1, "a.spr");
-        it.genre = 1;
-        it.price = price;
-        it.count = count;
-        it
+    let make_stack = |uid: u32, price: i32, count: u16| crate::item::ItemInstance {
+        uid,
+        name: "Thuốc thử".into(),
+        genre: 1,
+        price,
+        count,
+        ..Default::default()
     };
 
     // 0) shop_open advertises sell_qty=1
@@ -6153,6 +6306,7 @@ fn shop_sell_475_partial_stack_validation_and_rounding() {
             outcome,
             role,
             &world.player_tables,
+            &world.root,
             &world.modules,
             &world.item_catalog,
             &world.next_uid,
@@ -6231,12 +6385,13 @@ fn shop_sell_475_blocks_trading_lost_shop_and_cash_overflow() {
     let Some(_peer_world) = world_with_role("acc_sell_peer") else { return };
     let _ = _peer_world;
 
-    let add_stack = || {
-        let mut it = ItemCatalog::make_horse(201, "Thuốc quý", 1, "a.spr");
-        it.genre = 1;
-        it.price = 100;
-        it.count = 5;
-        it
+    let add_stack = || crate::item::ItemInstance {
+        uid: 201,
+        name: "Thuốc quý".into(),
+        genre: 1,
+        price: 100,
+        count: 5,
+        ..Default::default()
     };
 
     // 1) Cash overflow must not reduce stack or change cash.
@@ -6449,6 +6604,7 @@ end
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -6456,8 +6612,8 @@ end
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -6491,6 +6647,7 @@ end
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6698,6 +6855,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -6705,8 +6863,8 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -6752,6 +6910,7 @@ fn lua_player_index_talk_updates_teammate_atomically_rolls_back_on_error_and_han
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -6878,6 +7037,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         frames: Default::default(),
         next_session: Default::default(),
         push_txs: Mutex::new(HashMap::new()),
+        swapped_home: Mutex::new(HashMap::new()),
             world_chat_last_tick: Mutex::new(HashMap::new()),
             quest_tp_last_tick: Mutex::new(HashMap::new()),
         goddess: None,
@@ -6885,8 +7045,8 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         tickets: Default::default(),
         online_count: Default::default(),
         bishop_tx: None,
-        player_tables: PlayerTables::load(&root),
-        item_catalog: ItemCatalog::load(&root),
+        player_tables: jx_legacy_loader::load_player_tables(&root),
+        item_catalog: jx_legacy_loader::load_item_catalog(&root),
         map_names: crate::map_names::MapNames::of_jx(&root, &[]),
         modules: Modules::of_jx(&root),
         root: Mutex::new(root),
@@ -6931,6 +7091,7 @@ fn pending_dismiss_mates_cleared_in_mem_and_on_remarry() {
         dynamic_trap_scripts: Default::default(),
         cleared_trap_worlds: Default::default(),
         social: Default::default(),
+        tongs: Default::default(),
         traps: Default::default(),
         trap_scripts: Default::default(),
         map_rules: MapRules::of_jx(),
@@ -7357,6 +7518,69 @@ fn find_safe_quest_tp_landing_rejects_hollow_enclosed_terrain_pocket() {
 }
 
 #[test]
+fn find_safe_quest_tp_landing_never_jumps_across_wall_to_wider_room() {
+    let wid = 9999;
+    let mut mask = PlayableMask::default();
+    // Narrow playable corridor on the left: x=10..=11, y=10..=14 (no clear_margin=2 cell).
+    for y in 10..=14 {
+        for x in 10..=11 {
+            mask.insert(x, y);
+        }
+    }
+    // Solid wall at x=12, y=0..=30 (not in mask).
+    // Wide playable room on the right: x=13..=25, y=8..=20 (has clear_margin=2 cells right next to wall).
+    for y in 8..=20 {
+        for x in 13..=25 {
+            mask.insert(x, y);
+        }
+    }
+    let obstacles: HashMap<CellKey, jx_data::Obstacles> = HashMap::new();
+    let real_regions: HashMap<i32, HashSet<(i32, i32)>> = HashMap::new();
+    let traps: HashMap<CellKey, u32> = HashMap::new();
+
+    let (lx, ly) = find_safe_quest_tp_landing(
+        &obstacles,
+        &real_regions,
+        &traps,
+        Some(&mask),
+        wid,
+        11 * 32 + 16,
+        12 * 32 + 16,
+        false,
+    )
+    .expect("safe landing");
+    let lgx = lx.div_euclid(32);
+    let lgy = ly.div_euclid(32);
+    assert!(
+        lgx <= 11,
+        "landing jumped across wall to ({lgx}, {lgy}); expected corridor x<=11"
+    );
+    assert!(mask.contains(lgx, lgy), "landing must belong to playable mask");
+}
+
+#[test]
+fn wudang_quest_obj_names_override_reused_data_ids() {
+    let chests = [
+        (r"\script\trung_nguyen_nam_khu\vo_dang_phai\vo_dang_phai\obj\wdobj01.lua", "Bảo rương 1"),
+        (r"\script\trung_nguyen_nam_khu\vo_dang_phai\vo_dang_phai\obj\wdobj02.lua", "Bảo rương 2"),
+        (r"\script\trung_nguyen_nam_khu\vo_dang_phai\vo_dang_phai\obj\wdobj03.lua", "Bảo rương 3"),
+    ];
+    for (script, expected) in chests {
+        assert_eq!(crate::listen::world_data::wudang_quest_obj_name(script), Some(expected));
+    }
+    let herbs = [
+        (r"\script\trung_nguyen_nam_khu\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj04.lua", "Đương Quy"),
+        (r"\script\trung_nguyen_nam_khu\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj05.lua", "Hợp Hoan"),
+        (r"\script\trung_nguyen_nam_khu\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj06.lua", "Huyền Sâm"),
+        (r"\script\trung_nguyen_nam_khu\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj07.lua", "Phòng Kỷ"),
+        (r"\script\trung_nguyen_nam_khu\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj08.lua", "Chu Sa"),
+    ];
+    for (script, expected) in herbs {
+        assert_eq!(crate::listen::world_data::wudang_quest_obj_name(script), Some(expected));
+    }
+}
+
+#[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn quest_tp_safe_landing_clears_walls_at_wudang_fumu_and_jiguan_cave() {
     let Some(mut world) = world_with_role("qtp_safe") else { return };
@@ -7465,6 +7689,116 @@ fn quest_tp_safe_landing_clears_walls_at_wudang_fumu_and_jiguan_cave() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn quest_tp_wudang_lv60_blacksmith_yamen_and_three_chests_exact_landing() {
+    let Some(mut world) = world_with_role("qtp_wd60") else { return };
+    let idx = {
+        let root = world.root.lock().unwrap();
+        let slots = crate::world::load_worlds(&root);
+        let maps: Vec<LoadedMap> = slots
+            .iter()
+            .filter(|s| matches!(s.id, 78 | 79 | 81))
+            .filter_map(|s| crate::region::load_map(&root, s))
+            .collect();
+        let npcs = crate::combat::build_npcs(&root, &maps, &crate::combat::NpcTemplateTable::default());
+        let mut trap_scripts = HashMap::new();
+        for rel in root.list_under("/script") {
+            if !rel.to_ascii_lowercase().ends_with(".lua") {
+                continue;
+            }
+            let vpath = format!("\\{}", rel.trim_start_matches('/').replace('/', "\\"));
+            let id = jx_pak::file_name_to_id(&jx_data::encode_gbk(&jx_data::ten_file::to_original(&vpath)));
+            trap_scripts.entry(id).or_insert(vpath);
+        }
+        (world.revive_positions, world.default_revive) = load_revive_positions(&root);
+        *world.npcs.lock().unwrap() = npcs.clone();
+        for m in &maps {
+            world.loaded_worlds.insert(m.id, (m.spawn_x, m.spawn_y));
+            world.indoor_worlds.extend(m.indoor.then_some(m.id));
+            world.real_regions.insert(m.id, m.real_regions.clone());
+            for (&(rx, ry), obs) in &m.obstacles {
+                world.obstacles.ready.insert((m.id, rx, ry), obs.clone());
+            }
+            world
+                .traps
+                .ready
+                .extend(m.traps.iter().map(|(&(gx, gy), &tid)| ((m.id, gx, gy), tid)));
+        }
+        let map_names = crate::map_names::MapNames::of_jx(&root, &maps);
+        crate::module::quest_guide::QuestGuideIndex::build(&root, &maps, &npcs, &trap_scripts, map_names)
+    };
+
+    let mask78 = world.playable_mask(78).expect("playable mask 78");
+    assert!(mask78.contains(1640, 3191), "Yamen doorway (1640,3191) must be connected in playable mask 78");
+    assert!(mask78.contains(1638, 3194), "Yamen courtyard (1638,3194) must be connected in playable mask 78");
+    assert!(!mask78.contains(1548, 3208), "Blacksmith hollow roof (1548,3208) must NOT leak into playable mask 78");
+
+    let mask81 = world.playable_mask(81).expect("playable mask 81");
+    let mut stats = world.accounts.lock().unwrap().get("qtp_wd60").unwrap().role.as_ref().unwrap().stats.clone();
+    stats.level = 60;
+    stats.faction = "wudang".into();
+    stats.tasks.insert(5, 60 * 256 + 20);
+    let title = "Nhiệm vụ Võ Đang cấp 60";
+
+    // 1. Thợ Rèn Tương Dương (chest 2, state=2)
+    stats.bag.clear();
+    stats.add_test_quest_item(69, 1);
+    stats.tasks.insert(17, 10 | (2 << 8));
+    let smith_tp = idx.resolve_teleport_target(78, &stats, title).expect("smith tp");
+    assert_eq!(smith_tp, (78, 49658, 102857), "smith must resolve to exact MPS coords");
+    let (slx, sly) = find_safe_quest_tp_landing(
+        &world.obstacles, &world.real_regions, &world.traps, Some(mask78.as_ref()),
+        78, smith_tp.1, smith_tp.2, false,
+    ).expect("smith landing");
+    let (sgx, sgy) = (slx.div_euclid(32), sly.div_euclid(32));
+    assert!(sgx >= 1551 && sgy >= 3214, "smith landing ({sgx},{sgy}) must be in front yard");
+    assert_eq!(crate::module::quest_guide::vl1_coord(slx, sly), (194, 201));
+
+    // 2. Mật đạo Nha môn Tương Dương (chest 3, state=2)
+    stats.add_test_quest_item(70, 1);
+    stats.tasks.insert(17, 10 | (10 << 8) | (2 << 16));
+    let yamen_tp = idx.resolve_teleport_target(78, &stats, title).expect("yamen tp");
+    assert_eq!(yamen_tp, (78, 52496, 102128), "yamen doorway must resolve to exact MPS coords");
+    let (ylx, yly) = find_safe_quest_tp_landing(
+        &world.obstacles, &world.real_regions, &world.traps, Some(mask78.as_ref()),
+        78, yamen_tp.1, yamen_tp.2, false,
+    ).expect("yamen landing");
+    let (ygx, ygy) = (ylx.div_euclid(32), yly.div_euclid(32));
+    assert!(ygx <= 1644, "yamen landing ({ygx},{ygy}) must stay inside courtyard west of wall");
+    assert_eq!(crate::module::quest_guide::vl1_coord(ylx, yly), (204, 199));
+
+    // 3. Bảo rương 1, 2, 3 on map 81
+    let chest_cases = [
+        (vec![], 0, (81, 60808, 93202), "chest 1"),
+        (vec![69], 10, (81, 60654, 91946), "chest 2"),
+        (vec![69, 70], 10 | (10 << 8), (81, 59967, 90698), "chest 3"),
+    ];
+    for (have, task17, expected_tp, label) in chest_cases {
+        stats.bag.clear();
+        for id in have {
+            stats.add_test_quest_item(id, 1);
+        }
+        stats.tasks.insert(17, task17);
+        let tp = idx.resolve_teleport_target(81, &stats, title).expect(label);
+        assert_eq!(tp, expected_tp, "{label} must resolve to exact MPS coords");
+        let (lx, ly) = find_safe_quest_tp_landing(
+            &world.obstacles, &world.real_regions, &world.traps, Some(mask81.as_ref()),
+            81, tp.1, tp.2, false,
+        ).expect(label);
+        let (lgx, lgy) = (lx.div_euclid(32), ly.div_euclid(32));
+        let (tgx, tgy) = (tp.1.div_euclid(32), tp.2.div_euclid(32));
+        let cheb = (lgx - tgx).abs().max((lgy - tgy).abs());
+        assert!(cheb <= 6, "{label}: landing ({lgx},{lgy}) too far from ({tgx},{tgy}): cheb={cheb}");
+        match label {
+            "chest 1" => assert!(lgy <= 2917, "chest 1 landing ({lgx},{lgy}) must be north of cliff"),
+            "chest 2" => assert!(lgy >= 2874, "chest 2 landing ({lgx},{lgy}) must be on front side"),
+            "chest 3" => assert!(lgy >= 2835, "chest 3 landing ({lgx},{lgy}) must be on front side"),
+            _ => unreachable!(),
         }
     }
 }
@@ -7617,6 +7951,7 @@ fn legacy_numeric_event_items_migrate_into_bag_and_temp_uid_reassigned_636() {
         crate::lua_vm::ScriptOutcome::default(),
         &mut role,
         &world.player_tables,
+        &world.root,
         &world.modules,
         &world.item_catalog,
         &world.next_uid,
@@ -7625,4 +7960,298 @@ fn legacy_numeric_event_items_migrate_into_bag_and_temp_uid_reassigned_636() {
     let q86 = role.stats.bag.iter().find(|it| it.genre == 4 && it.detail == 86).expect("q86");
     assert!(q86.uid < crate::lua_vm::SCRIPT_TEMP_UID_BASE, "temp uid must be reassigned");
     assert!(out.contains("taskobj080.spr") && out.contains("inv_end\n"), "out={out}");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn viewequip_enforces_cooldown_range_and_no_bag_leak_618() {
+    let Some(world) = world_with_role("alice") else { return };
+    add_role(&world, "bob", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (ax, ay) = {
+            let a = accounts.get("alice").unwrap().role.as_ref().unwrap();
+            (a.x, a.y)
+        };
+        let bob = accounts.get_mut("bob").unwrap().role.as_mut().unwrap();
+        bob.name = "Bob".into();
+        bob.world = 53;
+        bob.x = ax + 32;
+        bob.y = ay;
+        bob.stats.level = 75;
+        bob.stats.pk_value = 4; // Must clamp to 0
+        bob.stats.mate_name = "Linh".into();
+        let mut weapon = world
+            .item_catalog
+            .make_lua_item(0, 0, 0, 5, 0, 501)
+            .expect("melee weapon");
+        weapon.name = "EQUIPPED_BLADE".into();
+        bob.stats.equipped[2] = Some(weapon);
+        let mut armor = world
+            .item_catalog
+            .make_lua_item(0, 2, 0, 5, 0, 502)
+            .expect("armor");
+        armor.name = "EQUIPPED_ARMOR".into();
+        bob.stats.equipped[3] = Some(armor);
+        let mut bag_item = world
+            .item_catalog
+            .make_lua_item(4, 86, 0, 1, 0, 999)
+            .expect("quest item 86");
+        bag_item.name = "SECRET_BAG_ITEM".into();
+        bob.stats.bag.push(bag_item);
+        let mut box_item = world
+            .item_catalog
+            .make_lua_item(4, 86, 0, 1, 0, 1000)
+            .expect("storebox item 86");
+        box_item.name = "SECRET_STOREBOX_ITEM".into();
+        bob.stats.store_box.push(box_item);
+    }
+    let alice_id = crate::team::fnv1a("alice");
+    let bob_id = crate::team::fnv1a("bob");
+    let mut acct = Some("alice".to_string());
+
+    // Self-view rejected
+    let out = command(&format!("viewequip {alice_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail viewequip_self"), "out={out}");
+
+    // Out of range rejected
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().x = 999_999;
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail out_of_range"), "out={out}");
+
+    // Offline real player rejected
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let ax = accounts.get("alice").unwrap().role.as_ref().unwrap().x;
+        let bob_acct = accounts.get_mut("bob").unwrap();
+        bob_acct.role.as_mut().unwrap().x = ax + 32;
+        bob_acct.active_session = None;
+    }
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail target_not_found"), "offline player must be rejected: {out}");
+
+    // In range online player succeeds, emits equipped items only, pk_value 4 -> 0, no bag/storebox leak
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().active_session = Some(9);
+    world.frames.store(100, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("equip_view_begin"), "out={out}");
+    assert!(out.contains(&format!("{bob_id} Bob 75")), "out={out}");
+    assert!(out.contains(" 0 Linh\n"), "pk < 5 must report 0, out={out}");
+    assert!(out.contains("equip_view_item 2 501 "), "must emit equipped weapon at slot 2, out={out}");
+    assert!(out.contains("equip_view_item 3 502 "), "must emit equipped armor at slot 3, out={out}");
+    assert!(out.contains("EQUIPPED_BLADE") && out.contains("EQUIPPED_ARMOR"), "out={out}");
+    assert!(!out.contains("SECRET_BAG_ITEM"), "must not leak bag items, out={out}");
+    assert!(!out.contains("SECRET_STOREBOX_ITEM"), "must not leak storebox items, out={out}");
+    assert!(out.contains("equip_view_end\nok viewequip\n"), "out={out}");
+
+    // Cooldown <= 29 frames rejected
+    world.frames.store(129, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains("fail viewequip_cooldown"), "out={out}");
+
+    // Frame 130 (diff == 30 > 29) allowed, pk_value 7 -> 7
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().stats.pk_value = 7;
+    world.frames.store(130, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bob_id}"), &mut acct, 1, &world);
+    assert!(out.contains(" 7 Linh\n"), "pk 7 must report 7, out={out}");
+
+    // Frame 161 allowed, pk_value 15 clamps to 10; simbot (active_session = None, is_simbot = true) is viewable
+    add_role(&world, "simbot:1", "武当派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (ax, ay) = {
+            let a = accounts.get("alice").unwrap().role.as_ref().unwrap();
+            (a.x, a.y)
+        };
+        let bot_acct = accounts.get_mut("simbot:1").unwrap();
+        bot_acct.active_session = None;
+        let bot = bot_acct.role.as_mut().unwrap();
+        bot.is_simbot = true;
+        bot.name = "Bot_WD".into();
+        bot.world = 53;
+        bot.x = ax + 32;
+        bot.y = ay;
+        bot.stats.pk_value = 15;
+    }
+    let bot_id = crate::team::fnv1a("simbot:1");
+    world.frames.store(161, Ordering::Relaxed);
+    let out = command(&format!("viewequip {bot_id}"), &mut acct, 1, &world);
+    assert!(out.contains(&format!("equip_view_begin {bot_id} Bot_WD ")), "simbot must be viewable: {out}");
+    assert!(out.contains(" 10 -\n"), "pk > 10 must clamp to 10, out={out}");
+    assert!(out.contains("equip_view_end\nok viewequip\n"), "out={out}");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn trade_open_close_banner_auto_closes_team_and_syncs_nearby_621() {
+    let Some(world) = world_with_role("alice") else { return };
+    add_role(&world, "bob", "少林派");
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let (ax, ay) = {
+            let a = accounts.get("alice").unwrap().role.as_ref().unwrap();
+            (a.x, a.y)
+        };
+        let bob = accounts.get_mut("bob").unwrap().role.as_mut().unwrap();
+        bob.world = 53;
+        bob.x = ax + 32;
+        bob.y = ay;
+    }
+    let alice_id = crate::team::fnv1a("alice");
+    let bob_id = crate::team::fnv1a("bob");
+    let mut alice_acct = Some("alice".to_string());
+    let mut bob_acct = Some("bob".to_string());
+
+    // Alice creates an open recruiting party first (menu_state = 1)
+    let _ = command(&format!("team_invite {bob_id}"), &mut alice_acct, 1, &world);
+    let out = command("team_open", &mut alice_acct, 1, &world);
+    assert!(out.contains("ok team_open"), "{out}");
+    assert!(world.teams.lock().unwrap().is_leader_open("alice"));
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().pending_events.clear();
+
+    // Alice turns on trade_open with banner -> auto-closes team recruitment and broadcasts state 2
+    let out = command("trade_open Ban do HKMP gia tot", &mut alice_acct, 1, &world);
+    assert!(out.contains("team_open_state 0"), "must close team open flag: {out}");
+    let expected_open = format!("menu_state {alice_id} 2 Ban do HKMP gia tot");
+    assert!(out.contains(&expected_open), "self must get menu_state 2: {out}");
+    assert!(out.contains("ok trade_open"), "{out}");
+    assert!(!world.teams.lock().unwrap().is_leader_open("alice"));
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let alice_role = accounts.get("alice").unwrap().role.as_ref().unwrap();
+        assert_eq!(alice_role.menu_state, crate::menu_state::MENU_STATE_TRADE_OPEN);
+        assert_eq!(alice_role.trade_banner, "Ban do HKMP gia tot");
+        let bob_ev = std::mem::take(&mut accounts.get_mut("bob").unwrap().role.as_mut().unwrap().pending_events);
+        assert_eq!(bob_ev.last().map(String::as_str), Some(expected_open.as_str()), "bob_ev={bob_ev:?}");
+    }
+
+    // Nearby `npcs` poll for Bob includes Alice's `menu_state <id> 2 <banner>`
+    let npcs_out = command("npcs", &mut bob_acct, 2, &world);
+    assert!(npcs_out.contains(&format!("{expected_open}\n")), "npcs must include trade banner: {npcs_out}");
+
+    // Active trade session sets state 3 and blocks trade_open & trade_close_flag
+    let _ = command(&format!("trade {bob_id}"), &mut alice_acct, 1, &world);
+    let _ = command("trade_accept", &mut bob_acct, 2, &world);
+    assert_eq!(
+        world.accounts.lock().unwrap().get("alice").unwrap().role.as_ref().unwrap().menu_state,
+        crate::menu_state::MENU_STATE_TRADING
+    );
+    let rej_open = command("trade_open X", &mut alice_acct, 1, &world);
+    assert!(rej_open.contains("fail trade_open"), "{rej_open}");
+    let rej_close = command("trade_close_flag", &mut alice_acct, 1, &world);
+    assert!(rej_close.contains("fail trade_close_flag"), "{rej_close}");
+
+    // Cancelling trade restores state 0; then trade_open -> trade_close_flag broadcasts 0
+    let _ = command("trade_cancel", &mut alice_acct, 1, &world);
+    assert_eq!(
+        world.accounts.lock().unwrap().get("alice").unwrap().role.as_ref().unwrap().menu_state,
+        crate::menu_state::MENU_STATE_NORMAL
+    );
+    let _ = command("trade_open Mua bi kip", &mut alice_acct, 1, &world);
+    world.accounts.lock().unwrap().get_mut("bob").unwrap().role.as_mut().unwrap().pending_events.clear();
+    let out = command("trade_close_flag", &mut alice_acct, 1, &world);
+    let expected_close = format!("menu_state {alice_id} 0");
+    assert!(out.contains(&expected_close) && out.contains("ok trade_close_flag"), "{out}");
+    let bob_ev = world.accounts.lock().unwrap().get("bob").unwrap().role.as_ref().unwrap().pending_events.clone();
+    assert!(bob_ev.contains(&expected_close), "bob must receive menu_state 0: {bob_ev:?}");
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn test_tool_grants_and_uses_than_hanh_phu() {
+    let Some(world) = world_with_role("acc") else { return };
+    let mut acct = Some("acc".to_string());
+
+    // Non-admin is denied.
+    assert_eq!(command("test_tool than_hanh_phu", &mut acct, 1, &world), "fail admin_card_denied\n");
+
+    // Admin receives Thần Hành Phù (6, 1, 1266) directly into bag.
+    crate::module::admin_card::set_admins(&world.modules, &["acc"]);
+    let reply = command("test_tool than_hanh_phu", &mut acct, 1, &world);
+    assert!(reply.contains("ok test_tool than_hanh_phu"), "{reply}");
+    assert!(reply.contains("inv_end\n"), "{reply}");
+    let uid = {
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
+        role.stats.level = 10; // shenxingfu.lua requires level >= 5
+        let it = role
+            .stats
+            .bag
+            .iter()
+            .find(|i| i.genre == ITEM_GENRE_MAGIC && i.detail == 1 && i.particular == 1266)
+            .expect("Thần Hành Phù in bag");
+        assert_eq!(it.price, 0);
+        it.uid
+    };
+
+    // Using Thần Hành Phù runs shenxingfu.lua cleanly and opens the teleport dialog.
+    let use_reply = command(&format!("useitem {uid}"), &mut acct, 1, &world);
+    assert!(use_reply.contains(&format!("ok useitem {uid}")), "{use_reply}");
+    assert!(!use_reply.contains("fail lua"), "shenxingfu must not fail lua: {use_reply}");
+    assert!(
+        use_reply.contains("dlg_select") || use_reply.contains("Thần Hành") || use_reply.contains("điểm hồi sinh"),
+        "expected Thần Hành Phù dialog, got: {use_reply}"
+    );
+}
+
+#[test]
+fn pve_five_channel_damage_matches_receive_damage_and_avoids_double_poison_resist_965() {
+    use crate::player::{CharacterStats, EvaluatedSkillDamage, SkillElement};
+
+    let root = DataRoot::open(std::env::temp_dir()).expect("open temp DataRoot");
+    let tables = jx_legacy_loader::load_player_tables(&root);
+    let stats = CharacterStats::new_wood(&tables);
+    let mut npc = crate::aura::tests::make_test_npc(77, 53, 1000, 1000, 10_000);
+    // Fire (3) counters Metal (0): `series_damage_p = 10` reduces every channel's resist by 10.
+    npc.series = 0;
+    npc.phys_res = 20;   // effective 10 -> 90%
+    npc.cold_res = 30;   // effective 20 -> 80%
+    npc.fire_res = 10;   // effective 0  -> 100%
+    npc.light_res = 40;  // effective 30 -> 70%
+    npc.poison_res = 60; // effective 50 -> 50%
+
+    let eval = EvaluatedSkillDamage {
+        phys_dmg: 100,
+        elem_dmg: 50,
+        elem: Some(SkillElement::Fire),
+        elem_channels: [0, 0, 50, 0, 0],
+        eq_cold: 25,
+        eq_fire: 10,
+        eq_light: 20,
+        eq_poison: 40,
+        is_outer: true,
+        series: 3,
+        series_damage_p: 10,
+        slow_frames: 20,
+        ..Default::default()
+    };
+
+    let (hit, phys_lost) = compute_npc_hit_damage_split(
+        &mut npc,
+        100,
+        "atk",
+        10,
+        &stats,
+        &eval,
+        eval.phys_dmg,
+        eval.elem_dmg,
+        eval.elem,
+        42,
+    );
+
+    // Expected per-channel post-resist damage:
+    // - phys:   100 * (100 - 10) / 100 = 90
+    // - cold:    25 * (100 - 20) / 100 = 20
+    // - fire:    60 * (100 - 0)  / 100 = 60  (50 skill + 10 eq)
+    // - light:   20 * (100 - 30) / 100 = 14
+    // - poison:  40 * (100 - 50) / 100 = 20  (immediate eq_poison tick)
+    assert_eq!(hit.channels, [90, 20, 60, 14, 20]);
+    assert_eq!(hit.dmg, 90 + 20 + 60 + 14 + 20);
+    assert_eq!(phys_lost, 90);
+    assert_eq!(hit.elem, "fire");
+    assert_eq!(hit.tokens(), "elem=fire phys=90 cold=20 fire=60 light=14 poison=20");
+    assert_eq!(npc.status.slow_until, 120, "cold spear must slow NPC");
+    // Stored DoT poison_dmg is RAW 40 scaled by `seriesdamage_p` counter (Hỏa khắc Kim, -10% -> 40 * 110 / 100 = 44)
+    // and NOT pre-resisted by poison_res (50%), per `KNpc::ReceiveDamage` (`0x080a2018`).
+    assert_eq!(npc.status.poison_dmg, 44, "eq_poison must scale by series_delta without pre-resisting");
 }

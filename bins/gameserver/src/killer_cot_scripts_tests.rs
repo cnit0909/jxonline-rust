@@ -57,7 +57,7 @@ const FORBIDDEN_ACTIVE_PATTERNS: &[&str] = &[
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn shxt_killer_and_cot_scripts_have_no_post_shxt_hooks_and_compile() {
     let root = DataRoot::open("../../data/server").expect("cần data/server đã chuẩn bị");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let loaded_worlds = HashMap::new();
     let mut player = ScriptPlayerView {
         name: "Test".into(),

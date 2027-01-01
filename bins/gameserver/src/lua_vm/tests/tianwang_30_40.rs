@@ -37,7 +37,7 @@ fn tw_player(tables: &PlayerTables, level: i32, task3: i32, world: i32) -> Scrip
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianwang_level30_and_level40_quests_full_lua_vm_flow() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let empty = HashMap::new();
 
     // --- Cấp 30: chặn sai cấp / sai phái ---

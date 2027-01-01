@@ -33,9 +33,14 @@ fn scenario_pve_tianren_outer_skills_500() {
 
     // Wrong weapon (blade particular=1).
     sc.with_role_mut("tr", |r| {
-        let mut w = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 100).remove(0);
-        w.particular = 1;
-        r.stats.equipped[2] = Some(w);
+        r.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 100,
+            detail: 0,
+            particular: 1,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        });
     });
     let out_blade = sc.exec("tr", "cast 141");
     report.record(
@@ -52,9 +57,14 @@ fn scenario_pve_tianren_outer_skills_500() {
 
     // Equip spear (particular=3).
     sc.with_role_mut("tr", |r| {
-        let mut w = ItemCatalog::make_sect_gold_weapons("天忍教", &mut || 101).remove(0);
-        w.particular = 3;
-        r.stats.equipped[2] = Some(w);
+        r.stats.equipped[2] = Some(crate::item::ItemInstance {
+            uid: 101,
+            detail: 0,
+            particular: 3,
+            min_dmg: 85,
+            max_dmg: 145,
+            ..Default::default()
+        });
         r.stats.mana = 5_000;
     });
 
@@ -290,7 +300,8 @@ fn scenario_pve_tianren_238_full() {
             format!("Cấp 1/10/20 + thuộc tính phụ skill {sid}"),
             "t1<=t10<=t20 (>0)",
             format!(
-                "dmg {t1}/{t10}/{t20}, deadly={}%, steal_hp={}%/{}%, steal_mp={}%/{}%",
+                "dmg {t1}/{t10}/{t20}, deadly={}%, fatal={}%, steal_hp={}%/{}%, steal_mp={}%/{}%",
+                d20.deadly_pct,
                 d20.fatally_strike_pct,
                 d1.steal_life,
                 d20.steal_life,
@@ -385,6 +396,246 @@ fn scenario_tianren_curse_391_drains_npc_and_player_655() {
         format!("{ply_snaps:?}"),
         ply_ok,
         String::new(),
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_five_channel_outer_fire_cold_spear_and_eq_poison_965() {
+    use jx_item::MagicLine;
+
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("5 kênh sát thương PvE (Vật lý + Băng + Hỏa + Độc) (#965)");
+
+    sc.spawn_player(PlayerCfg {
+        level: 60,
+        series: 3, // Hỏa (Thiên Nhẫn)
+        faction: "天忍教",
+        camp: 2,
+        fight_state: 1,
+        skills: vec![(135, 10)], // Tàn Dương Như Huyết (ngoại công hỏa, thương)
+        x: 1000,
+        y: 1000,
+        ..PlayerCfg::new("tr965", "ThienNhan965")
+    });
+    // Trang bị thương có băng sát ngoại công (+30 ở dòng hiện 0) và độc sát ngoại công (+40 ở dòng hiện 2).
+    let tables = sc.world.player_tables.clone();
+    sc.with_role_mut("tr965", |r| {
+        let mut spear = ItemInstance {
+            uid: 965_001,
+            detail: 0,
+            particular: 3, // Thương (EqtLimit = 3)
+            quality: 2,
+            min_dmg: 60,
+            max_dmg: 60,
+            durability: 80,
+            max_durability: 80,
+            ..Default::default()
+        };
+        spear.magic = vec![
+            MagicLine { attr_id: 123, val: 30, param3: 0 }, // hiện 1: addcolddamage_v
+            MagicLine { attr_id: 0, val: 0, param3: 0 },    // ẩn 1 (placeholder)
+            MagicLine { attr_id: 125, val: 40, param3: 0 }, // hiện 2: addpoisondamage_v
+        ];
+        r.stats.strength = 100;
+        r.stats.dexterity = 200;
+        r.stats.mana = 5_000;
+        r.stats.equipped[2] = Some(spear);
+        r.stats.recalc_equip_bonuses(&tables);
+    });
+
+    let (push_tx, push_rx) = std::sync::mpsc::channel::<String>();
+    {
+        let sid = sc
+            .world
+            .accounts
+            .lock()
+            .unwrap()
+            .get("tr965")
+            .and_then(|a| a.active_session)
+            .unwrap();
+        sc.world.push_txs.lock().unwrap().insert(sid, push_tx);
+    }
+
+    let mob = sc.spawn_dummy(DummyCfg {
+        def: 0,
+        ..DummyCfg::new(9650, 1080, 1000, 10_000)
+    });
+    {
+        let mut npcs = sc.world.npcs.lock().unwrap();
+        let n = npcs.iter_mut().find(|n| n.id == mob).unwrap();
+        n.series = 0; // Kim (bị Hỏa khắc)
+        n.phys_res = 0;
+        n.cold_res = 0;
+        n.fire_res = 0;
+        n.light_res = 0;
+        n.poison_res = 50;
+    }
+
+    let drain_hits = |sc: &ScenarioWorld| -> Vec<String> {
+        let mut out = Vec::new();
+        while let Ok(msg) = push_rx.try_recv() {
+            for l in msg.lines() {
+                if l.starts_with(&format!("hit {mob} ")) {
+                    out.push(l.to_string());
+                }
+            }
+        }
+        let mut accounts = sc.world.accounts.lock().unwrap();
+        let evs = std::mem::take(
+            &mut accounts.get_mut("tr965").unwrap().role.as_mut().unwrap().pending_events,
+        );
+        for l in evs {
+            if l.starts_with(&format!("hit {mob} ")) {
+                out.push(l);
+            }
+        }
+        out
+    };
+
+    let mut fx = crate::listen::NpcFx::default();
+    let mut hit_lines: Vec<String> = Vec::new();
+    let cast_out = sc.exec("tr965", &format!("attack {mob} 135"));
+    for l in cast_out.lines().filter(|l| l.starts_with(&format!("hit {mob} "))) {
+        hit_lines.push(l.to_string());
+    }
+    for _ in 0..35 {
+        crate::listen::game_tick(&sc.world, &mut fx);
+        hit_lines.extend(drain_hits(&sc));
+        if !hit_lines.is_empty() {
+            break;
+        }
+    }
+    let first_hit = hit_lines.first().cloned().unwrap_or_default();
+    let has_all_channels = first_hit.contains("elem=fire")
+        && first_hit.contains("phys=")
+        && first_hit.contains("cold=")
+        && first_hit.contains("fire=")
+        && first_hit.contains("poison=");
+    report.record(
+        "Tàn Dương Như Huyết (135) + thương băng/độc phát đủ 4 kênh phys/cold/fire/poison",
+        "hit chứa elem=fire phys= cold= fire= poison=",
+        first_hit.clone(),
+        has_all_channels,
+        cast_out,
+    );
+
+    let (slow_until, stored_poison_dmg) = {
+        let npcs = sc.world.npcs.lock().unwrap();
+        let n = npcs.iter().find(|n| n.id == mob).unwrap();
+        (n.status.slow_until, n.status.poison_dmg)
+    };
+    report.record(
+        "Thương băng làm chậm quái và độc trang bị lưu giá trị gốc nhân tương khắc (40 * 105% = 42, không trừ kháng 2 lần)",
+        "slow_until > 0, stored_poison_dmg == 42",
+        format!("slow_until={slow_until}, stored_poison_dmg={stored_poison_dmg}"),
+        slow_until > 0 && stored_poison_dmg == 42,
+        String::new(),
+    );
+
+    // Chạy thêm 12 frame để nhận 1 nhịp DoT độc (kháng độc 50% -> 42 * 50% = 21, không phải 10).
+    let mut dot_hit = String::new();
+    for _ in 0..12 {
+        crate::listen::game_tick(&sc.world, &mut fx);
+        if let Some(l) = drain_hits(&sc).into_iter().next() {
+            dot_hit = l;
+            break;
+        }
+    }
+    let dot_dmg: i32 = dot_hit
+        .split_whitespace()
+        .nth(2)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    report.record(
+        "Nhịp nhảy độc DoT từ vũ khí chỉ trừ kháng độc 1 lần (42 * 50% = 21) và kèm elem=poison",
+        "dot_dmg == 21, elem=poison",
+        format!("dot_dmg={dot_dmg} ({dot_hit})"),
+        dot_dmg == 21 && dot_hit.contains("elem=poison"),
+        String::new(),
+    );
+
+    println!("{}", report.to_markdown());
+    report.assert_all_passed();
+}
+
+#[test]
+#[cfg_attr(no_server_data, ignore = "cần data/server")]
+fn scenario_zero_dmgrange_visual_missile_192_deals_no_damage() {
+    let Some(mut sc) = ScenarioWorld::from_server_data(53) else {
+        return;
+    };
+    let mut report = ScenarioReport::new("Đạn hiệu ứng DmgRange=0 (192/M82) không gây sát thương ma (0x0808c950)");
+
+    sc.spawn_player(PlayerCfg {
+        faction: "天忍教",
+        series: 3, // Hỏa
+        camp: 2,
+        fight_state: 1,
+        level: 80,
+        x: 1000,
+        y: 1000,
+        life: 10_000,
+        mana: 10_000,
+        weapon_particular: Some(3),
+        skills: vec![(148, 20), (192, 1)],
+        ..PlayerCfg::new("tr192", "MaNhan192")
+    });
+    // Đặt quái ngay sát đường bay của đạn vòng 192 (M82, DmgRange=0, CollidRange=0).
+    let ring_dummy = sc.spawn_dummy(DummyCfg {
+        def: 0,
+        ..DummyCfg::new(9192, 1020, 1000, 50_000)
+    });
+
+    // Cast trực tiếp 192 (M82, DmgRange=0, CollidRange=0) vào dummy đứng ngay tại (1020, 1000).
+    let s192 = {
+        let root = sc.world.root.lock().unwrap();
+        sc.world
+            .player_tables
+            .skill_def(192)
+            .expect("skill 192")
+            .resolved_at_level(&root, 1)
+    };
+    let dmg_cells_192 = s192.missle_dmg_range;
+    let out_192 = sc.exec("tr192", "cast 192 1020 1000");
+    let spawned_192 = sc.world.missiles.lock().unwrap().len();
+    sc.tick(35);
+    let hp_after_192 = sc.dummy_hp(ring_dummy);
+    report.record(
+        "Đạn 192 (M82, DmgRange=0) bay qua quái trong PvE",
+        "spawned=8, dmg_cells=0, HP giữ nguyên 50000",
+        format!("spawned={spawned_192}, dmg_cells={dmg_cells_192}, hp=50000->{hp_after_192}"),
+        !out_192.contains("fail ") && spawned_192 == 8 && dmg_cells_192 == 0 && hp_after_192 == 50_000,
+        out_192,
+    );
+
+    // Cast 148 (Ma Diệm Thất Sát) vẫn phải gây sát thương từ M58 (DmgRange=4) và kích hoạt vòng 192.
+    sc.clear_combat_queues();
+    sc.with_role_mut("tr192", |r| {
+        r.stats.mana = 10_000;
+        r.reset_action_timers();
+    });
+    let out_148 = sc.exec("tr192", "cast 148 1020 1000");
+    let (m58_count, m192_count) = {
+        let ms = sc.world.missiles.lock().unwrap();
+        (
+            ms.iter().filter(|m| m.skill_id == 148).count(),
+            ms.iter().filter(|m| m.skill_id == 192).count(),
+        )
+    };
+    sc.tick(35);
+    let hp_after_148 = sc.dummy_hp(ring_dummy);
+    report.record(
+        "Cast 148 Ma Diệm Thất Sát kích hoạt vòng 192 và gây dmg từ M58",
+        "m148=1, m192=8, HP < 50000",
+        format!("m148={m58_count}, m192={m192_count}, hp=50000->{hp_after_148}"),
+        !out_148.contains("fail ") && m58_count == 1 && m192_count == 8 && hp_after_148 < 50_000,
+        out_148,
     );
 
     println!("{}", report.to_markdown());

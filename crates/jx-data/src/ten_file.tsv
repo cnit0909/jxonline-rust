@@ -3161,6 +3161,11 @@ zy_天龙寺山门.spr	zy_thien_long_tu_son_mon.spr
 组队.spr	to_doi.spr
 组队2.spr	to_doi_2.spr
 组队开关.spr	to_doi_khai_quan.spr
+经皇洞1to金光洞1.lua	kinh_hoang_dong_1_to_kim_quang_dong_1.lua
+经皇洞2to金光洞2.lua	kinh_hoang_dong_2_to_kim_quang_dong_2.lua
+经皇洞3to金光洞3.lua	kinh_hoang_dong_3_to_kim_quang_dong_3.lua
+经皇洞to剑阁西南.lua	kinh_hoang_dong_to_kiem_cac_tay_nam.lua
+经皇洞to锁云洞.lua	kinh_hoang_dong_to_toa_van_dong.lua
 经皇洞迷宫	kinh_hoang_dong_me_cung
 经皇洞迷宫.wor	kinh_hoang_dong_me_cung.wor
 经皇洞迷宫24.jpg	kinh_hoang_dong_me_cung24.jpg
@@ -4170,6 +4175,11 @@ zy_天龙寺山门.spr	zy_thien_long_tu_son_mon.spr
 银钩铁划_升级.lua	ngan_cau_thiet_hoach_thang_cap.lua
 铸造装备	chu_tao_trang_bi
 铺地	pho_dia
+锁云洞1to锁云洞2.lua	toa_van_dong_1_to_toa_van_dong_2.lua
+锁云洞2to锁云洞1.lua	toa_van_dong_2_to_toa_van_dong_1.lua
+锁云洞to剑阁中原.lua	toa_van_dong_to_kiem_cac_trung_nguyen.lua
+锁云洞to经皇洞.lua	toa_van_dong_to_kinh_hoang_dong.lua
+锁云洞to金光洞.lua	toa_van_dong_to_kim_quang_dong.lua
 锁云洞迷宫	toa_van_dong_me_cung
 锁云洞迷宫.wor	toa_van_dong_me_cung.wor
 锁云洞迷宫24.jpg	toa_van_dong_me_cung24.jpg

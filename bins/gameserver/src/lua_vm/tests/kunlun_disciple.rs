@@ -41,7 +41,7 @@ fn byte2(v: i32) -> u8 {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn kunlun_disciple_flow_byte_isolation_and_shops() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
 
     // Chặn người đang là đệ tử Côn Lôn và người cấp < 10.
     let mut low = outsider(&tables, 9, 0x55);

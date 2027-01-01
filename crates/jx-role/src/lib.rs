@@ -1,19 +1,26 @@
+#[cfg(feature = "net")]
 pub mod bishop;
+#[cfg(feature = "net")]
 pub mod client;
+#[cfg(feature = "net")]
 pub mod net;
+#[cfg(feature = "net")]
 pub mod protocol;
 pub mod schema;
 
+#[cfg(feature = "net")]
 pub use bishop::{
     BishopToGs, GsToBishop, DEFAULT_BISHOP_CLIENT_PORT, DEFAULT_BISHOP_GS_PORT,
 };
+#[cfg(feature = "net")]
 pub use client::{ClientError, GoddessClient};
+#[cfg(feature = "net")]
 pub use protocol::{LadderEntry, Request, Response, LADDER_COUNT};
 pub use schema::{
-    crc32, faction_id_from_str, normalize_series_sex, role_crc32, series_starter_stats, starter_quick_potions,
+    crc32, normalize_series_sex, role_crc32, series_starter_stats, starter_quick_potions,
     starter_role_data, AccountRecord, FriendEntry, ItemData, MagicLineData, OfflineWhisper, QuickPotionRef,
     QuickPotions, RoleData, RoleSummary, SkillData, SkillStateData, SocialData, TongData, TongFigure, TongMember,
-    TongSummary, DEFAULT_FRIEND_GROUP, EQUIP_SLOTS, MAX_OFFLINE_WHISPERS, MAX_ROLES_PER_ACCOUNT, QUICK_SLOTS,
+    TongSummary, EQUIP_SLOTS, MAX_OFFLINE_WHISPERS, MAX_ROLES_PER_ACCOUNT, QUICK_SLOTS,
     SCHEMA_VERSION,
 };
 
@@ -170,6 +177,10 @@ mod tests {
             world_stat: 0,
             mate_name: String::new(),
             chat_forbidden: false,
+            disabled_use_town_p: false,
+            disabled_use_heart: false,
+            disabled_stall: false,
+            logout_rv: false,
             social: SocialData::default(),
             tong_name: String::new(),
             tong_figure: None,
@@ -508,5 +519,32 @@ mod tests {
         assert_eq!(legacy.tong_name, "");
         assert_eq!(legacy.tong_figure, None);
         assert_eq!(legacy.tong_joined_at_unix, 0);
+    }
+
+    #[test]
+    fn disabled_func_flags_and_logout_rv_roundtrip_and_legacy_defaults_844() {
+        let mut role = sample_role();
+        role.disabled_use_town_p = true;
+        role.disabled_use_heart = true;
+        role.disabled_stall = true;
+        role.logout_rv = true;
+        let json = serde_json::to_string(&role).unwrap();
+        let back: RoleData = serde_json::from_str(&json).unwrap();
+        assert!(back.disabled_use_town_p);
+        assert!(back.disabled_use_heart);
+        assert!(back.disabled_stall);
+        assert!(back.logout_rv);
+
+        // Legacy JSON without these 4 fields must still deserialize with false defaults.
+        let mut legacy_val: serde_json::Value = serde_json::to_value(role).unwrap();
+        let obj = legacy_val.as_object_mut().unwrap();
+        for key in ["disabled_use_town_p", "disabled_use_heart", "disabled_stall", "logout_rv"] {
+            obj.remove(key);
+        }
+        let legacy: RoleData = serde_json::from_value(legacy_val).unwrap();
+        assert!(!legacy.disabled_use_town_p);
+        assert!(!legacy.disabled_use_heart);
+        assert!(!legacy.disabled_stall);
+        assert!(!legacy.logout_rv);
     }
 }

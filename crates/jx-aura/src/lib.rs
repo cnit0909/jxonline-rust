@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use jx_combat::{NpcInstance, SKILL_CELL_SIZE};
+use jx_lua::ScriptSource;
 use jx_player::{PlayerTables, SkillDef};
 
 /// Interval (in 18-FPS server ticks) between aura pulses, matching Minh Phụng `GAME_UPDATE_TIME` (`KNpc.cpp:63,618`).
@@ -41,22 +42,23 @@ pub struct AuraEffectSpec {
 }
 
 /// Resolves an NPC's `AuraSkillId` / `AuraSkillLevel` without player equipment bonuses.
-pub fn resolve_npc_aura_spec(
+pub fn resolve_npc_aura_spec<S: ScriptSource + ?Sized>(
     tables: &PlayerTables,
-    root: &jx_data::DataRoot,
+    root: &S,
     aura_id: u16,
     level: i32,
 ) -> Option<AuraEffectSpec> {
     if aura_id == 0 || level <= 0 {
         return None;
     }
-    let dummy_stats = jx_player::CharacterStats::new_wood(tables);
+    let mut dummy_stats = jx_player::CharacterStats::new_wood(tables);
+    dummy_stats.energy = 0; // `KNpc::GetEngergyDamage()` (`0x080927e0`) returns 0 for non-players.
     resolve_aura_spec(tables, root, &dummy_stats, aura_id, level)
 }
 
-pub fn resolve_aura_spec(
+pub fn resolve_aura_spec<S: ScriptSource + ?Sized>(
     tables: &PlayerTables,
-    root: &jx_data::DataRoot,
+    root: &S,
     stats: &jx_player::CharacterStats,
     aura_id: u16,
     level: i32,
@@ -91,7 +93,7 @@ pub fn resolve_aura_spec(
     // and `/script/skill/wudu/vo_hinh_co.lua` resolve consistently across platforms.
     for def in std::iter::once(Some(aura_def)).chain(std::iter::once(child_def)).flatten() {
         let norm_script = def.lvl_set_script.replace('/', "\\");
-        let mut eval = jx_player::SkillDef::evaluate_skill_damage_with_passives(
+        let mut eval = jx_player::SkillDef::evaluate_skill_damage_with_passives_and_energy(
             root,
             Some(tables),
             &boosted_skills,
@@ -102,6 +104,7 @@ pub fn resolve_aura_spec(
             def.child_skill_id.max(0) as u16,
             10,
             level,
+            stats.eval_energy(),
             (aura_id as u64) ^ ((level as u64) << 16),
         );
         stats.snapshot_equip_elem_damage(&mut eval);

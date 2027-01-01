@@ -130,7 +130,7 @@ fn emei_admin_card_stops_at_shxt_and_keeps_other_schools_vuwa() {
 fn vip_skillbook_preserves_saved_emei_skills_vuwa() {
     let path = std::env::temp_dir().join(format!("jx-vuwa-vip-{}", std::process::id()));
     std::fs::create_dir_all(&path).unwrap();
-    let tables = PlayerTables::load(&DataRoot::open(&path).unwrap());
+    let tables = jx_legacy_loader::load_player_tables(&DataRoot::open(&path).unwrap());
     let mut stats = CharacterStats::new_wood(&tables);
     let saved = [
         PlayerSkill { id: 712, level: 3, exp: 17 },

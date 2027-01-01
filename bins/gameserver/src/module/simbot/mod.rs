@@ -7,9 +7,12 @@ pub mod adapter;
 pub mod birth;
 pub mod bot_card;
 pub mod client;
+pub mod companion;
 mod da_tau;
 pub mod gear;
 pub mod life;
+pub mod map_filler;
+pub mod map_filler_build;
 pub mod observe;
 pub(crate) mod pk_ai;
 pub(crate) mod quest;
@@ -29,8 +32,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use jx_simbot::{
     circadian_target, classify_lod, utc_day_index, ActivityKind, BotProfile, BotSnapshot,
-    ChatContext, ChatVars, Event, EventChat, EventKind, EventLog, FileSimbotStore, LodCounts, LodTier, News, Reason,
-    SimbotConfig, SimbotStore, TemplateChatEngine,
+    ChatContext, ChatProvider, ChatVars, Event, EventChat, EventKind, EventLog, FileSimbotStore,
+    LlmChatProvider, LodCounts, LodTier, News, Reason, SimbotConfig, SimbotStore,
 };
 
 use crate::item::ItemInstance;
@@ -58,6 +61,7 @@ struct PlannedCommand {
 #[derive(Default)]
 pub(crate) struct SimbotModule {
     host: Mutex<Option<SimbotHost>>,
+    map_filler: Mutex<map_filler::MapFillerState>,
     /// A copy of `config.enabled`. A player who enters needs it while `accounts` is locked,
     /// and the lock order is the host, then `accounts`.
     enabled: AtomicBool,
@@ -69,10 +73,30 @@ impl ServerModule for SimbotModule {
     }
 
     fn commands(&self) -> &'static [&'static str] {
-        &["simbot_stall"]
+        &[
+            "simbot_stall",
+            "simbot_recruit",
+            "simbot_list",
+            "simbot_get",
+            "simbot_toggle",
+            "simbot_delete",
+            "simbot_summon",
+            "simbot_addstat",
+            "simbot_addskill",
+            "simbot_addskill_fill",
+            "simbot_set_level",
+            "simbot_reset_stats",
+            "simbot_reset_skills",
+            "simbot_gear",
+            "simbot_give_equip",
+            "simbot_unequip",
+        ]
     }
 
     fn command(&self, world: &World, call: &crate::module::Call) -> String {
+        if let Some(reply) = companion::handle_command(world, call) {
+            return reply;
+        }
         if call.name == "simbot_stall" {
             let Some(id) = call.args.first().and_then(|v| v.parse::<u32>().ok()) else {
                 return "fail simbot_stall <player_id>\n".into();
@@ -91,11 +115,15 @@ impl ServerModule for SimbotModule {
     }
 
     fn start(&self, _goddess: Option<&Arc<GoddessClient>>) {
-        self.set_host(Some(SimbotHost::load_default()));
+        let host = SimbotHost::load_default();
+        let filler_cfg = host.config.map_filler.clone().with_env_override();
+        *self.map_filler.lock().expect("map_filler") = map_filler::MapFillerState::new(filler_cfg);
+        self.set_host(Some(host));
     }
 
     fn after_tick(&self, world: &World, now: u64) {
         tick(world, now);
+        map_filler::tick(world, now);
     }
 
     fn on_enter(&self, world: &World, role: &mut Role, account: &str) -> bool {
@@ -163,6 +191,11 @@ pub(crate) fn lock_host(world: &World) -> MutexGuard<'_, Option<SimbotHost>> {
     module(world).host.lock().expect("simbot")
 }
 
+/// Do not call it with the `accounts` lock held: the order is `map_filler`, then `accounts`.
+pub(crate) fn lock_map_filler(world: &World) -> MutexGuard<'_, map_filler::MapFillerState> {
+    module(world).map_filler.lock().expect("map_filler")
+}
+
 /// The state of all bots.
 pub struct SimbotHost {
     config_path: PathBuf,
@@ -172,7 +205,7 @@ pub struct SimbotHost {
     pub spawned_accounts: HashSet<String>,
     pub last_lod: LodCounts,
     life: Life,
-    last_save_tick: u64,
+    pub(crate) last_save_tick: u64,
     /// Bots changed since the last save.
     pub(crate) dirty: bool,
     /// `bots.json` was read (or is absent). Before that nothing may be saved over it.
@@ -192,6 +225,7 @@ pub struct SimbotHost {
     trades: Vec<(String, i32)>,
     events: EventLog,
     chatter: EventChat,
+    chat_provider: LlmChatProvider,
     stall_chat: stall::ChatReplies,
     seen: HashMap<u32, observe::Seen>,
     /// Commands that a test adds to the next tick, as `(rank, command)`.
@@ -246,12 +280,12 @@ fn free_place(world: &World, map: i32, (cx, cy): (i32, i32), index: usize) -> (i
 }
 
 impl SimbotHost {
-    /// Load from `JX_SIMBOT_CONFIG` or `data/simbot/config.json`.
+    /// Load from `JX_SIMBOT_CONFIG` or `config/simbot/config.json`.
     /// When the config file is absent or `enabled: false`, zero files are created.
     pub fn load_default() -> Self {
         let config_path = std::env::var("JX_SIMBOT_CONFIG")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("data/simbot/config.json"));
+            .unwrap_or_else(|_| PathBuf::from("config/simbot/config.json"));
         Self::from_config_path(config_path)
     }
 
@@ -274,6 +308,7 @@ impl SimbotHost {
             }
         }
         let events = EventLog::start(&config.data_dir, &config.event_log);
+        let chat_provider = LlmChatProvider::new(config.llm.clone());
         let store = FileSimbotStore::new(config.data_dir.clone());
         let mut host = Self {
             config_path,
@@ -297,6 +332,7 @@ impl SimbotHost {
             trades: Vec::new(),
             events,
             chatter: EventChat::default(),
+            chat_provider,
             stall_chat: stall::ChatReplies::default(),
             seen: HashMap::new(),
             #[cfg(test)]
@@ -338,8 +374,8 @@ impl SimbotHost {
         let mut kinds: Vec<(String, String)> =
             self.config.archetypes.iter().map(|a| (a.id.clone(), a.faction.clone())).collect();
         for faction in FACTIONS {
-            let fid = jx_role::faction_id_from_str(faction);
-            if kinds.iter().all(|(_, f)| jx_role::faction_id_from_str(f) != fid) {
+            let fid = crate::player::faction_id_u8(faction);
+            if kinds.iter().all(|(_, f)| crate::player::faction_id_u8(f) != fid) {
                 kinds.push(("default".into(), faction.into()));
             }
         }
@@ -375,7 +411,7 @@ impl SimbotHost {
                 profile.start_factionless = true;
                 profile.faction = "tianwang".into();
                 profile.archetype = self.config.archetypes.iter()
-                    .find(|a| jx_role::faction_id_from_str(&a.faction) == Some(1))
+                    .find(|a| crate::player::faction_id_u8(&a.faction) == Some(1))
                     .map_or_else(|| "default".into(), |a| a.id.clone());
                 profile.level = 1;
                 profile.exp = 0;
@@ -395,7 +431,7 @@ impl SimbotHost {
 
         let now_unix = unix_now();
         let is_ready = |b: &&BotProfile| b.quests.wait_until.get(quest::OFFLINE).is_none_or(|t| now_unix >= *t);
-        let desired_keys: HashSet<String> = self
+        let mut desired_keys: HashSet<String> = self
             .snapshot
             .bots
             .iter()
@@ -403,6 +439,11 @@ impl SimbotHost {
             .filter(is_ready)
             .map(|b| format!("{BOT_ACCOUNT_PREFIX}{}", b.bot_id))
             .collect();
+        // Player-recruited custom companions stay online regardless of circadian/population cap
+        // so `reconcile_online` never despawns them and drops them from the player's party.
+        for b in self.snapshot.bots.iter().filter(|b| b.archetype == "custom") {
+            desired_keys.insert(format!("{BOT_ACCOUNT_PREFIX}{}", b.bot_id));
+        }
 
         let to_remove: Vec<String> = self
             .spawned_accounts
@@ -414,11 +455,9 @@ impl SimbotHost {
             .snapshot
             .bots
             .iter()
-            .take(desired_online)
-            .filter(is_ready)
             .filter(|b| {
                 let k = format!("{BOT_ACCOUNT_PREFIX}{}", b.bot_id);
-                !self.spawned_accounts.contains(&k)
+                desired_keys.contains(&k) && !self.spawned_accounts.contains(&k)
             })
             .cloned()
             .collect();
@@ -527,8 +566,9 @@ impl SimbotHost {
     }
 
     pub fn status_line(&self) -> String {
+        let llm = self.chat_provider.stats();
         format!(
-            "ok simbot enabled={} online={} target={} active={} bg={} parked={} db_bots={} daily_out={} cap={} log_dropped={} tick_ms={:.2}",
+            "ok simbot enabled={} online={} target={} active={} bg={} parked={} db_bots={} daily_out={} cap={} log_dropped={} tick_ms={:.2} llm_enabled={} llm_hit={} llm_miss={} llm_fb={:.1}% llm_ms={}",
             self.config.enabled,
             self.spawned_accounts.len(),
             self.config.target_online,
@@ -539,7 +579,12 @@ impl SimbotHost {
             self.snapshot.global_daily_silver_out,
             self.config.economy.daily_global_silver_outflow_cap,
             self.events.dropped(),
-            self.load_ms
+            self.load_ms,
+            llm.enabled,
+            llm.cache_hits,
+            llm.cache_misses,
+            llm.fallback_rate_pct(),
+            llm.avg_latency_ms
         )
     }
 
@@ -640,11 +685,21 @@ impl SimbotHost {
             }).collect();
             let teams = accounts.iter().filter_map(|(k, a)| Some((k.clone(), a.role.as_ref()?.team_id))).filter(|t| t.1 != 0).collect();
             let pk_targets = if self.config.pk_ai_enabled { pk_ai::targets(&accounts) } else { HashMap::new() };
-            let scene = Scene { world, now, cfg: &self.config, bands: &bands, teams: &teams, leaders: &leaders, positions: &positions, heal_targets: &heal_targets, npcs: &npcs, ground: &ground, pk_targets: &pk_targets };
+            let squad_orders = companion::squad_orders_map(&accounts);
+            let party_allies = social::collect_party_allies(&accounts);
+            let scene = Scene { world, now, cfg: &self.config, bands: &bands, teams: &teams, leaders: &leaders, positions: &positions, heal_targets: &heal_targets, npcs: &npcs, ground: &ground, pk_targets: &pk_targets, squad_orders: &squad_orders, party_allies: &party_allies };
             self.life.start_tick(&scene);
             self.life.quests.start_tick(self.snapshot.bots.iter().filter(|b| b.quests.active.is_some()).count());
             for (rank, bot) in self.snapshot.bots.iter_mut().enumerate() {
-                let tier = classify_lod(bot.world, rank, desired_online, &real_worlds);
+                let tier = if bot.archetype == "custom" {
+                    if real_worlds.contains(&bot.world) {
+                        LodTier::Active
+                    } else {
+                        LodTier::Background
+                    }
+                } else {
+                    classify_lod(bot.world, rank, desired_online, &real_worlds)
+                };
                 counts.record(tier);
                 // A player on the map sees each step. Without one, the bot decides less often.
                 let pace = match tier {
@@ -656,7 +711,12 @@ impl SimbotHost {
                     continue;
                 }
                 let key = account_of(bot);
-                let Some(role) = accounts.get_mut(&key).and_then(|a| a.role.as_mut()).filter(|r| r.is_simbot) else {
+                let Some(role) = accounts
+                    .get_mut(&key)
+                    .and_then(|a| (!a.active_session.is_some()).then_some(a))
+                    .and_then(|a| a.role.as_mut())
+                    .filter(|r| r.is_simbot)
+                else {
                     continue;
                 };
                 let lines = client::read_pending(role, &world.player_tables);
@@ -797,6 +857,7 @@ fn event_of(bot: &BotProfile, tick: u64, event: EventKind, reason: Option<Reason
 /// Commands run without the lock of the host, because a command can need it (near chat, Bot Card).
 pub fn tick(world: &World, now: u64) {
     let start = std::time::Instant::now();
+    companion::sync_custom_companions_to_leader(world);
     let cmds = match lock_host(world).as_mut() {
         Some(host) => host.plan_tick(world, now),
         None => return,
@@ -894,8 +955,9 @@ pub fn emit_random_global_chat(
         player: "Đại Hiệp",
         map: maps[(seed as usize) % maps.len()],
     };
-    let engine = TemplateChatEngine::default();
-    let text = engine.render(ctx, &vars, (seed as u32).wrapping_add(bot.bot_id));
+    let text = host
+        .chat_provider
+        .generate(ctx, &vars, (seed as u32).wrapping_add(bot.bot_id));
     let line = format!("chat world {} {text}", bot.name);
     let mut accounts = world.accounts.lock().expect("accounts");
     let mut delivered = 0usize;
@@ -987,9 +1049,65 @@ fn run_gm_command(world: &World, caller: Option<&str>, subcmd: &str) -> String {
     };
     match op {
         "status" => host.status_line(),
+        "event" => {
+            let kind = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            let mut online: Vec<(String, i32)> = {
+                let accounts = world.accounts.lock().expect("accounts");
+                accounts
+                    .values()
+                    .filter_map(|a| a.role.as_ref())
+                    .filter(|r| r.is_simbot)
+                    .map(|r| (r.name.clone(), r.stats.level))
+                    .collect()
+            };
+            online.sort_by(|a, b| a.0.cmp(&b.0));
+            match kind.as_str() {
+                "tongkim" => {
+                    let tier = match parts.next() {
+                        None => jx_simbot::TongKimTier::Cao,
+                        Some(raw) => match jx_simbot::TongKimTier::parse(raw) {
+                            Some(t) => t,
+                            None => return "fail usage: simbot event tongkim [so|trung|cao]".to_string(),
+                        },
+                    };
+                    let plan = jx_simbot::plan_tongkim_assignments(
+                        &host.config.activities.tong_kim,
+                        0,
+                        0,
+                        &online,
+                        tier,
+                    );
+                    let tong = plan.iter().filter(|(_, s)| *s == jx_simbot::TongKimSide::Tong).count();
+                    let kim = plan.iter().filter(|(_, s)| *s == jx_simbot::TongKimSide::Kim).count();
+                    format!("ok simbot event tongkim tier={} tong={tong} kim={kim}", tier.as_str())
+                }
+                "pld" => {
+                    let names: Vec<String> = online.into_iter().map(|(n, _)| n).collect();
+                    let wave = jx_simbot::plan_pld_wave(&host.config.activities.pld, &names);
+                    format!("ok simbot event pld bots={}", wave.len())
+                }
+                "boss" => {
+                    let is_major = match parts.next().map(|s| s.to_ascii_lowercase()).as_deref() {
+                        None | Some("minor") => false,
+                        Some("major") => true,
+                        _ => return "fail usage: simbot event boss [minor|major]".to_string(),
+                    };
+                    let names: Vec<String> = online.into_iter().map(|(n, _)| n).collect();
+                    let parties = jx_simbot::plan_boss_raid_parties(
+                        &host.config.activities.golden_boss,
+                        is_major,
+                        &names,
+                    );
+                    let bots: usize = parties.iter().map(Vec::len).sum();
+                    format!("ok simbot event boss parties={} bots={bots}", parties.len())
+                }
+                _ => "fail usage: simbot event <tongkim|pld|boss>".to_string(),
+            }
+        }
         "reload" => match host.config.reload_from_path(&host.config_path) {
             Ok(()) => {
                 host.store = FileSimbotStore::new(host.config.data_dir.clone());
+                host.chat_provider = LlmChatProvider::new(host.config.llm.clone());
                 if host.config.enabled {
                     if let Err(err) = host.load_bots() {
                         host.config.enabled = false;
@@ -1245,7 +1363,7 @@ fn run_gm_command(world: &World, caller: Option<&str>, subcmd: &str) -> String {
             format!("ok simbot reset-db {}", host.status_line())
         }
         "help" => {
-            "ok simbot cmds: status reload count <N> on off say [ctx] gather [N] scatter where inspect <name> ledger scam-test <player> reset-db quest [status | log <bot> | <bot> <quest> | <bot> stop] help".to_string()
+            "ok simbot cmds: status event <tongkim|pld|boss> reload count <N> on off say [ctx] gather [N] scatter where inspect <name> ledger scam-test <player> reset-db quest [status | log <bot> | <bot> <quest> | <bot> stop] help".to_string()
         }
         other => format!("fail unknown_simbot_cmd {other}"),
     }
@@ -1286,6 +1404,72 @@ mod tests {
         tick(&world, 10_000);
         assert!(world.accounts.lock().unwrap().is_empty());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn gm_event_plans_tongkim_pld_and_boss_deterministically() {
+        let dir = temp_dir("event");
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+        fs::write(
+            &cfg_path,
+            format!(
+                r#"{{"enabled": true, "circadian_waves": false, "data_dir": "{}", "online_min": 1, "online_max": 20, "target_online": 4}}"#,
+                dir.display()
+            ),
+        )
+        .unwrap();
+
+        let mut host = SimbotHost::from_config_path(cfg_path);
+        host.config.activities.tong_kim.enabled = true;
+        host.config.activities.tong_kim.tiers = vec!["so".into(), "trung".into(), "cao".into()];
+        host.config.activities.tong_kim.max_bots_per_side = 5;
+        host.config.activities.pld.enabled = true;
+        host.config.activities.pld.max_bots = 3;
+        host.config.activities.golden_boss.enabled = true;
+        host.config.activities.golden_boss.minor = true;
+        host.config.activities.golden_boss.major = false;
+        host.config.activities.golden_boss.party_size = 2;
+
+        let world = test_world(host);
+        tick(&world, 1);
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            for acc in accounts.values_mut() {
+                if let Some(r) = acc.role.as_mut().filter(|r| r.is_simbot) {
+                    r.stats.level = 90;
+                }
+            }
+        }
+
+        assert_eq!(
+            handle_gm_command(&world, "event tongkim cao"),
+            "ok simbot event tongkim tier=cao tong=2 kim=2"
+        );
+        assert_eq!(
+            handle_gm_command(&world, "event tongkim"),
+            "ok simbot event tongkim tier=cao tong=2 kim=2"
+        );
+        assert_eq!(
+            handle_gm_command(&world, "event tongkim so"),
+            "ok simbot event tongkim tier=so tong=0 kim=0"
+        );
+        assert!(handle_gm_command(&world, "event tongkim bogus").starts_with("fail usage:"));
+        assert_eq!(handle_gm_command(&world, "event pld"), "ok simbot event pld bots=3");
+        assert_eq!(
+            handle_gm_command(&world, "event boss"),
+            "ok simbot event boss parties=2 bots=4"
+        );
+        assert_eq!(
+            handle_gm_command(&world, "event boss major"),
+            "ok simbot event boss parties=0 bots=0"
+        );
+        assert!(handle_gm_command(&world, "event boss bogus").starts_with("fail usage:"));
+        assert!(handle_gm_command(&world, "event unknown").starts_with("fail usage:"));
+        assert!(handle_gm_command(&world, "help").contains("event <tongkim|pld|boss>"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1350,6 +1534,177 @@ mod tests {
         assert!(dir.join("bots.json").exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn simbot_status_and_say_report_llm_telemetry_without_blocking() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        // 1. Default disabled config reports zeroed LLM counters in status.
+        let dir_off = temp_dir("llm_off");
+        fs::create_dir_all(&dir_off).unwrap();
+        let cfg_off = dir_off.join("config.json");
+        fs::write(
+            &cfg_off,
+            serde_json::json!({
+                "enabled": false,
+                "data_dir": dir_off,
+                "online_min": 1,
+                "online_max": 10,
+                "target_online": 2
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let world_off = crate::listen::new_simbot_test_world(SimbotHost::from_config_path(cfg_off));
+        let status_off = handle_gm_command(&world_off, "status");
+        assert!(
+            status_off.contains("llm_enabled=false llm_hit=0 llm_miss=0 llm_fb=0.0% llm_ms=0"),
+            "{status_off}"
+        );
+        let _ = fs::remove_dir_all(&dir_off);
+
+        // 2. Enabled config with slow/mock OpenAI endpoint stays non-blocking and updates stats.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reply_text = "Bán Nhẫn Kháng đẹp giá mềm tại Ba Lăng Huyện!";
+        let mock_handle = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 2048];
+            let mut header_end = None;
+            let mut content_length = 0usize;
+            loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let head = String::from_utf8_lossy(&buf[..pos]);
+                                for line in head.lines() {
+                                    if let Some(val) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                                        content_length = val.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end {
+                            if buf.len() >= end + content_length {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let body = serde_json::json!({
+                "choices": [{ "message": { "role": "assistant", "content": reply_text } }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let dir_on = temp_dir("llm_on");
+        fs::create_dir_all(&dir_on).unwrap();
+        let cfg_on = dir_on.join("config.json");
+        fs::write(
+            &cfg_on,
+            serde_json::json!({
+                "enabled": false,
+                "data_dir": dir_on,
+                "online_min": 1,
+                "online_max": 10,
+                "target_online": 2,
+                "llm": {
+                    "enabled": true,
+                    "endpoint": format!("http://{addr}/v1/chat/completions"),
+                    "model": "qwen2.5:3b",
+                    "api_key_env": "",
+                    "timeout_ms": 1000,
+                    "max_requests_per_min": 10,
+                    "cache_size": 8
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let world_on = crate::listen::new_simbot_test_world(SimbotHost::from_config_path(cfg_on));
+        {
+            let mut accounts = world_on.accounts.lock().unwrap();
+            let mut real_role =
+                build_role(&world_on, &BotProfile::new(998, "RealLlm".into(), "d".into(), "wudang".into()), None);
+            real_role.is_simbot = false;
+            accounts.insert(
+                "real_llm".into(),
+                Account { password: "x".into(), role: Some(real_role), active_session: Some(1) },
+            );
+        }
+        let _ = handle_gm_command(&world_on, "on");
+
+        let t0 = Instant::now();
+        let first_say = handle_gm_command(&world_on, "say sell");
+        assert!(t0.elapsed() < Duration::from_millis(50), "say blocked: {:?}", t0.elapsed());
+        assert!(first_say.contains("delivered=1"), "{first_say}");
+
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        while !handle_gm_command(&world_on, "status").contains("llm_miss=1")
+            && Instant::now() < wait_deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let status_after_first = handle_gm_command(&world_on, "status");
+        assert!(
+            status_after_first.contains("llm_enabled=true")
+                && status_after_first.contains("llm_miss=1")
+                && status_after_first.contains("llm_fb=100.0%"),
+            "{status_after_first}"
+        );
+
+        // Wait for background mock reply to populate the cache, then verify cache hit.
+        mock_handle.join().unwrap();
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        let mut last_stats = None;
+        while Instant::now() < wait_deadline {
+            let stats = lock_host(&world_on)
+                .as_ref()
+                .map(|h| h.chat_provider.stats());
+            let ok = stats.as_ref().is_some_and(|s| s.llm_ok >= 1);
+            last_stats = stats;
+            if ok {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            last_stats.as_ref().is_some_and(|s| s.llm_ok >= 1),
+            "mock LLM reply was not cached: {last_stats:?}"
+        );
+        let _ = world_on
+            .frames
+            .fetch_add(18 * 120, std::sync::atomic::Ordering::Relaxed);
+        let second_say = handle_gm_command(&world_on, "say sell");
+        assert!(second_say.contains(reply_text), "{second_say}");
+        let status_after_second = handle_gm_command(&world_on, "status");
+        assert!(
+            status_after_second.contains("llm_hit=1")
+                && status_after_second.contains("llm_miss=1")
+                && status_after_second.contains("llm_fb=50.0%"),
+            "{status_after_second}"
+        );
+
+        let _ = handle_gm_command(&world_on, "off");
+        let _ = fs::remove_dir_all(&dir_on);
     }
 
     /// One game tick, as if 1/18 second passed since the last one.
@@ -1850,7 +2205,7 @@ mod tests {
     #[test]
     #[cfg_attr(no_server_data, ignore = "cần data/server")]
     fn every_training_map_of_the_example_config_works() {
-        let example = include_str!("../../../../../data/simbot/config.example.json");
+        let example = include_str!("../../../../../config/simbot/config.example.json");
         let config: SimbotConfig = serde_json::from_str(example).unwrap();
         let maps: Vec<i32> = config.train_maps.iter().map(|b| b.world).collect();
         let (world, dir) = training_world("example", 1, &[(1, 9, 53, 1600, 3200)], &maps);
@@ -1900,15 +2255,134 @@ mod tests {
         let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
         {
             let scene = Scene { world: &world, now: 0, cfg: &host.config, bands: &[], teams: &teams,
-                leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new() };
+                leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &HashMap::new() };
             assert_ne!(life.party(&scene, &mut me), Act::Pass, "follow leader outside 280 px");
         }
         positions.insert("leader".into(), (map, x + 10, y));
         let scene = Scene { world: &world, now: 1, cfg: &host.config, bands: &[], teams: &teams,
-            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new() };
+            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes, ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &HashMap::new() };
         life.start_tick(&scene);
         assert_eq!(life.party(&scene, &mut me), Act::Pass);
         assert_eq!(life.choose_prey(&scene, &me).map(|p| p.id), Some(802));
+        drop(npcs);
+        drop(accounts);
+        drop(guard);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn custom_companion_scans_and_patrols_only_when_fighting_with_orders() {
+        let (world, dir) = training_world("companion-scan", 1, &[(20, 49, 78, 1580, 3240)], &[78]);
+        tick(&world, 0);
+        let guard = crate::module::simbot::lock_host(&world);
+        let host = guard.as_ref().unwrap();
+        let mut bot = host.snapshot.bots[0].clone();
+        bot.archetype = "custom".into();
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+        role.team_id = 7;
+        let (map, x, y) = (role.world, role.x, role.y);
+        let mut npcs = world.npcs.lock().unwrap();
+        let model = npcs.iter().find(|n| n.kind == 0 && n.world == map).unwrap().clone();
+        let mut mk = |id: u32, dx: i32, elite: u8, owner: Option<&str>| {
+            let mut n = model.clone();
+            (n.id, n.x, n.y, n.world, n.elite, n.aggro) =
+                (id, x + dx, y, map, elite, owner.map(str::to_string));
+            n
+        };
+        let foes_all = vec![mk(901, 60, 0, None), mk(902, 120, 0, Some("leader")), mk(903, 40, 2, None)];
+        let foes_neutral = vec![mk(901, 60, 0, None), mk(903, 40, 2, None)];
+        let foes_boss_only = vec![mk(903, 40, 2, None)];
+        npcs.clear();
+        let teams = HashMap::from([("leader".into(), 7), ("simbot:1".into(), 7)]);
+        let leaders = HashMap::from([("simbot:1".into(), "leader".into())]);
+        let positions = HashMap::from([("leader".into(), (map, x, y))]);
+        let empty = HashMap::new();
+        let mut life = Life::default();
+
+        // In town (fight_state == 0): never proactively targets unaggroed monsters or patrols.
+        role.stats.fight_state = 0;
+        {
+            let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
+            let scene_town = Scene {
+                world: &world, now: 100, cfg: &host.config, bands: &[], teams: &teams,
+                leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes_neutral,
+                ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(),
+                party_allies: &HashMap::new(),
+            };
+            life.start_tick(&scene_town);
+            assert_eq!(life.choose_prey(&scene_town, &me).map(|p| p.id), None);
+            assert_eq!(life.stroll(&scene_town, &mut me), Act::Pass);
+        }
+
+        // Outside town (fight_state == 1): leader-aggroed (0) beats unaggroed (2).
+        role.stats.fight_state = 1;
+        let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
+        let scene_all = Scene {
+            world: &world, now: 200, cfg: &host.config, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes_all,
+            ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(),
+            party_allies: &HashMap::new(),
+        };
+        life.start_tick(&scene_all);
+        assert_eq!(life.choose_prey(&scene_all, &me).map(|p| p.id), Some(902));
+
+        // Unaggroed normal monster is proactively chosen; unaggroed Hoàng Kim boss is skipped.
+        let scene_neutral = Scene {
+            world: &world, now: 300, cfg: &host.config, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes_neutral,
+            ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(),
+            party_allies: &HashMap::new(),
+        };
+        life.start_tick(&scene_neutral);
+        assert_eq!(life.choose_prey(&scene_neutral, &me).map(|p| p.id), Some(901));
+
+        let scene_boss = Scene {
+            world: &world, now: 400, cfg: &host.config, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &foes_boss_only,
+            ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(),
+            party_allies: &HashMap::new(),
+        };
+        life.start_tick(&scene_boss);
+        assert_eq!(life.choose_prey(&scene_boss, &me).map(|p| p.id), None);
+
+        // Stroll respects SquadOrders: stay (!follow) and hold (!attack) must not patrol.
+        let stay_orders = HashMap::from([(7, companion::SquadOrders { follow: false, attack: true, stay_anchor: Some((map, x, y)) })]);
+        let scene_stay = Scene {
+            world: &world, now: 500, cfg: &host.config, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &[],
+            ground: &[], pk_targets: &HashMap::new(), squad_orders: &stay_orders,
+            party_allies: &HashMap::new(),
+        };
+        assert_eq!(life.stroll(&scene_stay, &mut me), Act::Pass);
+
+        let hold_orders = HashMap::from([(7, companion::SquadOrders { follow: true, attack: false, stay_anchor: None })]);
+        let scene_hold = Scene {
+            world: &world, now: 502, cfg: &host.config, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &[],
+            ground: &[], pk_targets: &HashMap::new(), squad_orders: &hold_orders,
+            party_allies: &HashMap::new(),
+        };
+        assert_eq!(life.stroll(&scene_hold, &mut me), Act::Pass);
+
+        // With follow + attack + fight_state != 0, companion picks an open patrol point and moves/searches.
+        let active_orders = HashMap::from([(7, companion::SquadOrders { follow: true, attack: true, stay_anchor: None })]);
+        let mut patrolled = false;
+        for step in 0..10u64 {
+            let scene_patrol = Scene {
+                world: &world, now: 600 + step, cfg: &host.config, bands: &[], teams: &teams,
+                leaders: &leaders, positions: &positions, heal_targets: &empty, npcs: &[],
+                ground: &[], pk_targets: &HashMap::new(), squad_orders: &active_orders,
+                party_allies: &HashMap::new(),
+            };
+            if life.stroll(&scene_patrol, &mut me) != Act::Pass {
+                patrolled = true;
+                break;
+            }
+        }
+        assert!(patrolled, "custom companion should patrol around leader when fighting with follow+attack");
+
         drop(npcs);
         drop(accounts);
         drop(guard);
@@ -1928,7 +2402,13 @@ mod tests {
         let host = guard.as_ref().unwrap();
         let mut cfg = host.config.clone();
         cfg.archetypes.push(jx_simbot::ArchetypeConfig {
-            id: "test_support".into(), faction: "emei".into(), skill_priority: vec![skill], role: "support".into(),
+            id: "test_support".into(),
+            faction: "emei".into(),
+            skill_priority: vec![skill],
+            buff_skills: Vec::new(),
+            aura_skills: Vec::new(),
+            auto: None,
+            role: "support".into(),
         });
         let mut bot = host.snapshot.bots[0].clone();
         bot.archetype = "test_support".into();
@@ -1944,7 +2424,7 @@ mod tests {
         let targets = HashMap::from([("simbot:1".into(), "leader".into())]);
         let teams = HashMap::from([("simbot:1".into(), 7)]);
         let scene = Scene { world: &world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
-            leaders: &leaders, positions: &positions, heal_targets: &targets, npcs: &[], ground: &[], pk_targets: &HashMap::new() };
+            leaders: &leaders, positions: &positions, heal_targets: &targets, npcs: &[], ground: &[], pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &HashMap::new() };
         let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
         let act = Life::default().party(&scene, &mut me);
         assert_eq!(act, Act::Cmd(format!("aura {skill}")));
@@ -1953,6 +2433,89 @@ mod tests {
         let reply = crate::listen::commands::command(&format!("aura {skill}"), &mut Some("simbot:1".into()), 0, &world);
         assert!(reply.contains(&format!("ok aura {skill}")), "{reply}");
         assert_eq!(world.accounts.lock().unwrap()["simbot:1"].role.as_ref().unwrap().active_aura.map(|a| a.0), Some(skill));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn emei_heals_with_93_and_kunlun_casts_171_178_buffs() {
+        let (world, dir) = training_world("emei-kunlun-buffs", 1, &[(20, 49, 78, 1580, 3240)], &[78]);
+        tick(&world, 0);
+        let guard = crate::module::simbot::lock_host(&world);
+        let host = guard.as_ref().unwrap();
+        let cfg = host.config.clone();
+        let mut bot = host.snapshot.bots[0].clone();
+        bot.archetype = "custom".into();
+        let mut accounts = world.accounts.lock().unwrap();
+        let role = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+        role.team_id = 7;
+        role.stats.fight_state = 1;
+        role.stats.mana = role.stats.mana_max;
+        role.stats.learn_magic(93, 5);
+        role.stats.learn_magic(171, 5);
+        role.stats.learn_magic(173, 5);
+        let (map, x, y) = (role.world, role.x, role.y);
+        let leaders = HashMap::from([("simbot:1".into(), "leader".into())]);
+        let positions = HashMap::from([("leader".into(), (map, x + 100, y))]);
+        let teams = HashMap::from([("simbot:1".into(), 7)]);
+
+        // 1. Emei 93 heals hurt real player first.
+        let hurt_allies = HashMap::from([(
+            "simbot:1".into(),
+            vec![social::AllySnapshot {
+                player_id: 42,
+                world: map,
+                x: x + 100,
+                y,
+                hp_pct: 50,
+                is_real: true,
+                active_states: vec![],
+            }],
+        )]);
+        let scene = Scene { world: &world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &HashMap::new(), npcs: &[], ground: &[],
+            pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &hurt_allies };
+        let mut me = Me { rank: 0, key: "simbot:1", bot: &mut bot, role, pace: 2 };
+        assert_eq!(Life::default().party(&scene, &mut me), Act::Cmd("cast 93 @42".into()));
+
+        // 2. Kunlun casts 171 first when ally is at full HP and missing buffs.
+        let healthy_allies = HashMap::from([(
+            "simbot:1".into(),
+            vec![social::AllySnapshot {
+                player_id: 42,
+                world: map,
+                x: x + 100,
+                y,
+                hp_pct: 100,
+                is_real: true,
+                active_states: vec![],
+            }],
+        )]);
+        let scene = Scene { world: &world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &HashMap::new(), npcs: &[], ground: &[],
+            pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &healthy_allies };
+        assert_eq!(Life::default().party(&scene, &mut me), Act::Cmd("cast 171 @42".into()));
+
+        // 3. Once 171 is active on the ally, skips 171 and casts 173.
+        let has_171 = HashMap::from([(
+            "simbot:1".into(),
+            vec![social::AllySnapshot {
+                player_id: 42,
+                world: map,
+                x: x + 100,
+                y,
+                hp_pct: 100,
+                is_real: true,
+                active_states: vec![171],
+            }],
+        )]);
+        let scene = Scene { world: &world, now: 100, cfg: &cfg, bands: &[], teams: &teams,
+            leaders: &leaders, positions: &positions, heal_targets: &HashMap::new(), npcs: &[], ground: &[],
+            pk_targets: &HashMap::new(), squad_orders: &HashMap::new(), party_allies: &has_171 };
+        assert_eq!(Life::default().party(&scene, &mut me), Act::Cmd("cast 173 @42".into()));
+
+        drop(accounts);
+        drop(guard);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2154,6 +2717,188 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn faction_auto_presets_drive_real_commands_for_distinct_sects_635() {
+        let (world, dir) = training_world("auto-presets-635", 1, &[(80, 99, 78, 1580, 3240)], &[78]);
+        tick(&world, 0);
+        let tables = &world.player_tables;
+
+        // 1. Validate every skill ID in all 10 SHXT faction presets against real skills.txt.
+        for faction in [
+            "shaolin", "tianwang", "tangmen", "wudu", "emei",
+            "cuiyan", "gaibang", "tianren", "wudang", "kunlun",
+        ] {
+            let p = jx_simbot::default_preset_for_faction(faction);
+            for &id in &p.primary_skills {
+                let d = tables.skill_def(id).unwrap_or_else(|| panic!("{faction}: missing primary skill {id}"));
+                assert!(d.req_level <= 90, "{faction}: primary {id} req_level={} > 90", d.req_level);
+                assert!(!d.is_passive() && !d.is_aura && d.target_enemy, "{faction}: invalid primary {id}");
+            }
+            for &id in &p.buff_skills {
+                let d = tables.skill_def(id).unwrap_or_else(|| panic!("{faction}: missing buff skill {id}"));
+                assert!(d.req_level <= 90, "{faction}: buff {id} req_level={} > 90", d.req_level);
+                assert!(!d.is_passive() && !d.is_aura && (d.target_self || d.target_ally) && !d.target_enemy, "{faction}: invalid buff {id}");
+            }
+            for &id in &p.aura_skills {
+                let d = tables.skill_def(id).unwrap_or_else(|| panic!("{faction}: missing aura skill {id}"));
+                assert!(d.req_level <= 90, "{faction}: aura {id} req_level={} > 90", d.req_level);
+                assert!(d.is_aura, "{faction}: {id} is not an aura");
+            }
+        }
+
+        // Helper: clone a real map-78 monster from `world.npcs`, run `Life::decide`, and execute through `commands::command`.
+        let model_npc = world
+            .npcs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|n| n.kind == 0 && n.world == 78)
+            .expect("map 78 monster")
+            .clone();
+        let mut life = Life::default();
+        life.prepare(&world, &[]);
+        let run_step = |life: &mut Life, cfg: &SimbotConfig, bot: &mut BotProfile, now: u64, foe_id: u32, fx: i32, fy: i32| -> (Act, String) {
+            let mut npc = model_npc.clone();
+            npc.id = foe_id;
+            npc.world = 78;
+            npc.x = fx;
+            npc.y = fy;
+            npc.hp = 50_000;
+            npc.hp_max = 50_000;
+            npc.elite = 0;
+            npc.aggro = None;
+            let npcs = [npc];
+            let act = {
+                let mut accounts = world.accounts.lock().unwrap();
+                let role = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+                let scene = Scene {
+                    world: &world,
+                    now,
+                    cfg,
+                    bands: &[],
+                    teams: &HashMap::new(),
+                    leaders: &HashMap::new(),
+                    positions: &HashMap::new(),
+                    heal_targets: &HashMap::new(),
+                    npcs: &npcs,
+                    ground: &[],
+                    pk_targets: &HashMap::new(),
+                    squad_orders: &HashMap::new(),
+                    party_allies: &HashMap::new(),
+                };
+                life.start_tick(&scene);
+                let mut me = Me { rank: 0, key: "simbot:1", bot, role, pace: 2 };
+                life.decide(&scene, &mut me)
+            };
+            world.frames.store(now, Ordering::Relaxed);
+            let reply = match &act {
+                Act::Cmd(cmd) => crate::listen::commands::command(cmd, &mut Some("simbot:1".into()), 0, &world),
+                _ => String::new(),
+            };
+            (act, reply)
+        };
+
+        let guard = crate::module::simbot::lock_host(&world);
+        let base_cfg = guard.as_ref().unwrap().config.clone();
+        let mut bot = guard.as_ref().unwrap().snapshot.bots[0].clone();
+        drop(guard);
+
+        // 2. Võ Đang: activates aura 159 (Thất Tinh Trận) -> casts buff 157 (Tọa Vọng Vô Ngã) -> attacks with 365.
+        bot.faction = "wudang".into();
+        bot.archetype = "wudang_default".into();
+        let (bx, by) = {
+            let mut accounts = world.accounts.lock().unwrap();
+            let r = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+            r.world = 78;
+            r.stats.set_fight_state(1);
+            r.stats.faction = "武当派".into();
+            r.stats.horse = false;
+            r.stats.life = r.stats.life_max;
+            r.stats.mana = r.stats.mana_max;
+            r.stats.skill_states.clear();
+            r.active_aura = None;
+            r.stats.learn_magic(159, 10);
+            r.stats.learn_magic(157, 10);
+            r.stats.learn_magic(365, 10);
+            (r.x, r.y)
+        };
+        let (act1, rep1) = run_step(&mut life, &base_cfg, &mut bot, 100, 999_001, bx + 60, by);
+        assert_eq!(act1, Act::Cmd("aura 159".into()), "Wudang must enable aura 159 first; reply={rep1}");
+        assert!(rep1.contains("ok aura 159"), "{rep1}");
+
+        let (act2, rep2) = run_step(&mut life, &base_cfg, &mut bot, 120, 999_001, bx + 60, by);
+        assert_eq!(act2, Act::Cmd("cast 157".into()), "Wudang must cast self-buff 157 next; reply={rep2}");
+        assert!(rep2.contains("ok cast 157"), "{rep2}");
+
+        let (act3, _rep3) = run_step(&mut life, &base_cfg, &mut bot, 140, 999_001, bx + 60, by);
+        assert_eq!(act3, Act::Cmd("attack 999001 365".into()), "Wudang must attack with 365 after aura+buff");
+
+        // 3. Thiên Vương: casts buff 42 (Kim Chung Tráo) -> casts buff 33 (Tĩnh Tâm Quyết) -> attacks with primary.
+        bot.faction = "tianwang".into();
+        bot.archetype = "tianwang_default".into();
+        let mut tw_life = Life::default();
+        tw_life.prepare(&world, &[]);
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let r = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+            r.stats.faction = "天王帮".into();
+            r.stats.skill_states.clear();
+            r.active_aura = None;
+            r.stats.life = r.stats.life_max;
+            r.stats.mana = r.stats.mana_max;
+            r.stats.learn_magic(42, 10);
+            r.stats.learn_magic(33, 10);
+            r.stats.learn_magic(34, 10);
+        }
+        let (tw1, tw_rep1) = run_step(&mut tw_life, &base_cfg, &mut bot, 200, 999_002, bx + 40, by);
+        assert_eq!(tw1, Act::Cmd("cast 42".into()), "Tianwang must cast Kim Chung Tráo (42); reply={tw_rep1}");
+        assert!(tw_rep1.contains("ok cast 42"), "{tw_rep1}");
+
+        // 4. Config override: `auto.auto_buff = false` skips buffs and `auto.hp_pct = 80` drinks potion at 75% HP.
+        let mut override_cfg = base_cfg.clone();
+        override_cfg.archetypes.push(jx_simbot::ArchetypeConfig {
+            id: "tw_nobuff".into(),
+            faction: "tianwang".into(),
+            skill_priority: vec![34],
+            buff_skills: vec![42, 33],
+            aura_skills: Vec::new(),
+            auto: Some(jx_auto::AutoConfig {
+                hp_pct: 80,
+                auto_buff: false,
+                ..jx_auto::AutoConfig::default()
+            }),
+            role: "dps".into(),
+        });
+        bot.archetype = "tw_nobuff".into();
+        let mut ov_life = Life::default();
+        ov_life.prepare(&world, &[]);
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let r = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+            r.stats.skill_states.clear();
+            r.stats.life = r.stats.life_max * 75 / 100;
+            r.stats.life_potion.remaining_frames = 0;
+        }
+        let (ov_drink, _) = run_step(&mut ov_life, &override_cfg, &mut bot, 300, 999_002, bx + 40, by);
+        assert!(
+            matches!(&ov_drink, Act::Cmd(c) if c.starts_with("useitem ")),
+            "hp_pct=80 override must trigger potion at 75% HP, got {ov_drink:?}"
+        );
+        {
+            let mut accounts = world.accounts.lock().unwrap();
+            let r = accounts.get_mut("simbot:1").unwrap().role.as_mut().unwrap();
+            r.stats.life = r.stats.life_max;
+        }
+        let (ov_atk, _) = run_step(&mut ov_life, &override_cfg, &mut bot, 380, 999_002, bx + 40, by);
+        assert!(
+            matches!(&ov_atk, Act::Cmd(c) if c.starts_with("attack 999002 ")),
+            "auto_buff=false override must skip buffs and attack directly, got {ov_atk:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// A bot is a player: only commands change its character. Creation and GM commands are apart.
     #[test]
     fn the_code_of_the_bots_does_not_change_a_character() {
@@ -2161,7 +2906,11 @@ mod tests {
         for file in fs::read_dir(folder).unwrap() {
             let path = file.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap().to_string();
-            if name == "birth.rs" || path.is_dir() {
+            if name == "birth.rs"
+                || name == "companion.rs"
+                || name == "map_filler_build.rs"
+                || path.is_dir()
+            {
                 continue;
             }
             let text = fs::read_to_string(&path).unwrap();

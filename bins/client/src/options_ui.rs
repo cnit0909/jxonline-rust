@@ -13,7 +13,8 @@ use crate::bitmap_font::{Align, BitmapText};
 use crate::files::Files;
 use crate::options::{self, Options, PendingSize, WindowQuery};
 use crate::ui::{load_spr_frames, parse_ini, Rect4, Section};
-use crate::ui_manager::UiLayer;
+use crate::ui_kit::{scaled_node, SprButtonFrames, UiWindow};
+use crate::ui_manager::{UiLayer, UiSurfaceKind};
 
 /// Volume change of the "-" and "+" beside a slider (`PageSize`).
 const VOLUME_STEP: i32 = 10;
@@ -176,7 +177,7 @@ pub enum Part {
     /// 0 is full screen, 1 is a window.
     Box(usize, Vec<Handle<Image>>),
     Size,
-    Close(Vec<Handle<Image>>),
+    Close,
 }
 
 /// Mouse and Esc while the window is open. It runs before the screens below it and takes the
@@ -281,17 +282,6 @@ fn step_volume(opts: &mut Options, v: Volume, step: i32) {
     *value = (*value as i32 + step).clamp(0, 100) as u8;
 }
 
-fn node_at(r: Rect4) -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        left: Val::Px(r.x),
-        top: Val::Px(r.y),
-        width: Val::Px(r.w),
-        height: Val::Px(r.h),
-        ..default()
-    }
-}
-
 /// Build the window when it opens and remove it when it closes.
 pub fn sync_options_window(
     mut commands: Commands,
@@ -310,10 +300,10 @@ pub fn sync_options_window(
         return;
     }
     let sections = parse_ini(&files.text(r"\Ui\ui3\UiOptions.ini").unwrap_or_default());
-    let mut art = |name: &str| {
-        let path = sections.iter().find(|s| s.name == name).and_then(|s| s.str("Image")).unwrap_or_default();
-        load_spr_frames(&files, &mut images, path)
+    let img_path = |name: &str| {
+        sections.iter().find(|s| s.name == name).and_then(|s| s.str("Image")).unwrap_or_default()
     };
+    let mut art = |name: &str| load_spr_frames(&files, &mut images, img_path(name));
     ui.places = Places::read(&sections);
     let at = ui.places;
     let Some(back) = art("Main").into_iter().next() else {
@@ -321,8 +311,10 @@ pub fn sync_options_window(
         ui.open = false;
         return;
     };
-    let (knob, checks, close) = (art("Music_Btn"), art("ToggleStatus"), art("CloseBtn"));
+    let (knob, checks) = (art("Music_Btn"), art("ToggleStatus"));
+    let close_frames = SprButtonFrames::from_spr(&files, &mut images, img_path("CloseBtn"), 0, 1, 2, None);
 
+    let at_rect = |r: Rect4| scaled_node((r.x, r.y, r.w, r.h), 1.0);
     let label = |text: &str, align: Align| BitmapText {
         text: text.into(),
         color: Color::srgb_u8(254, 255, 195),
@@ -341,6 +333,10 @@ pub fn sync_options_window(
                 ..default()
             },
             GlobalZIndex(UiLayer::MODAL_OPTIONS),
+            UiWindow::new("options", UiSurfaceKind::EscMenu, UiLayer::MODAL_OPTIONS)
+                .modal(true)
+                .closable_by_esc(false)
+                .initially_open(true),
             OptionsRoot,
         ))
         .with_children(|root| {
@@ -354,30 +350,30 @@ pub fn sync_options_window(
                     if let Some(h) = knob.first() {
                         let bar = at.slider(v).bar;
                         // `sync_options_parts` sets the horizontal place; 27 is the knob width.
-                        p.spawn((node_at(Rect4 { w: 27.0, ..bar }), ImageNode::new(h.clone()), Part::Knob(v)));
+                        p.spawn((at_rect(Rect4 { w: 27.0, ..bar }), ImageNode::new(h.clone()), Part::Knob(v)));
                     }
                 }
                 for (i, text) in ["Toàn màn hình", "Cửa sổ"].into_iter().enumerate() {
-                    p.spawn((node_at(at.labels[i]), label(text, Align::Left)));
+                    p.spawn((at_rect(at.labels[i]), label(text, Align::Left)));
                     if let Some(h) = checks.first() {
                         let r = Rect4 { w: 12.0, h: 12.0, ..at.boxes[i] };
-                        p.spawn((node_at(r), ImageNode::new(h.clone()), Part::Box(i, checks.clone())));
+                        p.spawn((at_rect(r), ImageNode::new(h.clone()), Part::Box(i, checks.clone())));
                     }
                 }
                 // Cover the two check boxes that are part of the panel picture.
-                p.spawn((node_at(row(SIZE_ROW)), BackgroundColor(ROW_COLOR)));
+                p.spawn((at_rect(row(SIZE_ROW)), BackgroundColor(ROW_COLOR)));
                 let text_y = SIZE_PREV.y + 2.0;
                 let name = Rect4 { x: at.labels[0].x, y: text_y, w: 72.0, h: 13.0 };
-                p.spawn((node_at(name), label("Độ phân giải", Align::Left)));
+                p.spawn((at_rect(name), label("Độ phân giải", Align::Left)));
                 for (r, text) in [(SIZE_PREV, "<"), (SIZE_NEXT, ">")] {
-                    p.spawn((node_at(Rect4 { y: text_y, h: 13.0, ..r }), label(text, Align::Center)));
+                    p.spawn((at_rect(Rect4 { y: text_y, h: 13.0, ..r }), label(text, Align::Center)));
                 }
                 let value = Rect4 { x: SIZE_PREV.x + SIZE_PREV.w, y: text_y, w: 80.0, h: 13.0 };
-                p.spawn((node_at(value), label("", Align::Center), Part::Size));
+                p.spawn((at_rect(value), label("", Align::Center), Part::Size));
 
-                p.spawn((node_at(row(BRIGHTNESS_ROW)), BackgroundColor(DIM)));
+                p.spawn((at_rect(row(BRIGHTNESS_ROW)), BackgroundColor(DIM)));
                 p.spawn((
-                    node_at(at.shortcut),
+                    at_rect(at.shortcut),
                     BitmapText {
                         size: 13,
                         color: at.shortcut_color.0,
@@ -387,8 +383,8 @@ pub fn sync_options_window(
                     },
                     Part::ShortcutSet,
                 ));
-                if let Some(h) = close.first() {
-                    p.spawn((node_at(at.close), ImageNode::new(h.clone()), Part::Close(close.clone())));
+                if close_frames.is_some() {
+                    SprButtonFrames::spawn_on(p, at_rect(at.close), close_frames, Part::Close);
                 }
             });
         });
@@ -398,22 +394,21 @@ pub fn sync_options_parts(
     ui: Res<OptionsUi>,
     opts: Res<Options>,
     windows: WindowQuery,
-    mut parts: Query<(&Part, &mut Node, Option<&mut ImageNode>, Option<&mut BitmapText>)>,
+    mut parts: Query<(&Part, Option<&SprButtonFrames>, &mut Node, Option<&mut ImageNode>, Option<&mut BitmapText>)>,
 ) {
     if !ui.open {
         return;
     }
     let Ok((window, _)) = windows.single() else { return };
     let fullscreen = window.mode != WindowMode::Windowed;
-    for (part, mut node, image, text) in &mut parts {
-        let picture = match part {
+    for (part, close_frames, mut node, image, text) in &mut parts {
+        match part {
             Part::Knob(v) => {
                 let value = if *v == Volume::Music { opts.music } else { opts.sound };
                 let left = Val::Px((ui.places.slider(*v).knob_center(value) - 13.5).round());
                 if node.left != left {
                     node.left = left;
                 }
-                None
             }
             Part::ShortcutSet => {
                 if let Some(mut t) = text {
@@ -429,9 +424,14 @@ pub fn sync_options_parts(
                         t.border = border;
                     }
                 }
-                None
             }
-            Part::Box(i, frames) => frames.get(((*i == 0) == fullscreen) as usize),
+            Part::Box(i, frames) => {
+                if let (Some(h), Some(mut img)) = (frames.get(((*i == 0) == fullscreen) as usize), image) {
+                    if img.image != *h {
+                        img.image = h.clone();
+                    }
+                }
+            }
             Part::Size => {
                 let (w, h) = opts.virtual_size;
                 let shown = format!("{w} x {h}");
@@ -440,17 +440,13 @@ pub fn sync_options_parts(
                         t.text = shown;
                     }
                 }
-                None
             }
-            Part::Close(frames) => {
-                let on = ui.hovered == Some(Control::Close);
-                let held = ui.pressed == Some(Control::Close);
-                frames.get(if on && held { 1 } else if on { 2 } else { 0 })
-            }
-        };
-        if let (Some(h), Some(mut img)) = (picture, image) {
-            if img.image != *h {
-                img.image = h.clone();
+            Part::Close => {
+                if let (Some(frames), Some(mut img)) = (close_frames, image) {
+                    let on = ui.hovered == Some(Control::Close);
+                    let held = ui.pressed == Some(Control::Close);
+                    frames.apply(&mut img, true, false, on, on && held);
+                }
             }
         }
     }

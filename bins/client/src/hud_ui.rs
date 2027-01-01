@@ -923,7 +923,7 @@ pub struct ActiveSkillState {
     pub remaining_secs: f32,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct PlayerStats {
     pub series: u8,
     pub level: i32,
@@ -1508,6 +1508,7 @@ pub fn is_basic_attack(skill_id: u16) -> bool {
 pub struct TargetInfo {
     pub name: String,
     pub level: i16,
+    pub series: u8,
     pub hp: i32,
     pub hp_max: i32,
 }
@@ -1557,7 +1558,9 @@ pub struct HudActions {
     pub pending_buffs: Vec<u16>,
     pub cast_skill: Option<u16>,
     pub add_stat: Option<&'static str>,
+    pub add_stat_fill: bool,
     pub add_skill: Option<u16>,
+    pub add_skill_fill: bool,
     pub add_exp: Option<i32>,
     pub toggle_pk: bool,
     pub set_pk_mode: Option<u8>,
@@ -1569,6 +1572,9 @@ pub struct UiBlocker;
 
 #[derive(Component)]
 pub struct TargetPanel;
+
+#[derive(Component)]
+pub struct TargetSeriesIcon;
 
 #[derive(Component)]
 pub struct StatusPanel;
@@ -2205,10 +2211,28 @@ pub fn spawn_in_game_ui(
                 TargetPanel,
             ))
             .with_children(|tp| {
-                tp.spawn((
-                    BitmapText::label("", UiFont::SM_F32, TEXT_MAIN),
-                    HudTextTag(HudTextKind::TargetTitle),
-                ));
+                tp.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(5.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn((
+                        Node {
+                            width: Val::Px(18.0),
+                            height: Val::Px(18.0),
+                            display: Display::None,
+                            ..default()
+                        },
+                        ImageNode::default(),
+                        TargetSeriesIcon,
+                    ));
+                    row.spawn((
+                        BitmapText::label("", UiFont::SM_F32, TEXT_MAIN),
+                        HudTextTag(HudTextKind::TargetTitle),
+                    ));
+                });
                 spawn_bar_row(tp, BarKind::TargetLife, HudTextKind::TargetHp, BAR_HP, 15.0, UiFont::XS_F32, "");
             });
         });
@@ -2538,6 +2562,37 @@ pub struct HudInputCtx<'w> {
     audio: Res<'w, Audio>,
     options: Option<Res<'w, crate::options::Options>>,
     options_ui: Option<ResMut<'w, crate::options_ui::OptionsUi>>,
+    modal_prompt: Option<ResMut<'w, crate::ui_kit::ModalPromptState>>,
+    kb_focus: Option<Res<'w, crate::ui_kit::UiKeyboardFocus>>,
+}
+
+/// Opens the shared `ui_kit::ModalPromptState` numeric dialog to allocate `1..=attr_pts`
+/// points to a character attribute (`str`/`dex`/`vit`/`eng`).
+pub fn open_add_stat_prompt(
+    prompt: &mut crate::ui_kit::ModalPromptState,
+    stat: &'static str,
+    attr_pts: i32,
+) -> bool {
+    if attr_pts <= 0 {
+        return false;
+    }
+    let label = match stat {
+        "str" => "Sức mạnh",
+        "dex" => "Thân pháp",
+        "vit" => "Sinh khí",
+        "eng" => "Nội công",
+        _ => stat,
+    };
+    let p = prompt.open_number(
+        "add_stat",
+        format!("Cộng điểm {label}"),
+        crate::ui_kit::NumberField::new(1, attr_pts as i64).with_initial(1),
+    );
+    if let crate::ui_kit::PromptKind::Number { subtitle, .. } = &mut p.kind {
+        *subtitle = format!("Điểm tiềm năng hiện có: {attr_pts}");
+    }
+    p.wire_template = Some(format!("addstat {stat} {{value}}"));
+    true
 }
 
 /// Processes hotkeys according to [`crate::options::ShortcutSet`] (`Mặc định`, `Kết hợp`), blocks clicks over UI panels, and dispatches button actions.
@@ -2566,7 +2621,8 @@ pub fn update_ui_input(
         Without<UiBlocker>,
     >,
 ) {
-    let HudInputCtx { catalog, magics, minimap, mut chat, dialog, audio, options, mut options_ui } = ctx;
+    let HudInputCtx { catalog, magics, minimap, mut chat, dialog, audio, options, mut options_ui, mut modal_prompt, kb_focus } = ctx;
+    let kit_blocks_keys = kb_focus.as_deref().is_some_and(|k| k.is_blocked());
     let shortcut_set = crate::hotkeys::active_set(options.as_deref());
     if !f.in_game {
         ui_state.pointer_over_ui = false;
@@ -2581,7 +2637,7 @@ pub fn update_ui_input(
         return;
     }
 
-    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
+    if !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && !kit_blocks_keys && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{is_action_pressed, HotkeyAction};
         if is_action_pressed(&keys, shortcut_set, HotkeyAction::OpenOptions)
             && ui_pointer.active_modal.is_none()
@@ -2695,11 +2751,10 @@ pub fn update_ui_input(
                 HudBtnAction::OpenShop => actions.open_shop = true,
                 HudBtnAction::UsePotion(_) => {}
                 HudBtnAction::AddStat(stat) => {
-                    if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
-                        let kind = crate::store_box_layout::MoneyMove::Stat(stat);
-                        p0.money_box = Some(crate::store_box_layout::MoneyPrompt::new(kind, stats.attr_pts));
-                    } else {
-                        actions.add_stat = Some(stat);
+                    if let Some(prompt) = modal_prompt.as_deref_mut() {
+                        if open_add_stat_prompt(prompt, stat, stats.attr_pts) {
+                            ui_pointer.consume_left();
+                        }
                     }
                 }
             }
@@ -2778,7 +2833,7 @@ pub fn update_ui_input(
         KeyCode::AltLeft,
         KeyCode::AltRight,
     ]);
-    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && ui_pointer.active_modal.is_none() {
+    if !skill_mods && !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard() && !kit_blocks_keys && ui_pointer.active_modal.is_none() {
         use crate::hotkeys::{skill_hotkeys, skill_key_mode, SkillKeyMode};
         for (idx, &(kc, label)) in skill_hotkeys(shortcut_set).iter().enumerate() {
             if !keys.just_pressed(kc) {
@@ -2840,6 +2895,7 @@ pub struct HudSyncAssets<'w> {
     inv: Res<'w, crate::inv_ui::InventoryState>,
     files: Res<'w, Files>,
     options: Option<Res<'w, crate::options::Options>>,
+    series_icons: Option<Res<'w, crate::SeriesIcons>>,
 }
 
 pub fn sync_top_and_bars(
@@ -2848,7 +2904,7 @@ pub fn sync_top_and_bars(
     ui_state: Res<InGameUiState>,
     assets: HudSyncAssets,
     mut images: ResMut<Assets<Image>>,
-    mut icon_cache: Local<HashMap<String, Handle<Image>>>,
+    mut icon_cache: ResMut<crate::ui_kit::ItemIconCache>,
     mut bars: Query<
         (&BarFill, &mut Node),
         (Without<TargetPanel>, Without<StatusPanel>, Without<HudTextTag>),
@@ -2858,10 +2914,20 @@ pub fn sync_top_and_bars(
         (&mut Node, Option<&TargetPanel>, Option<&StatusPanel>),
         (Without<BarFill>, Or<(With<TargetPanel>, With<StatusPanel>)>),
     >,
-    mut slot_icons: Query<(&HotbarSlotIcon, &mut ImageNode, &mut Visibility), Without<QuickPotionIcon>>,
-    mut quick_pot_icons: Query<(&QuickPotionIcon, &mut ImageNode, &mut Visibility), Without<HotbarSlotIcon>>,
+    mut slot_icons: Query<
+        (&HotbarSlotIcon, &mut ImageNode, &mut Visibility),
+        (Without<QuickPotionIcon>, Without<TargetSeriesIcon>),
+    >,
+    mut quick_pot_icons: Query<
+        (&QuickPotionIcon, &mut ImageNode, &mut Visibility),
+        (Without<HotbarSlotIcon>, Without<TargetSeriesIcon>),
+    >,
+    mut target_series_icon: Query<
+        (&mut Node, &mut ImageNode),
+        (With<TargetSeriesIcon>, Without<BarFill>, Without<TargetPanel>, Without<StatusPanel>, Without<HudTextTag>, Without<HotbarSlotIcon>, Without<QuickPotionIcon>),
+    >,
 ) {
-    let HudSyncAssets { catalog, potions, magics, inv, files, options } = assets;
+    let HudSyncAssets { catalog, potions, magics, inv, files, options, series_icons } = assets;
     let shortcut_set = crate::hotkeys::active_set(options.as_deref());
     if !f.in_game {
         return;
@@ -2912,7 +2978,7 @@ pub fn sync_top_and_bars(
                 quick_count_text(stats.quick_potions[idx].is_some(), stats.potions[idx])
             }
             HudTextKind::TargetTitle => match &ui_state.target {
-                Some(tg) => format!("{}  Lv.{}", tg.name, tg.level),
+                Some(tg) => tg.name.clone(),
                 None => continue,
             },
             HudTextKind::TargetHp => match &ui_state.target {
@@ -2926,6 +2992,23 @@ pub fn sync_top_and_bars(
         }
     }
 
+    for (mut node, mut img) in &mut target_series_icon {
+        let icon = ui_state
+            .target
+            .as_ref()
+            .and_then(|tg| series_icons.as_deref().and_then(|si| si.for_series(tg.series)));
+        if let Some(handle) = icon {
+            if img.image != handle {
+                img.image = handle;
+            }
+            if node.display != Display::Flex {
+                node.display = Display::Flex;
+            }
+        } else if node.display != Display::None {
+            node.display = Display::None;
+        }
+    }
+
     for (icon, mut img, mut vis) in &mut quick_pot_icons {
         let idx = (icon.0.saturating_sub(1) as usize).min(QUICK_SLOTS - 1);
         let being_dragged = inv.held == Some(crate::inv_ui::HeldItem {
@@ -2934,7 +3017,7 @@ pub fn sync_top_and_bars(
         });
         let icon_path = stats.quick_potions[idx].and_then(|q| quick_slot_icon(q, &potions, &magics));
         if let Some(path) = icon_path.filter(|_| !being_dragged) {
-            if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, path) {
+            if let Some(h) = icon_cache.get_or_load(&files, &mut images, path) {
                 if img.image != h {
                     img.image = h;
                 }
@@ -2958,7 +3041,7 @@ pub fn sync_top_and_bars(
         };
         if let Some(sid) = sid_opt {
             if let Some(meta) = catalog.0.get(&sid) {
-                if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &meta.icon) {
+                if let Some(h) = icon_cache.get_or_load(&files, &mut images, &meta.icon) {
                     if img.image != h {
                         img.image = h;
                     }
@@ -2981,7 +3064,7 @@ pub fn sync_buff_hud(
     catalog: Res<SkillCatalog>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
-    mut icon_cache: Local<HashMap<String, Handle<Image>>>,
+    mut icon_cache: ResMut<crate::ui_kit::ItemIconCache>,
     mut roots: Query<(&BuffSlotRoot, &mut Node)>,
     mut icons: Query<(&BuffSlotIcon, &mut ImageNode, &mut Visibility)>,
     mut timers: Query<(&BuffSlotTimer, &mut BitmapText)>,
@@ -3017,7 +3100,7 @@ pub fn sync_buff_hud(
                 .map(|s| s.to_string())
                 .or_else(|| catalog.0.get(&st.skill_id).map(|m| m.icon.clone()).filter(|s| !s.is_empty()));
             if let Some(p) = path {
-                if let Some(h) = load_icon(&files, &mut images, &mut icon_cache, &p) {
+                if let Some(h) = icon_cache.get_or_load(&files, &mut images, &p) {
                     if img.image != h {
                         img.image = h;
                     }
@@ -3124,8 +3207,8 @@ mod tests {
     }
 
     #[test]
-    fn a_plus_adds_one_point_and_with_ctrl_asks_for_the_number() {
-        use crate::store_box_layout::{MoneyMove, MoneyPrompt};
+    fn a_plus_opens_number_prompt_capped_by_attr_pts() {
+        use crate::ui_kit::{ModalPromptState, PromptKind, PromptValue};
         use bevy::ecs::system::RunSystemOnce;
         for (key, points) in [(None, 9), (Some(KeyCode::ControlLeft), 9), (Some(KeyCode::ControlRight), 9), (None, 0)] {
             let mut world = World::new();
@@ -3141,6 +3224,7 @@ mod tests {
             world.init_resource::<crate::minimap::MinimapState>();
             world.init_resource::<crate::p0_ui::P0State>();
             world.init_resource::<crate::inv_ui::InventoryState>();
+            world.init_resource::<ModalPromptState>();
             world.insert_resource(crate::ui_manager::UiPointerState {
                 cursor_phys: Some(Vec2::ZERO),
                 top_surface: Some(UiSurfaceKind::StatusPanel),
@@ -3162,14 +3246,28 @@ mod tests {
             ));
             world.run_system_once(sync_button_states).expect("button states");
             world.run_system_once(update_ui_input).expect("click");
-            let (added, asked) = (world.resource::<HudActions>().add_stat, world.resource::<crate::p0_ui::P0State>().money_box);
-            let prompt = MoneyPrompt { kind: MoneyMove::Stat("dex"), amount: 0, max: 9 };
-            let want = match (key, points) {
-                (_, 0) => (None, None),
-                (None, _) => (Some("dex"), None),
-                (Some(_), _) => (None, Some(prompt)),
-            };
-            assert_eq!((added, asked), want, "{key:?} with {points} points");
+
+            assert_eq!(world.resource::<HudActions>().add_stat, None);
+            assert!(!world.resource::<HudActions>().add_stat_fill);
+
+            let mut mp = world.resource_mut::<ModalPromptState>();
+            if points == 0 {
+                assert!(!mp.is_open(), "{key:?} with 0 points must not open prompt");
+            } else {
+                let active = mp.active.as_mut().expect("must open ui_kit::ModalPromptState");
+                assert_eq!(active.tag, "add_stat");
+                assert_eq!(active.wire_template.as_deref(), Some("addstat dex {value}"));
+                let PromptKind::Number { field, .. } = &mut active.kind else {
+                    panic!("expected PromptKind::Number");
+                };
+                assert_eq!((field.min, field.max, field.value()), (1, points as i64, 1));
+                field.push_digit('9');
+                field.push_digit('9');
+                assert_eq!(field.value(), points as i64, "must clamp to attr_pts");
+                let (res, wire) = mp.submit().expect("submit");
+                assert_eq!(res.value, Some(PromptValue::Number(points as i64)));
+                assert_eq!(wire.as_deref(), Some("addstat dex 9"));
+            }
         }
     }
 

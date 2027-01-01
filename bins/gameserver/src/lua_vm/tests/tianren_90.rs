@@ -30,7 +30,7 @@ fn player90(tables: &PlayerTables, level: i32, camp: i32, faction: &str, task4: 
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianren_level90_task127_gates_retries_and_dual_rewards_577() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let worlds = HashMap::new();
 
     // 1. Chặn điều kiện khóa: cấp < 90, danh vọng < 240, chưa ký danh, đang ở phái Thiên Nhẫn.

@@ -70,7 +70,7 @@ fn follow(
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianwang_90_scripts_cleaned_and_gates_enforced() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
 
     let twnpc03_src = root.read_text(TWNPC03).expect("đọc twnpc03.lua");
     assert!(!twnpc03_src.contains("<<ẻ´ãưềở>>"));
@@ -120,7 +120,7 @@ fn tianwang_90_scripts_cleaned_and_gates_enforced() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianwang_90_full_flow_lost_items_and_both_reward_branches() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
 
     // A. Nhánh xuất sư Thiên Vương (task 3 = 70*256 -> task 121 = 255, cấp 322/323/325 lv 1).
     let mut p = player(&tables, 90, 240, 70 * 256);
@@ -211,7 +211,7 @@ fn tianwang_90_full_flow_lost_items_and_both_reward_branches() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianwang_90_preserves_cuiyan_level30_branch_on_he_muxue() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut cy = player(&tables, 30, 0, 0);
     cy.stats.series = 2;
     cy.stats.faction = "cuiyan".into();

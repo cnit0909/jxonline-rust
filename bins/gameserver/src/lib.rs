@@ -4,7 +4,10 @@
 #[cfg(unix)]
 mod admin;
 mod aura;
-use jx_events::battle;
+mod battle {
+    pub use jx_events::battle::*;
+    pub use jx_legacy_loader::load_map_info_files;
+}
 mod bishop_link;
 mod boot;
 mod combat;
@@ -37,10 +40,64 @@ mod map_names;
 mod map_rules;
 mod map_spawns;
 use jx_events::mission;
+mod menu_state;
 mod module;
 mod pak_overlay;
 mod pk;
-use jx_player as player;
+mod player {
+    use std::sync::LazyLock;
+    pub use jx_player::*;
+
+    static SHXT_FACTIONS: LazyLock<FactionTable> = LazyLock::new(jx_legacy_loader::shxt_faction_table);
+
+    pub fn shxt_factions() -> &'static FactionTable {
+        &SHXT_FACTIONS
+    }
+
+    pub fn faction_id(faction: &str) -> i32 {
+        SHXT_FACTIONS.faction_id(faction)
+    }
+
+    pub fn faction_id_u8(faction: &str) -> Option<u8> {
+        SHXT_FACTIONS.faction_id_u8(faction)
+    }
+
+    pub fn faction_camp(faction: &str) -> i32 {
+        SHXT_FACTIONS.faction_camp(faction)
+    }
+
+    pub fn sect_skill_list(faction: &str) -> &'static [u16] {
+        SHXT_FACTIONS.sect_skills(faction)
+    }
+
+    pub fn weapon_limit_name(eqt_limit: i32) -> &'static str {
+        match eqt_limit {
+            -1 => "Tay không (Tháo vũ khí)",
+            0 => "Kiếm",
+            1 => "Đao",
+            2 => "Côn / Bổng",
+            3 => "Thương",
+            4 => "Chùy",
+            5 => "Song Đao",
+            100 => "Phi Tiêu",
+            101 => "Phi Đao",
+            102 => "Tụ Tiễn (Nỏ)",
+            _ => "Vũ khí môn phái",
+        }
+    }
+
+    pub fn horse_check_msg(err: HorseCheckError) -> &'static str {
+        match err {
+            HorseCheckError::CannotUseMounted => {
+                "Kỹ năng này không thể thi triển khi đang cưỡi ngựa! Hãy bấm [M] để xuống ngựa."
+            }
+            HorseCheckError::RequiresMount => {
+                "Kỹ năng này phải cưỡi ngựa mới thi triển được! Hãy bấm [M] để lên ngựa."
+            }
+            HorseCheckError::InvalidState => "Trạng thái cưỡi ngựa không hợp lệ cho kỹ năng này.",
+        }
+    }
+}
 #[cfg(test)]
 mod player_combat_tests;
 #[cfg(test)]
@@ -48,14 +105,21 @@ mod quest_walk;
 use jx_player::replenish;
 mod social;
 mod team;
+mod tong;
 mod region;
 #[cfg(test)]
 mod sect_room_tests;
+#[cfg(test)]
+mod tay_son_dao_tests;
 mod world;
 #[cfg(test)]
 mod wudang_quest_tests;
 #[cfg(test)]
+mod kiem_cac_map_tests;
+#[cfg(test)]
 mod xishan_liangshui_map_tests;
+#[cfg(test)]
+mod truong_giang_map_tests;
 #[cfg(test)]
 mod tangmen_data_tests;
 #[cfg(test)]
@@ -163,7 +227,7 @@ pub fn run() -> ExitCode {
 fn find_maps(root: &DataRoot, only_maps: Option<&[i32]>) -> (Vec<world::WorldSlot>, player::PlayerTables) {
     let report = boot(root, only_maps);
     print_report(root, &report);
-    (report.worlds, player::PlayerTables::load(root))
+    (report.worlds, jx_legacy_loader::load_player_tables(root))
 }
 
 /// Reads all regions of these maps.

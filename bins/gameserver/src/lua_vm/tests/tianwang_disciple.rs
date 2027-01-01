@@ -58,7 +58,7 @@ fn assert_talk_contains(out: &ScriptOutcome, needle: &str) {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianwang_disciple_full_flow_timer_and_byte_isolation() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let empty = HashMap::new();
 
     // Chặn người cấp < 10 và đệ tử đang ở Thiên Vương.
@@ -207,7 +207,7 @@ fn tianwang_disciple_full_flow_timer_and_byte_isolation() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn tianwang_disciple_manual_timeout_fallback_and_repute_scaling() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let empty = HashMap::new();
 
     // Kiểm tra nhánh fallback thủ công khi byte 1 == 60 và GetRestSec(1) <= 0.

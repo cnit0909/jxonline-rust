@@ -154,6 +154,25 @@ pub fn load_map(root: &DataRoot, slot: &WorldSlot) -> Option<LoadedMap> {
                 collect_traps_in_region(&bytes, rx, ry, &mut traps);
             }
         }
+        // Mirrors `KRegion::LoadServerNpc` (`re/dump/src/KRegion.c:531-540`) and
+        // `KSubWorld::GetNpcRandLevel` (`KSubWorld.c:415-426`).
+        if let Some((min_lv, max_lv)) = slot.npc_auto_level {
+            let span = (max_lv - min_lv).max(0) as u32 + 1;
+            for npc in &mut npcs {
+                if npc.kind == 0 {
+                    npc.level = if span <= 1 {
+                        min_lv
+                    } else {
+                        // Deterministic per-spawn hash in [min_lv, max_lv] so `late_maps`
+                        // and full boot produce identical levels.
+                        let h = (slot.id as u32).wrapping_mul(2654435761)
+                            ^ (npc.x as u32).wrapping_mul(2246822519)
+                            ^ (npc.y as u32).wrapping_mul(3266489917);
+                        min_lv + (h % span) as i16
+                    };
+                }
+            }
+        }
         if cells == 0 && region_c_files.is_empty() {
             // The layer with the `.wor` can keep the regions in the client folder beside it.
             let layer = root.folders().find_map(|dir| Some((dir.parent()?, wor.strip_prefix(dir).ok()?)));

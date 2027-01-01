@@ -16,6 +16,69 @@ pub fn pick_heal_target(world: &World, bot_acct: &str, team_id: u32) -> Option<S
     pick_heal_target_in(&accounts, bot_acct, team_id)
 }
 
+/// Lightweight snapshot of a living same-team ally used by support bots to cast heals and buffs.
+#[derive(Clone, Debug)]
+pub struct AllySnapshot {
+    pub player_id: u32,
+    pub world: i32,
+    pub x: i32,
+    pub y: i32,
+    pub hp_pct: i32,
+    pub is_real: bool,
+    pub active_states: Vec<u16>,
+}
+
+/// Collect same-map, living allies for every simbot in a party (`team_id != 0`),
+/// sorted so real players (`!is_simbot`) come first, then lowest HP percent.
+pub fn collect_party_allies(
+    accounts: &std::collections::HashMap<String, crate::listen::Account>,
+) -> std::collections::HashMap<String, Vec<AllySnapshot>> {
+    use std::collections::HashMap;
+    let mut by_team: HashMap<u32, Vec<(String, AllySnapshot)>> = HashMap::new();
+    for (acct, acc) in accounts {
+        let Some(r) = acc.role.as_ref() else { continue };
+        if r.team_id == 0 || r.stats.is_dead() {
+            continue;
+        }
+        let max_hp = r.stats.life_max.max(1) as i64;
+        let hp_pct = ((r.stats.life.max(0) as i64 * 100) / max_hp).clamp(0, 100) as i32;
+        let active_states = r.stats.skill_states.iter().map(|s| s.skill_id).collect();
+        by_team.entry(r.team_id).or_default().push((
+            acct.clone(),
+            AllySnapshot {
+                player_id: crate::team::fnv1a(acct),
+                world: r.world,
+                x: r.x,
+                y: r.y,
+                hp_pct,
+                is_real: !r.is_simbot,
+                active_states,
+            },
+        ));
+    }
+    let mut out: HashMap<String, Vec<AllySnapshot>> = HashMap::new();
+    for (_tid, members) in by_team {
+        for (acct, me) in &members {
+            let Some(role) = accounts.get(acct).and_then(|a| a.role.as_ref()) else {
+                continue;
+            };
+            if !role.is_simbot {
+                continue;
+            }
+            let mut allies: Vec<AllySnapshot> = members
+                .iter()
+                .filter(|(other, a)| other != acct && a.world == me.world)
+                .map(|(_, a)| a.clone())
+                .collect();
+            allies.sort_by_key(|a| (!a.is_real, a.hp_pct));
+            if !allies.is_empty() {
+                out.insert(acct.clone(), allies);
+            }
+        }
+    }
+    out
+}
+
 /// Select from an already locked account snapshot.
 pub fn pick_heal_target_in(accounts: &std::collections::HashMap<String, crate::listen::Account>, bot_acct: &str, team_id: u32) -> Option<String> {
     if team_id == 0 { return None; }
@@ -123,6 +186,9 @@ mod tests {
                 action_ready_frame: 0,
                 skill_next_cast_frame: Default::default(),
                 last_chat_tick: None,
+                last_view_equip_frame: None,
+                menu_state: 0,
+                trade_banner: String::new(),
             muted_channels: 0,
                 pk_switch_at: None,
                 revenge: None,

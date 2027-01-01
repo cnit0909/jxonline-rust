@@ -262,7 +262,7 @@ pub fn skill_name(id: u16, raw: &str) -> String {
             return vn.clone();
         }
     }
-    jx_data::skill_vi_name(id).unwrap_or(raw).to_string()
+    jx_legacy_loader::skill_vi_name(id).unwrap_or(raw).to_string()
 }
 
 pub fn npc_name(raw: &str) -> String {

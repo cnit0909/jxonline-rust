@@ -4,14 +4,8 @@ version = "0.1.0"
 edition = "2021"
 description = "Character stats, skills, magic attributes, and skill script evaluation"
 license = "MIT"
-# Tells the tests which data folders are absent.
-build = "../../bins/gameserver/build.rs"
 
 [dependencies]
-jx-data = { path = "../jx-data" }
 jx-item = { path = "../jx-item" }
 jx-lua = { path = "../jx-lua" }
-jx-role = { path = "../jx-role" }
-
-[dev-dependencies]
-serde_json = "1"
+jx-role = { path = "../jx-role", default-features = false }

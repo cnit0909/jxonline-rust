@@ -15,7 +15,7 @@ use crate::{
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn restored_questkey_names_are_read_by_item_catalog() {
     let root = DataRoot::open("../../data/server").expect("cần data/server đã chuẩn bị");
-    let catalog = crate::item::ItemCatalog::load(&root);
+    let catalog = jx_legacy_loader::load_item_catalog(&root);
     for (detail, name) in [(429, "\"Vũ”"), (432, "\"Tư”")] {
         let item = catalog.find_simple_item(crate::item::ITEM_GENRE_QUEST, detail, 1)
             .expect("thiếu vật phẩm nhiệm vụ");
@@ -44,7 +44,7 @@ fn restored_active_sect_rooms_load_and_connect_both_ways() {
         maps.insert(id, map);
     }
     let loaded_worlds = maps.iter().map(|(&id, map)| (id, (map.spawn_x, map.spawn_y))).collect();
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut player = ScriptPlayerView {
         name: String::new(),
         team: Default::default(), world: 103, x: maps[&103].spawn_x, y: maps[&103].spawn_y,

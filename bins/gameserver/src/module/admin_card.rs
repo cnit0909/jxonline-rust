@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use crate::item::{ItemInstance, ITEM_GENRE_EQUIP, ITEM_GENRE_MAGIC};
 use crate::listen::{broadcast_global_news, save_account_snapshot, ActiveDialog, Role, World};
 use crate::module::{Call, Choice, ModuleDialog, Modules, ServerModule};
-use jx_role::faction_id_from_str;
+use crate::player::faction_id_u8 as faction_id_from_str;
 
 const ID: &str = "admin-card";
 const DETAIL: u16 = 1;
@@ -116,11 +116,16 @@ impl ServerModule for AdminCardModule {
     }
 
     fn commands(&self) -> &'static [&'static str] {
-        &["dlg_number"]
+        &["dlg_number", "test_tool"]
     }
 
     /// `dlg_number <n>`: the number that the card asked for.
+    /// `test_tool <action> [args...]`: direct command backend for `Công cụ thử` UI,
+    /// gated by `JX_ADMIN_CARD_ACCOUNTS` (`is_admin`).
     fn command(&self, world: &World, call: &Call) -> String {
+        if call.name == "test_tool" {
+            return handle_test_tool(world, call);
+        }
         let number = call.args.first().and_then(|v| v.parse::<i32>().ok());
         let mut accounts = world.accounts.lock().expect("accounts");
         let Some(record) = accounts.get_mut(call.account) else {
@@ -152,7 +157,13 @@ impl ServerModule for AdminCardModule {
         if matches!(&role.dialog, Some(ActiveDialog::Module(dialog)) if dialog.module == ID) {
             role.dialog = None;
         }
-        issue(role, world, account)
+        if !role.is_simbot {
+            let flag = u8::from(is_admin(&world.modules, account));
+            role.pending_events.push(format!("admin_flag {flag}"));
+        }
+        // Replaced by the in-game `Công cụ thử` panel (`test_tool` command).
+        // `issue()` remains available for explicit callers/tests.
+        false
     }
 
     fn use_item(&self, world: &World, role: &mut Role, account: &str, item: &ItemInstance, active: bool) -> Option<String> {
@@ -1090,10 +1101,10 @@ fn grant(role: &mut Role, world: &World, action: Action) -> (String, bool) {
             .filter(|horse| horse.req_level >= 80)
             .map(|horse| vec![horse]),
         Action::Blue(detail) => catalog
-            .make_card_blue(detail, role.stats.series, next_uid(world))
+            .roll_random_blue(detail, 10, role.stats.series, next_uid(world))
             .map(|item| vec![item]),
         Action::Purple { detail, filled } => catalog
-            .make_card_purple(detail, role.stats.series, filled, next_uid(world))
+            .roll_random_purple(detail, 10, role.stats.series, filled, next_uid(world))
             .map(|item| vec![item]),
         Action::Stones(level) => {
             (0..3).map(|_| catalog.make_ore(1, 147, level, 0, 0, next_uid(world))).collect()
@@ -1102,7 +1113,7 @@ fn grant(role: &mut Role, world: &World, action: Action) -> (String, bool) {
             (149..=154).map(|kind| catalog.make_ore(1, kind, 1, role.stats.series, 0, next_uid(world))).collect()
         }
         Action::AttributeOres(detail) => {
-            Some(catalog.make_card_ores(detail, role.stats.series, || next_uid(world)))
+            Some(catalog.roll_matching_ores(detail, 10, role.stats.series, 200, || next_uid(world)))
         }
         _ => unreachable!(),
     };
@@ -1131,13 +1142,236 @@ fn grant(role: &mut Role, world: &World, action: Action) -> (String, bool) {
     )
 }
 
+/// Direct command endpoint for the in-game `Công cụ thử` panel.
+/// Gated by `JX_ADMIN_CARD_ACCOUNTS` (`is_admin`) and SHXT-capped at skill 90.
+fn handle_test_tool(world: &World, call: &Call) -> String {
+    if !is_admin(&world.modules, call.account) {
+        return "fail admin_card_denied\n".to_string();
+    }
+    let Some(action) = call.args.first().copied() else {
+        return "fail test_tool_usage\n".to_string();
+    };
+    let arg_i32 = |idx: usize| call.args.get(idx).and_then(|v| v.parse::<i32>().ok());
+    let arg_usize = |idx: usize| call.args.get(idx).and_then(|v| v.parse::<usize>().ok());
+
+    // Handle map-filler bot commands before locking `world.accounts` so lock order
+    // (`map_filler` -> `accounts`) is always preserved.
+    #[cfg(feature = "simbot")]
+    if matches!(action, "map_bots" | "map_bots_status") {
+        let valid_session = {
+            let accounts = world.accounts.lock().expect("accounts");
+            accounts
+                .get(call.account)
+                .is_some_and(|r| r.active_session == Some(call.session) && r.role.is_some())
+        };
+        if !valid_session {
+            return "fail admin_card_denied\n".to_string();
+        }
+        if action == "map_bots_status" {
+            let (n, active) = crate::module::simbot::map_filler::status(world);
+            return format!("ok test_tool map_bots {n} active={active}\n");
+        }
+        let Some(target) = arg_usize(1) else {
+            return "fail test_tool_map_bots\n".to_string();
+        };
+        let (n, active) = crate::module::simbot::map_filler::set_target_per_map(world, target);
+        return format!(
+            "msg Đã đặt số bot luyện công mỗi bản đồ: {n} (đang hoạt động: {active}).\nok test_tool map_bots {n} active={active}\n"
+        );
+    }
+
+    let mut accounts = world.accounts.lock().expect("accounts");
+    let Some(record) = accounts.get_mut(call.account) else {
+        return "fail enter first\n".to_string();
+    };
+    if record.active_session != Some(call.session) {
+        return "fail admin_card_denied\n".to_string();
+    }
+    let Some(role) = record.role.as_mut() else {
+        return "fail enter first\n".to_string();
+    };
+
+    let mut changed = false;
+    let mut global_news: Option<String> = None;
+    let reply = match action {
+        "level" => {
+            let lv = arg_i32(1).unwrap_or(role.stats.level).clamp(1, 200);
+            let (msg, ch) = set_level(role, world, lv);
+            changed = ch;
+            msg
+        }
+        "exp" => {
+            let n = arg_i32(1).unwrap_or(0).clamp(0, 100_000_000);
+            if n > 0 {
+                role.stats.exp = role.stats.exp.saturating_add(n);
+                changed = true;
+            }
+            format!("ok test_tool exp +{n}\n")
+        }
+        "silver" => {
+            let van = arg_i32(1).unwrap_or(10).clamp(1, 100_000);
+            let (msg, ch) = give(role, world, Points::Van, van);
+            changed = ch;
+            msg
+        }
+        "heal" => {
+            role.stats.life = role.stats.life_max;
+            role.stats.mana = role.stats.mana_max;
+            changed = true;
+            "ok test_tool heal\n".to_string()
+        }
+        "faction" => match arg_usize(1).filter(|&i| i < FACTIONS.len()) {
+            Some(idx) => {
+                let (msg, ch) = switch_faction(role, world, idx);
+                changed = ch;
+                msg
+            }
+            None => "fail test_tool_faction\n".to_string(),
+        },
+        "skills_max" => {
+            let (msg, ch) = unlock_all_skills(role, world);
+            changed = ch;
+            msg
+        }
+        "skills_reset" => {
+            let (msg, ch) = reset_skills(role, world);
+            changed = ch;
+            msg
+        }
+        "skills_90" => {
+            // SHXT scope: strictly cap at skill 90 (never 120/150).
+            let (msg, ch) = learn(role, world, false, true);
+            changed = ch;
+            msg
+        }
+        "gold_set" => match arg_usize(1).and_then(|i| GOLD_SETS.get(i)).copied() {
+            Some((_, set_id)) => {
+                let (msg, ch) = grant(role, world, Action::Gold(set_id));
+                changed = ch;
+                msg
+            }
+            None => "fail test_tool_gold_set\n".to_string(),
+        },
+        "than_hanh_phu" => {
+            let uid = next_uid(world);
+            let mut item = world
+                .item_catalog
+                .make_lua_item(ITEM_GENRE_MAGIC, 1, 1266, 1, 0, uid)
+                .unwrap_or_else(|| ItemInstance {
+                    uid,
+                    name: "Thần Hành Phù".to_string(),
+                    genre: ITEM_GENRE_MAGIC,
+                    count: 1,
+                    detail: 1,
+                    particular: 1266,
+                    series: 0,
+                    level: 1,
+                    req_level: 1,
+                    req_sex: None,
+                    req_str: 0,
+                    req_dex: 0,
+                    req_vit: 0,
+                    req_eng: 0,
+                    req_series: None,
+                    req_faction: None,
+                    quality: 0,
+                    price: 0,
+                    icon: r"\spr\item\special\obj_townportal.spr".to_string(),
+                    obj_idx: 38,
+                    min_dmg: 0,
+                    max_dmg: 0,
+                    defense: 0,
+                    attack_rating_pct: 0,
+                    durability: -1,
+                    max_durability: 0,
+                    width: 1,
+                    height: 1,
+                    grid_x: u8::MAX,
+                    grid_y: u8::MAX,
+                    grid_tab: 0,
+                    gold_id: 0,
+                    ma_levels: [0; 6],
+                    gold_set_id: 0,
+                    gold_set_total: 0,
+                    magic_level_sum: 0,
+                    base_price: 0,
+                    magic: Vec::new(),
+                    magic_times: Vec::new(),
+                });
+            item.price = 0;
+            if role.stats.add_to_bag(item).is_err() {
+                "msg Hành trang không đủ chỗ nhận Thần Hành Phù!\nfail bag_full\n".to_string()
+            } else {
+                changed = true;
+                format!(
+                    "msg Đã nhận [Thần Hành Phù] vào hành trang.\n{}ok test_tool than_hanh_phu\n",
+                    role.stats.inv_lines()
+                )
+            }
+        }
+        "boss" => {
+            let (msg, ch, news) = spawn_gold_boss(role, world, BossTier::Small, None);
+            changed = ch;
+            global_news = news;
+            msg
+        }
+        _ => "fail test_tool_unknown\n".to_string(),
+    };
+    drop(accounts);
+    if let Some(news) = global_news {
+        broadcast_global_news(world, &news);
+    }
+    if changed {
+        save_account_snapshot(world, call.account);
+    }
+    reply
+}
+
 #[cfg(test)]
 mod tests {
-    use super::GOLD_SETS;
+    use super::{set_admins, AdminCardModule, GOLD_SETS};
+    use crate::listen::new_simbot_test_world;
+    use crate::module::ServerModule;
+    use jx_role::starter_role_data;
 
     #[test]
     fn gold_admin_menu_keeps_five_piece_dinh_quoc_only() {
         assert!(GOLD_SETS.iter().any(|&(_, id)| id == 33));
         assert!(!GOLD_SETS.iter().any(|&(_, id)| id == 32));
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn on_enter_emits_admin_flag_for_real_players_only() {
+        let host = crate::module::simbot::SimbotHost::from_config_path(
+            std::env::temp_dir().join("jx-admin-flag-test-no-config.json"),
+        );
+        let world = new_simbot_test_world(host);
+        set_admins(&world.modules, &["gm_acc"]);
+        let module = AdminCardModule::default();
+        let make_role = |acct: &str, is_simbot: bool| {
+            let data = starter_role_data(acct, "Tester", 0, 0, world.spawn_world);
+            let mut role = crate::listen::Role::from_role_data(
+                &data,
+                &world.player_tables,
+                &world.item_catalog,
+                &world.obstacles,
+                (world.spawn_world, world.spawn_x, world.spawn_y),
+            );
+            role.is_simbot = is_simbot;
+            role
+        };
+
+        let mut admin_role = make_role("gm_acc", false);
+        assert!(!module.on_enter(&world, &mut admin_role, "gm_acc"));
+        assert_eq!(admin_role.pending_events, vec!["admin_flag 1"]);
+
+        let mut normal_role = make_role("player_acc", false);
+        assert!(!module.on_enter(&world, &mut normal_role, "player_acc"));
+        assert_eq!(normal_role.pending_events, vec!["admin_flag 0"]);
+
+        let mut bot_role = make_role("simbot:1", true);
+        assert!(!module.on_enter(&world, &mut bot_role, "simbot:1"));
+        assert!(bot_role.pending_events.is_empty());
     }
 }

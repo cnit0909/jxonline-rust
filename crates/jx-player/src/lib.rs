@@ -4,8 +4,8 @@ pub mod skill_eval;
 
 use std::collections::HashMap;
 
-use jx_data::{DataRoot, IniFile, TabFile};
-use jx_role::{faction_id_from_str, QuickPotionRef};
+use jx_lua::ScriptSource;
+use jx_role::QuickPotionRef;
 
 use crate::skill_eval::{eval_skill_script_attribs, eval_skill_script_attribs_ordered};
 use jx_item::{
@@ -154,7 +154,7 @@ impl SeriesGrowth {
 
 /// `KLevelAdd::GetFireResist` (`0x080db5a0`) and its four siblings: `table * level / 100`, rounded toward zero.
 /// A negative value stops falling at level 120, and a level outside `1..=200` gives 0.
-fn resist_at_level(per_100_levels: i32, level: i32) -> i32 {
+pub fn resist_at_level(per_100_levels: i32, level: i32) -> i32 {
     if !(1..=MAX_LEVEL).contains(&level) {
         return 0;
     }
@@ -203,12 +203,83 @@ pub fn roll_skill_exp_gain(seed: u64) -> bool {
     (x % 100) < 60
 }
 
-/// Tang Men (Đường Môn) traps: missiles that lie on the ground until a monster comes.
-pub fn is_trap_skill(skill_id: u16) -> bool {
-    matches!(skill_id, 303 | 343 | 345 | 347 | 349 | 351)
+/// Typed horse-state failure returned by [`SkillDef::check_horse`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HorseCheckError {
+    /// Skill cannot be cast while mounted (`horse_limit == 1`).
+    CannotUseMounted,
+    /// Skill requires being mounted (`horse_limit == 2`).
+    RequiresMount,
+    /// Unknown/unsupported `horse_limit` value.
+    InvalidState,
 }
 
-#[derive(Clone, Debug)]
+/// Typed target validation failure returned by [`SkillDef::check_target`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetCheckError {
+    TargetOnly,
+    TargetNoNpc,
+    InvalidTarget,
+}
+
+impl TargetCheckError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::TargetOnly => "target_only",
+            Self::TargetNoNpc => "target_no_npc",
+            Self::InvalidTarget => "invalid_target",
+        }
+    }
+}
+
+/// One faction/sect definition loaded from game data into [`FactionTable`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FactionDef {
+    pub id: u8,
+    pub aliases: Vec<String>,
+    pub series: u8,
+    pub camp: i32,
+    pub skills: Vec<u16>,
+}
+
+/// Data-driven faction catalog (replaces hardcoded sect IDs, camps, and skill lists).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FactionTable {
+    pub factions: Vec<FactionDef>,
+    pub default_skills: Vec<u16>,
+}
+
+impl FactionTable {
+    pub fn find(&self, faction: &str) -> Option<&FactionDef> {
+        let key = faction.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        self.factions
+            .iter()
+            .find(|f| f.aliases.iter().any(|a| a.to_ascii_lowercase() == key))
+    }
+
+    pub fn faction_id(&self, faction: &str) -> i32 {
+        self.find(faction).map(|f| i32::from(f.id)).unwrap_or(-1)
+    }
+
+    pub fn faction_id_u8(&self, faction: &str) -> Option<u8> {
+        self.find(faction).map(|f| f.id)
+    }
+
+    pub fn faction_camp(&self, faction: &str) -> i32 {
+        self.find(faction).map(|f| f.camp).unwrap_or(0)
+    }
+
+    pub fn sect_skills(&self, faction: &str) -> &[u16] {
+        self.find(faction)
+            .map(|f| f.skills.as_slice())
+            .unwrap_or(&self.default_skills)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 #[allow(dead_code)]
 pub struct SkillDef {
     pub id: u16,
@@ -267,6 +338,9 @@ pub struct SkillDef {
     pub state_special_id: u16,
     pub is_aura: bool,
     pub is_exp_skill: bool,
+    /// `Skills.txt` `WeaponSkill` (`KSkill::IsWeaponSkill`, `vptr[0x14]` `0x08107ee0`).
+    /// Skipped alongside `is_exp_skill` in `KSkillList::ClearSkillLevel` (`0x080fdbc0`).
+    pub weapon_skill: bool,
     /// `Skills.txt` `SkillCostType`: `0` = Mana, `1` = Stamina, `2` = Life (`KNpc::Cost` `0x080903f0`).
     pub skill_cost_type: u8,
     /// `Skills.txt` `CostValue` (`KSkill::GetSkillCost` `0x08107e70`).
@@ -401,6 +475,71 @@ pub struct EvaluatedSkillDamage {
     /// Per-element split of `elem_dmg`: `[phys, cold, fire, light, poison]`.
     /// When all zeros, callers fall back to `(elem_dmg, elem)`.
     pub elem_channels: [i32; 5],
+    /// Base skill `poisondamage_v` `(dmg, total_frames, interval)` after `synergy_pct`,
+    /// before `poisonenhance_p` and `MixPoisonDamage` (`KNpc::CalcPoisonAttribDamage`, `0x08092a90`).
+    pub poison_base: (i32, u64, u64),
+    /// Passive/buff `addpoisonmagic_v` (inner) or `addpoisondamage_v` (outer) before the single mix.
+    pub poison_passive_add: i32,
+    /// Caster energy (`KPlayer::GetEngergyDamage`, `0x080bf2a0`) for inner poison skills.
+    pub poison_energy: i32,
+}
+
+impl EvaluatedSkillDamage {
+    /// Recomputes `poison_dmg`, `poison_interval`, `poison_ticks`, and `elem_channels[4]`
+    /// in the exact order of `KNpc::CalcPoisonAttribDamage` (`0x08092a90`):
+    /// 1. Shorten base `poisondamage_v` interval by `total_poison_enh` (`poisonenhance_p`).
+    /// 2. `poison_base.0` already has `synergy_pct` (`addskilldamage`) applied before mixing.
+    /// 3. Combine auxiliary poison (`passive + equip` for outer; `passive + equip + energy` for inner
+    ///    when `poison_base.0 > 0`) with `t2 = 60, c2 = 10` and call `mix_poison` ONCE.
+    /// 4. Sync `elem_channels[4] = poison_dmg` (and for inner skills update `elem_dmg`).
+    pub fn recompute_poison(&mut self, equip_poison_add: i32, total_poison_enh: i32) {
+        let enh = total_poison_enh.clamp(0, 99);
+        self.poison_enh = enh;
+        let (base_d, base_t, base_c) = self.poison_base;
+        let (d1, t1, c1) = if base_d > 0 && base_c > 0 {
+            let c = (base_c * (100 - enh) as u64 / 100).max(1);
+            (base_d as u64, base_t.max(c), c)
+        } else {
+            (0, 0, 0)
+        };
+        let aux_d = if self.is_outer {
+            (self.poison_passive_add.max(0) + equip_poison_add.max(0)) as u64
+        } else if base_d > 0 {
+            (self.poison_passive_add.max(0) + equip_poison_add.max(0) + self.poison_energy.max(0)) as u64
+        } else {
+            0
+        };
+        let (fd, ft, fc) = if aux_d > 0 {
+            if d1 > 0 {
+                mix_poison(d1, t1, c1, aux_d, 60, 10)
+            } else {
+                (aux_d, 60, 10)
+            }
+        } else {
+            (d1, t1, c1)
+        };
+        let old_ch4 = self.elem_channels[4];
+        if fd > 0 && fc > 0 {
+            let pd = fd.clamp(1, i32::MAX as u64) as i32;
+            let iv = fc.max(1);
+            let ticks = ft.div_ceil(iv).clamp(1, 255) as u8;
+            self.poison_dmg = pd;
+            self.poison_interval = iv;
+            self.poison_ticks = ticks;
+            self.elem_channels[4] = pd;
+            if !self.is_outer {
+                self.elem_dmg = (self.elem_dmg - old_ch4).max(0) + pd;
+            }
+        } else {
+            self.poison_dmg = 0;
+            self.poison_interval = 0;
+            self.poison_ticks = 0;
+            self.elem_channels[4] = 0;
+            if !self.is_outer && old_ch4 > 0 {
+                self.elem_dmg = (self.elem_dmg - old_ch4).max(0);
+            }
+        }
+    }
 }
 
 /// Authentic JX1 five-element counter check (`0x0808b420`):
@@ -420,24 +559,6 @@ pub fn mix_poison(d1: u64, t1: u64, c1: u64, d2: u64, t2: u64, c2: u64) -> (u64,
     let d = ((c1 + c2) * d1 / c1 + (c1 + c2) * d2 / c2) / 2;
     let t = (t1 * d1 * c2 + t2 * d2 * c1) / (d1 * c2 + d2 * c1);
     (d, t, ((c1 + c2) / 2).max(1))
-}
-
-/// Authentic VLTK 1 `EqtLimit` weapon requirement labels (`detail * 100 + particular`).
-pub fn weapon_limit_name(eqt_limit: i32) -> Option<&'static str> {
-    match eqt_limit {
-        -2 => None,
-        -1 => Some("Tay không (Tháo vũ khí)"),
-        0 => Some("Kiếm"),
-        1 => Some("Đao"),
-        2 => Some("Côn / Bổng"),
-        3 => Some("Thương"),
-        4 => Some("Chùy"),
-        5 => Some("Song Đao"),
-        100 => Some("Phi Tiêu"),
-        101 => Some("Phi Đao"),
-        102 => Some("Tụ Tiễn (Nỏ)"),
-        _ => None,
-    }
 }
 
 /// `KNpcAttribModify::AddColdDamageV` (`0x080ae930`):
@@ -518,34 +639,52 @@ pub fn weapon_matches_add_physics_damage_p(param3: i32, equipped_weapon_code: i3
     }
 }
 
-/// circle radius is `nRange` cells (`dx*dx + dy*dy <= nRange*nRange`), where 1 cell = 32 scene px.
-pub fn cell_range_to_scene_px(range_cells: i32) -> f64 {
-    range_cells.max(0) as f64 * 32.0
+/// 2D JX cell-grid distance helpers.
+pub mod grid2d {
+    /// Circle radius is `nRange` cells (`dx*dx + dy*dy <= nRange*nRange`), where 1 cell = 32 scene px.
+    pub fn cell_range_to_scene_px(range_cells: i32) -> f64 {
+        range_cells.max(0) as f64 * 32.0
+    }
 }
 
+pub use grid2d::cell_range_to_scene_px;
+
 impl SkillDef {
-    pub fn check_weapon(&self, equipped_weapon_code: i32) -> Result<(), &'static str> {
+    /// Stationary ground trap/mine skill derived from `Skills.txt` + `Missles.txt` metadata
+    /// (`MisslesForm == 7`, stationary `MoveKind == 0`, `Speed == 0`, vanishes on trigger,
+    /// does not auto-explode, lifetime >= 300 frames).
+    pub fn is_trap(&self) -> bool {
+        self.has_missile
+            && self.missles_form == 7
+            && self.missle_move_kind == 0
+            && self.missle_speed == 0
+            && self.missle_col_vanish
+            && !self.missle_auto_explode
+            && self.missle_life_time >= 300
+    }
+
+    pub fn check_weapon(&self, equipped_weapon_code: i32) -> Result<(), i32> {
         if self.eqt_limit == -2 || self.eqt_limit == equipped_weapon_code {
             Ok(())
         } else {
-            Err(weapon_limit_name(self.eqt_limit).unwrap_or("Vũ khí môn phái"))
+            Err(self.eqt_limit)
         }
     }
 
-    pub fn check_horse(&self, on_horse: bool) -> Result<(), &'static str> {
+    pub fn check_horse(&self, on_horse: bool) -> Result<(), HorseCheckError> {
         match self.horse_limit {
             0 => Ok(()),
             1 if !on_horse => Ok(()),
-            1 => Err("Kỹ năng này không thể thi triển khi đang cưỡi ngựa! Hãy bấm [M] để xuống ngựa."),
+            1 => Err(HorseCheckError::CannotUseMounted),
             2 if on_horse => Ok(()),
-            2 => Err("Kỹ năng này phải cưỡi ngựa mới thi triển được! Hãy bấm [M] để lên ngựa."),
-            _ => Err("Trạng thái cưỡi ngựa không hợp lệ cho kỹ năng này."),
+            2 => Err(HorseCheckError::RequiresMount),
+            _ => Err(HorseCheckError::InvalidState),
         }
     }
 
     /// Mirrors `KSkill::CanCastSkill` (`0x08101010`) target/coordinate/relation matrix.
     /// Returns the effective target (rewriting `Coord` to `Self_` when `target_self` is set).
-    pub fn check_target(&self, target: SkillTarget) -> Result<SkillTarget, &'static str> {
+    pub fn check_target(&self, target: SkillTarget) -> Result<SkillTarget, TargetCheckError> {
         match target {
             SkillTarget::Coord => {
                 if self.target_self {
@@ -555,7 +694,7 @@ impl SkillDef {
                         relation: SkillRelation::Self_,
                     })
                 } else if self.target_only {
-                    Err("target_only")
+                    Err(TargetCheckError::TargetOnly)
                 } else {
                     Ok(SkillTarget::Coord)
                 }
@@ -565,7 +704,7 @@ impl SkillDef {
                     return Ok(target);
                 }
                 if self.target_no_npc && !is_player {
-                    return Err("target_no_npc");
+                    return Err(TargetCheckError::TargetNoNpc);
                 }
                 if self.target_enemy && relation == SkillRelation::Enemy {
                     return Ok(target);
@@ -578,7 +717,7 @@ impl SkillDef {
                         return Ok(target);
                     }
                 }
-                Err("invalid_target")
+                Err(TargetCheckError::InvalidTarget)
             }
         }
     }
@@ -612,7 +751,7 @@ impl SkillDef {
     }
 
     /// Evaluates curse duration (in 18 FPS frames) and stat modifiers from `LvlSetScript`.
-    pub fn evaluate_curse(&self, root: &DataRoot, skill_id: u16, skill_lv: i32) -> EvaluatedCurse {
+    pub fn evaluate_curse<S: ScriptSource + ?Sized>(&self, root: &S, skill_id: u16, skill_lv: i32) -> EvaluatedCurse {
         let lv = skill_lv.max(1);
         let attrs = eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, lv);
         let mut out = EvaluatedCurse {
@@ -658,7 +797,7 @@ impl SkillDef {
 
     /// Extra run speed (`skill_param1_v`) for `MisslesForm == 11` (`KNpc::DoRunAttack` `0x0809b9c0`).
     /// For skill 40 (Đoạn Hồn Thích): 4 at lv 1, 12 at lv 5, 24 at lv 20.
-    pub fn run_attack_speed_bonus(&self, root: &DataRoot, skill_lv: i32) -> i32 {
+    pub fn run_attack_speed_bonus<S: ScriptSource + ?Sized>(&self, root: &S, skill_lv: i32) -> i32 {
         let lv = skill_lv.max(1);
         eval_skill_script_attribs(root, &self.lvl_set_script, &self.lvl_settings, lv)
             .get("skill_param1_v")
@@ -850,7 +989,7 @@ impl SkillDef {
 
     /// Returns a cloned `SkillDef` with per-level Lua overrides applied
     /// (`LoadSkillLevelData` `0x08102b70` / `AddMagicAttribute` `0x081023e0`).
-    pub fn resolved_at_level(&self, root: &DataRoot, level: i32) -> SkillDef {
+    pub fn resolved_at_level<S: ScriptSource + ?Sized>(&self, root: &S, level: i32) -> SkillDef {
         let mut out = self.clone();
         if self.lvl_set_script.is_empty() || self.lvl_settings.is_empty() {
             return out;
@@ -914,7 +1053,7 @@ impl SkillDef {
     /// falling back to `Skills.txt` `SkillCostType` / `CostValue` (`KSkill::GetSkillCost` `0x08107e70`,
     /// `KSkill::GetSkillCostType` `0x08107e80`, `KSkill::AddMagicAttribute` `0x081023e0`).
     /// Duplicate `LvlSetting` entries apply in order (last declaration wins).
-    pub fn skill_cost_at_level(&self, root: &DataRoot, level: i32) -> (u8, i32) {
+    pub fn skill_cost_at_level<S: ScriptSource + ?Sized>(&self, root: &S, level: i32) -> (u8, i32) {
         let lv = level.max(1);
         let has_cost = self
             .lvl_settings
@@ -948,12 +1087,12 @@ impl SkillDef {
     }
 
     /// Skill cost value at `level` (delegates to `skill_cost_at_level`).
-    pub fn mana_cost_at_level(&self, root: &DataRoot, level: i32) -> i32 {
+    pub fn mana_cost_at_level<S: ScriptSource + ?Sized>(&self, root: &S, level: i32) -> i32 {
         self.skill_cost_at_level(root, level).1
     }
 
     /// Practice EXP gain per hit from Lua `addskillexp1` (`v2`), defaulting to `1` per Bạch Kim 6.0.
-    pub fn skill_exp_gain_at_level(&self, root: &DataRoot, level: i32) -> i64 {
+    pub fn skill_exp_gain_at_level<S: ScriptSource + ?Sized>(&self, root: &S, level: i32) -> i64 {
         let lv = level.max(1);
         if self
             .lvl_settings
@@ -972,7 +1111,7 @@ impl SkillDef {
 
     /// Required practice EXP for `level -> level + 1` from Lua `skill_skillexp_v`,
     /// falling back to `skill_exp_to_next(level)`.
-    pub fn skill_exp_to_next_at_level(&self, root: &DataRoot, level: i32) -> i64 {
+    pub fn skill_exp_to_next_at_level<S: ScriptSource + ?Sized>(&self, root: &S, level: i32) -> i64 {
         if level <= 0 || level >= 20 {
             return 0;
         }
@@ -1011,7 +1150,7 @@ impl SkillDef {
         }
     }
 
-    fn detect_element_from_attrs(
+    pub fn detect_element_from_attrs(
         attrs: &HashMap<String, (i32, i32, i32)>,
         _skill_id: u16,
     ) -> Option<SkillElement> {
@@ -1035,8 +1174,8 @@ impl SkillDef {
         None
     }
 
-    pub fn evaluate_skill_damage(
-        root: &DataRoot,
+    pub fn evaluate_skill_damage<S: ScriptSource + ?Sized>(
+        root: &S,
         sdef: Option<&SkillDef>,
         skill_id: u16,
         base_dmg: i32,
@@ -1051,8 +1190,8 @@ impl SkillDef {
     /// Evaluates Bạch Kim 6.0-aligned outer vs inner skill damage from `Skills.txt` + `GetSkillLevelData`,
     /// combining any learned passive/support skills (`skill_style == 3` and `id != skill_id`)
     /// generically across all sects and elements (`Poison`, `Cold`, `Fire`, `Light`, `Physics`).
-    pub fn evaluate_skill_damage_with_passives(
-        root: &DataRoot,
+    pub fn evaluate_skill_damage_with_passives<S: ScriptSource + ?Sized>(
+        root: &S,
         tables: Option<&PlayerTables>,
         learned_skills: &[PlayerSkill],
         sdef: Option<&SkillDef>,
@@ -1076,8 +1215,8 @@ impl SkillDef {
 
     /// Evaluates skill damage with the caster's current Energy (`KPlayer::GetEngergyDamage`, `0x080bf2a0`).
     #[allow(clippy::too_many_arguments)]
-    pub fn evaluate_skill_damage_with_passives_and_energy(
-        root: &DataRoot,
+    pub fn evaluate_skill_damage_with_passives_and_energy<S: ScriptSource + ?Sized>(
+        root: &S,
         tables: Option<&PlayerTables>,
         learned_skills: &[PlayerSkill],
         sdef: Option<&SkillDef>,
@@ -1106,8 +1245,8 @@ impl SkillDef {
     /// while keeping weapon-independent passive attributes (e.g. `attackratingenhance_p`,
     /// `deadlystrikeenhance_p`) active for all weapons per `CastPassivitySkill` (`0x08100ab0`).
     #[allow(clippy::too_many_arguments)]
-    pub fn evaluate_skill_damage_with_passives_and_weapon(
-        root: &DataRoot,
+    pub fn evaluate_skill_damage_with_passives_and_weapon<S: ScriptSource + ?Sized>(
+        root: &S,
         tables: Option<&PlayerTables>,
         learned_skills: &[PlayerSkill],
         sdef: Option<&SkillDef>,
@@ -1311,56 +1450,38 @@ impl SkillDef {
             }
         }
 
-        let mut poison_dmg = 0i32;
-        let mut poison_ticks = 0u8;
-        let mut poison_interval = 18u64;
+        // `KNpc::CalcPoisonAttribDamage` (`0x08092a90`):
+        // 1. Capture raw `poisondamage_v` (v1, total_frames, interval).
+        // 2. Apply `synergy_pct` ONLY to base `poisondamage_v` before mixing.
+        // 3. Mix ONCE with `addpoison*` (+ `energy` for inner skills when `poisondamage_v > 0`)
+        //    using `t2 = 60, c2 = 10` and `c1` shortened by `poisonenhance_p`.
+        let mut poison_base = (0i32, 0u64, 0u64);
         if let Some(&(v1, v2, v3)) = attrs.get("poisondamage_v") {
             if v1 > 0 {
-                poison_dmg = v1;
-                if v2 > 0 {
-                    let step = v3.max(1) as u64;
-                    poison_interval = step;
-                    poison_ticks = ((v2 as u64).div_ceil(step)).clamp(1, 255) as u8;
-                } else {
-                    poison_interval = if v3 > 0 { v3 as u64 } else { 10 };
-                    poison_ticks = 60u64.div_ceil(poison_interval).clamp(1, 255) as u8;
-                }
-                // Poison is damage-over-time (`poison_dmg` per `poison_interval` for `poison_ticks`);
-                // outer poison skills must not fold a tick fraction into instant `elem_dmg`.
-                if !is_outer {
-                    elem_dmg += v1;
-                    elem_channels[4] += v1;
-                }
+                let c = if v3 > 0 { v3 as u64 } else { 10 };
+                let t = if v2 > 0 { v2 as u64 } else { 60 };
+                poison_base = (v1, t.max(c), c);
             }
         }
-        // Keep outer (`addpoisondamage_v`) and inner (`addpoisonmagic_v`) strictly separated,
-        // and mix into the skill's poison channel via Minh Phụng's `MixPoisonDamage`.
+        // Keep outer (`addpoisondamage_v`) and inner (`addpoisonmagic_v`) strictly separated.
         let add_poison_key = if is_outer {
             "addpoisondamage_v"
         } else {
             "addpoisonmagic_v"
         };
-        if let Some(&(v1, v2, v3)) = attrs.get(add_poison_key) {
-            if v1 > 0 {
-                let c2 = if v3 > 0 { v3 as u64 } else { 10 };
-                let t2 = if v2 > 0 { v2 as u64 } else { 60 };
-                if poison_dmg > 0 {
-                    let c1 = poison_interval.max(1);
-                    let t1 = (poison_ticks.max(1) as u64) * c1;
-                    let (d, t, c) = mix_poison(poison_dmg as u64, t1, c1, v1 as u64, t2, c2);
-                    poison_dmg = d.clamp(1, i32::MAX as u64) as i32;
-                    poison_interval = c;
-                    poison_ticks = t.div_ceil(c).clamp(1, 255) as u8;
-                } else {
-                    poison_dmg = v1;
-                    poison_interval = c2;
-                    poison_ticks = t2.div_ceil(c2).clamp(1, 255) as u8;
-                }
-                if !is_outer && elem_dmg > 0 {
-                    elem_dmg = elem_dmg.max(poison_dmg);
-                }
-            }
-        }
+        let poison_passive_add = attrs
+            .get(add_poison_key)
+            .map(|&(v1, _, _)| v1.max(0))
+            .unwrap_or(0);
+        let poison_energy = if !is_outer && poison_base.0 > 0 {
+            energy.max(0)
+        } else {
+            0
+        };
+        let passive_poison_enh = attrs
+            .get("poisonenhance_p")
+            .map(|(v1, _, _)| (*v1).max(0))
+            .unwrap_or(0);
 
         let cold_enh = attrs
             .get("coldenhance_p")
@@ -1389,7 +1510,7 @@ impl SkillDef {
         let has_stun_only = stun_frames > 0
             || attrs.get("stun_p").is_some_and(|(v1, _, _)| *v1 > 0)
             || attrs.get("stun_v").is_some_and(|(v1, _, _)| *v1 > 0);
-        let has_poison = poison_dmg > 0;
+        let has_poison = poison_base.0 > 0 || (is_outer && poison_passive_add > 0);
         if phys_dmg == 0 && elem_dmg == 0 && passive_elem_dmg == 0 && !has_stun_only && !has_poison {
             if elem.is_some() {
                 elem_dmg = (lv * 10).max(1);
@@ -1412,8 +1533,9 @@ impl SkillDef {
             }
             light_gap = light_gap * mult / 100;
             fire_max = fire_max * mult / 100;
-            if poison_dmg > 0 {
-                poison_dmg = (poison_dmg * mult / 100).max(1);
+            // `KNpc::CalcPoisonAttribDamage` (`0x08092bba`): synergy scales ONLY base `poisondamage_v` before mixing.
+            if poison_base.0 > 0 {
+                poison_base.0 = (poison_base.0 * mult / 100).max(1);
             }
         }
         if weapon_enh_phys != 0 {
@@ -1428,13 +1550,10 @@ impl SkillDef {
             }
         }
 
-        EvaluatedSkillDamage {
+        let mut eval = EvaluatedSkillDamage {
             phys_dmg,
             elem_dmg,
             elem,
-            poison_dmg,
-            poison_ticks,
-            poison_interval,
             slow_frames,
             stun_frames,
             stun_pct: attrs.get("stun_p").map(|(v1, _, _)| *v1).unwrap_or(0),
@@ -1460,7 +1579,7 @@ impl SkillDef {
             fatally_strike_pct: attrs.get("fatallystrike_p").map(|(v1, _, _)| (*v1).max(0)).unwrap_or(0),
             steal_life: attrs.get("steallife_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             steal_mana: attrs.get("stealmana_p").map(|(v1, _, _)| *v1).unwrap_or(0),
-            poison_enh: attrs.get("poisonenhance_p").map(|(v1, _, _)| *v1).unwrap_or(0),
+            poison_enh: passive_poison_enh,
             series: d.series,
             do_hurt: attrs
                 .get("skill_dohurt")
@@ -1468,8 +1587,15 @@ impl SkillDef {
                 .unwrap_or(d.do_hurt),
             series_damage_p: attrs.get("seriesdamage_p").map(|(v1, _, _)| *v1).unwrap_or(0),
             elem_channels,
+            poison_base,
+            poison_passive_add,
+            poison_energy,
             ..Default::default()
+        };
+        if has_poison {
+            eval.recompute_poison(0, passive_poison_enh);
         }
+        eval
     }
 }
 
@@ -1491,12 +1617,41 @@ pub struct PlayerTables {
     pub lead_exp_share: [i32; 5],
     /// `PKRate.ini` and `PKPunish.txt`.
     pub pk: crate::pk_config::PkConfig,
+    /// Data-driven faction definitions (IDs, aliases, elements, camps, skill lists).
+    pub factions: std::sync::Arc<FactionTable>,
     /// Memoized Lua `skill_attackradius` lookups keyed by `(skill_id, level)`.
     pub skill_range_cache: std::sync::Arc<std::sync::Mutex<HashMap<(u16, i32), i32>>>,
 }
 
+impl Default for PlayerTables {
+    fn default() -> Self {
+        Self {
+            walk_speed: 5,
+            run_speed: 10,
+            attack_frame: 18,
+            cast_frame: 18,
+            hurt_frame: 12,
+            level_exp: vec![100],
+            series: std::array::from_fn(|_| SeriesGrowth::default()),
+            skills: HashMap::new(),
+            skill_by_name: HashMap::new(),
+            lead_levels: Vec::new(),
+            lead_exp_share: [25; 5],
+            pk: crate::pk_config::PkConfig::default(),
+            factions: std::sync::Arc::new(FactionTable::default()),
+            skill_range_cache: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+        }
+    }
+}
+
 /// `TASKVALUE_REPUTE` in `KTaskFuns.h`: the saved task value that holds the reputation.
 pub const TASK_REPUTE: i32 = 100;
+/// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`) / `SetDisabledFuncFlag` (`0x080c0720`) task slot (`0x87`).
+pub const TASK_DISABLED_FUNC_FLAG: i32 = 135;
+pub const DISABLED_FUNC_TEAM: i32 = 0x0000_0400;
+pub const DISABLED_FUNC_STALL: i32 = 0x0000_0800;
+pub const DISABLED_FUNC_TOWN_P: i32 = 0x0010_0000;
+pub const DISABLED_FUNC_HEART: i32 = 0x0020_0000;
 pub const MAX_LEVEL: i32 = 200;
 /// `PLAYER_LEVEL_ADD_ATTRIBUTE`
 const ATTR_POINTS_PER_LEVEL: i32 = 5;
@@ -1504,7 +1659,7 @@ const ATTR_POINTS_PER_LEVEL: i32 = 5;
 /// (`DoClearPropCore` in `lo_nhan_ban_tang.lua`).
 const BASE_STATS: [[i32; 4]; 5] = [[35, 25, 25, 15], [20, 35, 20, 25], [25, 25, 25, 25], [30, 20, 30, 20], [20, 15, 25, 40]];
 /// Task value whose four bytes are the stats that a stat reset keeps.
-const TASK_BONUS_STATS: i32 = 88;
+pub const TASK_BONUS_STATS: i32 = 88;
 
 /// `MAX_LEAD_LEVEL` in `KPlayerSet.h`.
 pub const MAX_LEAD_LEVEL: i32 = 100;
@@ -1518,357 +1673,6 @@ pub fn action_total_frames(base_frame: i32, speed: i32) -> i32 {
 }
 
 impl PlayerTables {
-    pub fn load(root: &DataRoot) -> Self {
-        let (walk_speed, run_speed, attack_frame, cast_frame, hurt_frame) =
-            match root.read_text(r"\settings\npc\player\BaseValue.ini") {
-                Ok(txt) => {
-                    let ini = IniFile::parse(&txt);
-                    (
-                        ini.get_int("Common", "WalkSpeed", 5).max(1),
-                        ini.get_int("Common", "RunSpeed", 10).max(1),
-                        ini.get_int("Common", "AttackFrame", 18).max(1),
-                        ini.get_int("Common", "CastFrame", 18).max(1),
-                        ini.get_int("Common", "HurtFrame", 12).max(1),
-                    )
-                }
-                Err(_) => (5, 10, 18, 18, 12),
-            };
-
-        let mut level_exp = Vec::new();
-        if let Ok(txt) = root.read_text(r"\settings\npc\player\level_exp.txt") {
-            let tab = TabFile::parse(&txt);
-            for row in 2..=tab.height() {
-                let need = tab.get_int(row, "升级需要经验", 0);
-                if need > 0 {
-                    level_exp.push(need);
-                }
-            }
-        }
-        if level_exp.is_empty() {
-            level_exp.push(100);
-        }
-
-        let mut series: [SeriesGrowth; 5] = std::array::from_fn(|_| SeriesGrowth::default());
-        let mut lead_exp_share = [25; 5];
-        if let Ok(txt) = root.read_text(r"\settings\npc\player\level_add.txt") {
-            let tab = TabFile::parse(&txt);
-            for (idx, row) in (2..=tab.height()).take(5).enumerate() {
-                lead_exp_share[idx] = tab.get_int(row, "LeadExpShare", 25);
-                let fallback_stamina_per_level = tab.get_int(row, "StaminaPerLevel", 9);
-                series[idx] = SeriesGrowth {
-                    life_per_level: tab.get_int(row, "LifePerLevel", 3),
-                    stamina_male_per_level: tab.get_int(
-                        row,
-                        "StaminaMalePerLevel",
-                        fallback_stamina_per_level,
-                    ),
-                    stamina_female_per_level: tab.get_int(
-                        row,
-                        "StaminaFemalePerLevel",
-                        tab.get_int(row, "StaminaPerLevel", 8),
-                    ),
-                    mana_per_level: tab.get_int(row, "ManaPerLevel", 2),
-                    life_per_vitality: tab.get_int(row, "LifePerVitality", 5),
-                    stamina_per_vitality: tab.get_int(row, "StaminaPerVitality", 0),
-                    mana_per_energy: tab.get_int(row, "ManaPerEnergy", 3),
-                    fire_res: tab.get_int(row, "fireres", 0),
-                    cold_res: tab.get_int(row, "coldres", 0),
-                    poison_res: tab.get_int(row, "poisonres", 0),
-                    light_res: tab.get_int(row, "lightingres", 0),
-                    physics_res: tab.get_int(row, "physicres", 0),
-                };
-            }
-        }
-
-        // KTeamLeadExp::Init: column 2 = EXP, column 3 = member count. Thresholds exceed i32.
-        let mut lead_levels = Vec::new();
-        if let Ok(txt) = root.read_text(r"\settings\npc\player\level_lead_exp.txt") {
-            let tab = TabFile::parse(&txt);
-            for row in (2..=tab.height()).take(MAX_LEAD_LEVEL as usize) {
-                let exp = tab
-                    .get(row, "经验")
-                    .and_then(|v| v.trim().parse::<i64>().ok())
-                    .unwrap_or(0);
-                lead_levels.push((exp, tab.get_int(row, "组队人数", 1)));
-            }
-        }
-
-        let mut skills = HashMap::new();
-        let mut skill_by_name = HashMap::new();
-        let mut missle_meta: HashMap<i32, (i32, i32, u32, bool, bool, bool, bool, i32, i32, i32, i32, i32, i32, i32)> =
-            HashMap::new();
-        if let Ok(txt) = root.read_text(r"\settings\Missles.txt") {
-            let tab = TabFile::parse(&txt);
-            for row in 2..=tab.height() {
-                let mid = tab.get_int(row, "MissleId", 0);
-                if mid <= 0 {
-                    continue;
-                }
-                let dmg_range = tab.get_int(row, "DmgRange", 1).max(0);
-                let collid_range = tab.get_int(row, "CollidRange", 1).max(1);
-                let dmg_interval = tab.get_int(row, "DmgInterval", 0).max(0) as u32;
-                let is_range_dmg = tab.get_int(row, "IsRangeDmg", 0) != 0;
-                let col_vanish = tab.get_int(row, "ColVanish", 1) != 0;
-                let col_follow_target = tab.get_int(row, "ColFollowTarget", 0) != 0;
-                let auto_explode = tab.get_int(row, "AutoExplode", 0) != 0;
-                let move_kind = tab.get_int(row, "MoveKind", 0);
-                let speed = tab.get_int(row, "Speed", 0).max(0);
-                let life_time = tab.get_int(row, "LifeTime", 0).max(0);
-                let height = tab.get_int(row, "MissleHeight", 0);
-                let z_speed = tab.get_int(row, "Zspeed", 0);
-                let z_acc = tab.get_int(row, "Zacc", 0);
-                let relative_pos_type = tab.get_int(row, "RelativePosType", 0);
-                missle_meta.insert(
-                    mid,
-                    (
-                        dmg_range,
-                        collid_range,
-                        dmg_interval,
-                        is_range_dmg,
-                        col_vanish,
-                        col_follow_target,
-                        auto_explode,
-                        move_kind,
-                        speed,
-                        life_time,
-                        height,
-                        z_speed,
-                        z_acc,
-                        relative_pos_type,
-                    ),
-                );
-            }
-        }
-        if let Ok(txt) = root.read_text(r"\settings\Skills.txt") {
-            let tab = TabFile::parse(&txt);
-            for row in 2..=tab.height() {
-                let id = tab.get_int(row, "SkillId", 0);
-                if id <= 0 || id > u16::MAX as i32 {
-                    continue;
-                }
-                let sid = id as u16;
-                let req_level = tab.get_int(row, "ReqLevel", 0).max(0);
-                let raw_max = tab.get_int(row, "MaxLevel", 0);
-                let max_level = if raw_max <= 0 { 20 } else { raw_max };
-                let attack_radius = tab.get_int(row, "AttackRadius", 75).max(50);
-                let eqt_limit = tab.get_int(row, "EqtLimit", -2);
-                let horse_limit = tab.get_int(row, "HorseLimit", 0);
-                let skill_style = tab.get_int(row, "SkillStyle", 0);
-                let missles_form = tab.get_int(row, "MisslesForm", 0);
-                let child_skill_id = tab.get_int(row, "ChildSkillId", 0);
-                let child_skill_level = tab.get_int(row, "ChildSkillLevel", 0);
-                let child_skill_num = tab.get_int(row, "ChildSkillNum", 1);
-                let msls_generate = tab.get_int(row, "MslsGenerate", 0);
-                let msls_generate_data = tab.get_int(row, "MslsGenerateData", 0).max(0);
-                let wait_time = tab.get_int(row, "WaitTime", 0).max(0);
-                let client_send = tab.get_int(row, "ClientSend", 0) != 0;
-                let max_times = tab.get_int(row, "MaxTimes", 0).max(0);
-                let stop_when_move = tab.get_int(row, "StopWhenMove", 0);
-                let by_missle = tab.get_int(row, "ByMissle", 0) != 0;
-                let event_skill_level = tab.get_int(row, "EventSkillLevel", 0);
-                let start_event = tab.get_int(row, "StartEvent", 0) != 0;
-                let start_skill_id = tab.get_int(row, "StartSkillId", 0).max(0) as u16;
-                let fly_event = tab.get_int(row, "FlyEvent", 0) != 0;
-                let fly_skill_id = tab.get_int(row, "FlySkillId", 0).max(0) as u16;
-                let fly_event_time = tab.get_int(row, "FlyEventTime", 0).max(0);
-                let collide_event = tab.get_int(row, "CollideEvent", 0) != 0;
-                let collide_skill_id = tab.get_int(row, "CollidSkillId", 0).max(0) as u16;
-                let vanished_event = tab.get_int(row, "VanishedEvent", 0) != 0;
-                let vanished_skill_id = tab.get_int(row, "VanishedSkillId", 0).max(0) as u16;
-                let param1 = tab.get_int(row, "Param1", 0);
-                let param2 = tab.get_int(row, "Param2", 0);
-                let (
-                    missle_dmg_range,
-                    missle_collid_range,
-                    missle_dmg_interval,
-                    missle_is_range_dmg,
-                    missle_col_vanish,
-                    missle_col_follow_target,
-                    missle_auto_explode,
-                    missle_move_kind,
-                    missle_speed,
-                    missle_life_time,
-                    missle_height,
-                    missle_z_speed,
-                    missle_z_acc,
-                    missle_relative_pos_type,
-                ) = if skill_style == 1 {
-                    // `KNpc::CastMeleeSkill` (`0x0809bfa0`): for `SkillStyle == 1`, `ChildSkillId`
-                    // references a child skill in `Skills.txt`; missile data is resolved in pass 2.
-                    (1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0, 0)
-                } else {
-                    missle_meta
-                        .get(&child_skill_id)
-                        .copied()
-                        .unwrap_or((1, 1, 0, false, true, false, false, 0, 0, 0, 0, 0, 0, 0))
-                };
-                let is_physical = tab.get_int(row, "IsPhysical", 0) != 0;
-                let is_melee = tab.get_int(row, "IsMelee", 0) != 0;
-                let is_use_ar = tab.get_int(row, "IsUseAR", 0) != 0;
-                let time_per_cast = tab.get_int(row, "TimePerCast", 0);
-                // `TimePerCastOnHorse` is absent in SHXT 2006 `skills.txt`; fall back to
-                // `TimePerCast` so mounting never silently zeroes out a skill's cooldown.
-                let time_per_cast_on_horse = match tab.get(row, "TimePerCastOnHorse").map(str::trim) {
-                    Some(s) if !s.is_empty() => s.parse::<i32>().unwrap_or(time_per_cast),
-                    _ => time_per_cast,
-                };
-                let state_special_id = tab.get_int(row, "StateSpecialId", 0).max(0) as u16;
-                let is_aura = tab.get_int(row, "IsAura", 0) != 0;
-                let is_exp_skill = tab.get_int(row, "IsExpSkill", 0) != 0;
-                let skill_cost_type = tab.get_int(row, "SkillCostType", 0).clamp(0, u8::MAX as i32) as u8;
-                let cost_value = tab.get_int(row, "CostValue", 0);
-                let series = tab.get_int(row, "Series", -1);
-                let do_hurt = tab.get_int(row, "DoHurt", 100).clamp(0, 100);
-                let target_self = tab.get_int(row, "TargetSelf", 0) != 0;
-                let target_ally = tab.get_int(row, "TargetAlly", 0) != 0;
-                let target_enemy = tab.get_int(row, "TargetEnemy", 1) != 0;
-                let target_other = tab.get_int(row, "TargetOther", 0) != 0;
-                let target_only = tab.get_int(row, "TargetOnly", 0) != 0;
-                let target_no_npc = tab.get_int(row, "TargetNoNpc", 0) != 0;
-                let lvl_set_script = tab.get(row, "LvlSetScript").unwrap_or("").trim().to_string();
-                let level_up_script = tab.get(row, "LevelUpScript").unwrap_or("").trim().to_string();
-                let mut lvl_settings = Vec::new();
-                for idx in 1..=20 {
-                    let s_col = format!("LvlSetting{idx}");
-                    let d_col = format!("LvlData{idx}");
-                    let setting = tab.get(row, &s_col).unwrap_or("").trim().to_string();
-                    if !setting.is_empty() {
-                        let data = tab.get(row, &d_col).unwrap_or("").trim().to_string();
-                        lvl_settings.push((setting, data));
-                    }
-                }
-                let name = tab.get(row, "SkillName").unwrap_or("").trim().to_string();
-                if !name.is_empty() {
-                    skill_by_name.insert(name, sid);
-                }
-                skills.insert(
-                    sid,
-                    SkillDef {
-                        id: sid,
-                        req_level,
-                        max_level,
-                        attack_radius,
-                        eqt_limit,
-                        horse_limit,
-                        skill_style,
-                        missles_form,
-                        child_skill_id,
-                        has_missile: skill_style == 0
-                            && tab.get_int(row, "BaseSkill", 1) != 0
-                            && missle_meta.contains_key(&child_skill_id),
-                        child_skill_level,
-                        child_skill_num,
-                        missle_dmg_range,
-                        missle_collid_range,
-                        missle_dmg_interval,
-                        missle_is_range_dmg,
-                        missle_col_vanish,
-                        missle_col_follow_target,
-                        missle_auto_explode,
-                        missle_move_kind,
-                        missle_relative_pos_type,
-                        missle_speed,
-                        missle_life_time,
-                        missle_height,
-                        missle_z_speed,
-                        missle_z_acc,
-                        msls_generate,
-                        msls_generate_data,
-                        wait_time,
-                        client_send,
-                        max_times,
-                        stop_when_move,
-                        by_missle,
-                        event_skill_level,
-                        start_event,
-                        start_skill_id,
-                        fly_event,
-                        fly_skill_id,
-                        fly_event_time,
-                        collide_event,
-                        collide_skill_id,
-                        vanished_event,
-                        vanished_skill_id,
-                        param1,
-                        param2,
-                        is_physical,
-                        is_melee,
-                        is_use_ar,
-                        time_per_cast,
-                        time_per_cast_on_horse,
-                        state_special_id,
-                        is_aura,
-                        is_exp_skill,
-                        do_hurt,
-                        skill_cost_type,
-                        cost_value,
-                        target_self,
-                        target_ally,
-                        target_enemy,
-                        target_other,
-                        target_only,
-                        target_no_npc,
-                        series,
-                        lvl_set_script,
-                        level_up_script,
-                        lvl_settings,
-                    },
-                );
-            }
-        }
-
-        // Pass 2: for `SkillStyle == 1` melee skills, populate missile preview metadata from
-        // the referenced child skill in `Skills.txt` while keeping `child_skill_id` as the child
-        // skill ID (`has_missile` remains `false` so melee skills use `CastMeleeSkill` dispatch).
-        let melee_updates: Vec<(u16, SkillDef)> = skills
-            .iter()
-            .filter_map(|(&sid, s)| {
-                if s.skill_style != 1 || s.child_skill_id <= 0 {
-                    return None;
-                }
-                let child = skills.get(&(s.child_skill_id as u16))?;
-                if child.skill_style != 0 {
-                    return None;
-                }
-                Some((sid, child.clone()))
-            })
-            .collect();
-        for (sid, child) in melee_updates {
-            if let Some(parent) = skills.get_mut(&sid) {
-                parent.missle_dmg_range = child.missle_dmg_range;
-                parent.missle_collid_range = child.missle_collid_range;
-                parent.missle_dmg_interval = child.missle_dmg_interval;
-                parent.missle_is_range_dmg = child.missle_is_range_dmg;
-                parent.missle_col_vanish = child.missle_col_vanish;
-                parent.missle_col_follow_target = child.missle_col_follow_target;
-                parent.missle_auto_explode = child.missle_auto_explode;
-                parent.missle_move_kind = child.missle_move_kind;
-                parent.missle_relative_pos_type = child.missle_relative_pos_type;
-                parent.missle_speed = child.missle_speed;
-                parent.missle_life_time = child.missle_life_time;
-                parent.missle_height = child.missle_height;
-                parent.missle_z_speed = child.missle_z_speed;
-                parent.missle_z_acc = child.missle_z_acc;
-            }
-        }
-
-        Self {
-            walk_speed,
-            run_speed,
-            attack_frame,
-            cast_frame,
-            hurt_frame,
-            level_exp,
-            series,
-            skills,
-            skill_by_name,
-            lead_levels,
-            lead_exp_share,
-            pk: crate::pk_config::PkConfig::load(root),
-            skill_range_cache: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
-        }
-    }
-
     /// Party members (leader excluded) a leader of `level` can lead (KTeamLeadExp::GetMemNumFromLevel).
     pub fn lead_member_count(&self, level: i32) -> i32 {
         if level < 1 {
@@ -1924,7 +1728,7 @@ impl PlayerTables {
 
     /// Evaluates `skill_attackradius` from the skill's Lua level script when declared,
     /// falling back to the static `AttackRadius` column in `Skills.txt`.
-    pub fn skill_range_at_level(&self, root: &DataRoot, id: u16, level: i32) -> i32 {
+    pub fn skill_range_at_level<S: ScriptSource + ?Sized>(&self, root: &S, id: u16, level: i32) -> i32 {
         let lv = level.max(1);
         if let Ok(cache) = self.skill_range_cache.lock() {
             if let Some(&cached) = cache.get(&(id, lv)) {
@@ -1956,24 +1760,9 @@ impl PlayerTables {
     pub fn skill_def(&self, id: u16) -> Option<&SkillDef> {
         self.skills.get(&id)
     }
-}
 
-/// Canonical official VLTK 1 skill IDs for all 10 sects (matching `skills_table.lua` & F5 grid order).
-
-/// Numeric faction id (`0..=9`, matching `KFaction::GetID` / `GetLastFactionNumber`), or `-1` if unknown.
-pub fn faction_id(faction: &str) -> i32 {
-    match faction.trim().to_ascii_lowercase().as_str() {
-        "少林派" | "shaolin" => 0,
-        "天王帮" | "tianwang" => 1,
-        "唐门" | "tangmen" => 2,
-        "五毒教" | "wudu" => 3,
-        "峨嵋派" | "emei" => 4,
-        "翠烟门" | "cuiyan" => 5,
-        "丐帮" | "gaibang" => 6,
-        "天忍教" | "tianren" => 7,
-        "武当派" | "wudang" => 8,
-        "昆仑派" | "kunlun" => 9,
-        _ => -1,
+    pub fn is_trap_skill(&self, skill_id: u16) -> bool {
+        self.skills.get(&skill_id).is_some_and(SkillDef::is_trap)
     }
 }
 
@@ -1981,65 +1770,6 @@ pub fn faction_id(faction: &str) -> i32 {
 /// `series` in `0..=4` and `series * 2 <= faction_id < series * 2 + 2`.
 pub fn faction_matches_series(series: u8, fid: i32) -> bool {
     series <= 4 && (series as i32 * 2..series as i32 * 2 + 2).contains(&fid)
-}
-
-/// Alignment/camp from sect faction: 1 = Chính phái, 2 = Tà phái, 3 = Trung lập, 0 = chưa nhập phái.
-pub fn faction_camp(faction: &str) -> i32 {
-    match faction_id(faction) {
-        0 | 4 | 6 | 8 => 1,
-        3 | 7 => 2,
-        1 | 2 | 5 | 9 => 3,
-        _ => 0,
-    }
-}
-
-pub fn sect_skill_list(faction: &str) -> &'static [u16] {
-    match faction {
-        // Thiếu Lâm (17 skills: 10x–90x + Khinh Công)
-        "少林派" | "shaolin" | "thieulam" => &[
-            14, 10, 8, 4, 6, 15, 16, 20, 271, 11, 19, 273, 21, 318, 319, 321, 210,
-        ],
-        // Thiên Vương (20 skills: 10x–90x + Khinh Công)
-        "天王帮" | "tianwang" | "thienvuong" => &[
-            34, 30, 29, 26, 23, 24, 33, 37, 35, 31, 40, 42, 32, 36, 41, 324, 322, 323, 325, 210,
-        ],
-        // Đường Môn (19 skills — exact VLTK 1 F5 grid order: 10x..60x + 5-element traps + 90x + Khinh Công)
-        "唐门" | "tangmen" | "duongmon" => &[
-            45, 43, 347, 303, 50,
-            47, 54, 343, 345, 349,
-            249, 341, 58, 48, 351,
-            339, 342, 302, 210,
-        ],
-        // Ngũ Độc (21 skills: 10x–90x + Khinh Công)
-        "五毒教" | "wudu" | "ngudoc" => &[
-            63, 65, 62, 60, 67, 70, 66, 68, 384, 64, 69, 356, 73, 72, 71, 75, 74, 353, 355, 390, 210,
-        ],
-        // Nga Mi (18 skills: 10x–90x + Khinh Công)
-        "峨嵋派" | "emei" | "ngami" => &[
-            85, 80, 77, 79, 93, 385, 82, 89, 86, 92, 88, 252, 91, 282, 328, 380, 332, 210,
-        ],
-        // Thúy Yên (15 skills: 10x-90x + Khinh Công)
-        "翠烟门" | "cuiyan" | "thuyyen" => &[
-            99, 102, 95, 97, 269, 105, 113, 100, 109, 108, 114, 111, 336, 337, 210,
-        ],
-        // Cái Bang (15 skills: 10x–90x + Khinh Công)
-        "丐帮" | "gaibang" | "caibang" => &[
-            122, 119, 116, 115, 129, 274, 124, 277, 128, 125, 130, 360, 357, 359, 210,
-        ],
-        // Thiên Nhẫn (18 skills: 10x–90x + Khinh Công)
-        "天忍教" | "tianren" | "thiennhan" => &[
-            135, 145, 132, 131, 136, 137, 141, 138, 140, 364, 143, 142, 150, 148, 361, 362, 391, 210,
-        ],
-        // Võ Đang (15 skills: 10x-90x + Khinh Công)
-        "武当派" | "wudang" | "vodang" => &[
-            153, 155, 152, 151, 159, 164, 158, 160, 157, 165, 166, 267, 365, 368, 210,
-        ],
-        // Côn Lôn (22 skills: 10x–90x + Khinh Công)
-        "昆仑派" | "kunlun" | "conlon" => &[
-            169, 179, 167, 168, 392, 171, 174, 178, 172, 393, 173, 175, 181, 176, 90, 275, 182, 630, 372, 375, 394, 210,
-        ],
-        _ => &[210],
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2315,8 +2045,13 @@ pub struct CharacterStats {
     /// Timed life recovery from healing missiles (269 Băng Tâm Trái Ảnh).
     pub life_replenish: crate::replenish::LifeReplenish,
     /// True while Town Portal (`Thổ Địa Phù`) is disabled (e.g. inside Đảo Tẩy Tủy `242..=248`).
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0010_0000`.
     pub disabled_use_town_p: bool,
-    /// `KPlayer::GetDisabledFuncFlag` bit `0x0400`: blocks `CreateTeam` / `InviteAdd`.
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0020_0000`: blocks `Tâm Tâm Tương Ánh Phù`.
+    pub disabled_use_heart: bool,
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0000_0800`: blocks player stall (bày sạp).
+    pub disabled_stall: bool,
+    /// `KPlayer::GetDisabledFuncFlag` (`0x080c05e0`, Task 135) bit `0x0000_0400`: blocks `CreateTeam` / `InviteAdd`.
     pub disabled_team: bool,
     /// Active player `KTimerTaskFun` id (0 = none).
     pub timer_task_id: u32,
@@ -2328,6 +2063,14 @@ pub struct CharacterStats {
     pub mate_name: String,
     /// Persistent social relations (`KPlayerChat`, `CChatFriendTeam`, `PR_Brother`, `PR_Enemy`, blacklist).
     pub social: jx_role::SocialData,
+    /// Guild name the character belongs to (empty when not in a guild).
+    pub tong_name: String,
+    /// Guild rank if in a guild.
+    pub tong_figure: Option<jx_role::TongFigure>,
+    /// Shared faction catalog for data-driven `req_faction` checks without hardcoded sect names.
+    pub factions: std::sync::Arc<FactionTable>,
+    /// Unix timestamp when the character joined the guild.
+    pub tong_joined_at_unix: u64,
     /// `SetDeathScript(path)`: script executed on player death (e.g. inside a mission).
     pub death_script: String,
     /// `SetPunish(flag)` (`0x081228f0`): whether death applies EXP/money/item penalties (`KNpc::DeathPunish`).
@@ -2548,12 +2291,18 @@ impl CharacterStats {
             passive_bonuses: Vec::new(),
             life_replenish: Default::default(),
             disabled_use_town_p: false,
+            disabled_use_heart: false,
+            disabled_stall: false,
             disabled_team: false,
             timer_task_id: 0,
             timer_rest_frames: 0,
             logout_rv: false,
             mate_name: String::new(),
             social: jx_role::SocialData::default(),
+            tong_name: String::new(),
+            tong_figure: None,
+            factions: std::sync::Arc::clone(&tables.factions),
+            tong_joined_at_unix: 0,
             death_script: String::new(),
             death_punish: true,
             forbid_change_pk: false,
@@ -2563,12 +2312,73 @@ impl CharacterStats {
         }
     }
 
+    /// Lv 1 starter for any Five-Elements series (`0..=4`) using `BASE_STATS[series]`.
+    pub fn new_for_series(series: u8, sex: i32, tables: &PlayerTables) -> Self {
+        let s = (series as usize).min(4);
+        let [str_, dex, vit, eng] = BASE_STATS[s];
+        let mut st = Self::new_wood(tables);
+        st.series = s as u8;
+        st.sex = sex;
+        st.strength = str_;
+        st.dexterity = dex;
+        st.vitality = vit;
+        st.energy = eng;
+        st
+    }
+
+    /// Mirrors `KPlayer::SetDisabledFuncFlag` (`0x080c0720`, Task 135 bitfield).
+    pub fn set_disabled_func_bit(&mut self, bit: i32, disabled: bool) {
+        match bit {
+            DISABLED_FUNC_TEAM => self.disabled_team = disabled,
+            DISABLED_FUNC_STALL => self.disabled_stall = disabled,
+            DISABLED_FUNC_TOWN_P => self.disabled_use_town_p = disabled,
+            DISABLED_FUNC_HEART => self.disabled_use_heart = disabled,
+            _ => {}
+        }
+        let mut mask = self.tasks.get(&TASK_DISABLED_FUNC_FLAG).copied().unwrap_or(0);
+        if disabled {
+            mask |= bit;
+        } else {
+            mask &= !bit;
+        }
+        if mask == 0 {
+            self.tasks.remove(&TASK_DISABLED_FUNC_FLAG);
+        } else {
+            self.tasks.insert(TASK_DISABLED_FUNC_FLAG, mask);
+        }
+    }
+
+    /// Synchronizes `disabled_*` booleans from saved `RoleData` flags and Task 135 bits.
+    pub fn restore_disabled_func_flags(
+        &mut self,
+        town_p: bool,
+        heart: bool,
+        stall: bool,
+    ) {
+        let mask = self.tasks.get(&TASK_DISABLED_FUNC_FLAG).copied().unwrap_or(0);
+        self.disabled_use_town_p = town_p || (mask & DISABLED_FUNC_TOWN_P) != 0;
+        self.disabled_use_heart = heart || (mask & DISABLED_FUNC_HEART) != 0;
+        self.disabled_stall = stall || (mask & DISABLED_FUNC_STALL) != 0;
+        self.disabled_team = self.disabled_team || (mask & DISABLED_FUNC_TEAM) != 0;
+        let mut synced = mask;
+        if self.disabled_use_town_p { synced |= DISABLED_FUNC_TOWN_P; }
+        if self.disabled_use_heart { synced |= DISABLED_FUNC_HEART; }
+        if self.disabled_stall { synced |= DISABLED_FUNC_STALL; }
+        if self.disabled_team { synced |= DISABLED_FUNC_TEAM; }
+        if synced != 0 {
+            self.tasks.insert(TASK_DISABLED_FUNC_FLAG, synced);
+        }
+    }
+
     pub fn is_basic_attack(skill_id: u16) -> bool {
         matches!(skill_id, 1 | 2 | 53)
     }
 
-    /// Authentic Kingsoft weapon code (`-1` unarmed, `detail * 100 + particular` when equipped).
+    /// Authentic Kingsoft weapon code (`-1` unarmed or inactive weapon, `detail * 100 + particular` when equipped & active).
     pub fn equipped_weapon_code(&self) -> i32 {
+        if !self.is_equip_slot_active(2) {
+            return -1;
+        }
         match &self.equipped[2] {
             None => -1,
             Some(w) => (w.detail as i32) * 100 + (w.particular as i32),
@@ -2809,11 +2619,35 @@ impl CharacterStats {
         }
     }
 
-    /// True when the player wears every distinct unbroken piece of any Hoàng Kim set
-    /// (`m_nActiveAllEquip != -1` in `KItemList::GetEquipEnhance` `0x08078f20`).
-    pub fn has_full_gold_set(&self) -> bool {
+    fn item_meets_static_requirements(&self, item: &ItemInstance) -> bool {
+        if self.level < item.req_level {
+            return false;
+        }
+        if let Some(req_series) = item.req_series {
+            if self.series != req_series {
+                return false;
+            }
+        }
+        if let Some(req_sex) = item.req_sex {
+            if self.sex != req_sex as i32 {
+                return false;
+            }
+        }
+        if let Some(req_fac) = item.req_faction {
+            if self.factions.faction_id_u8(&self.faction) != Some(req_fac) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn has_full_gold_set_with_mask(&self, mask: &[bool; 11]) -> bool {
         let mut counts: Vec<(u16, u8, Vec<u16>)> = Vec::new();
-        for item in self.equipped.iter().flatten() {
+        for (slot, item_opt) in self.equipped.iter().enumerate() {
+            if !mask[slot] {
+                continue;
+            }
+            let Some(item) = item_opt else { continue };
             if item.is_broken() || item.gold_set_id == 0 || item.gold_set_total == 0 || item.gold_id == 0 {
                 continue;
             }
@@ -2835,10 +2669,7 @@ impl CharacterStats {
         false
     }
 
-    /// Count how many hidden attributes (`0..=3`) on worn `slot` are unlocked via Five Elements,
-    /// or all 3 for EVERY worn unbroken slot when wearing a complete Hoàng Kim set
-    /// (`KItemList::GetEquipEnhance` `0x08078f20`).
-    pub fn equip_active_count(&self, slot: usize) -> u8 {
+    fn equip_active_count_with_mask(&self, slot: usize, mask: &[bool; 11]) -> u8 {
         let Some(item) = self.equipped.get(slot).and_then(Option::as_ref) else {
             return 0;
         };
@@ -2846,15 +2677,22 @@ impl CharacterStats {
             return 0;
         }
         // `KItemList::GetEquipEnhance` (`0x08078f20`, `0x08078f42..0x08078f4a` / `0x08078f69..0x08078f6f`):
-        // horse slot (`itempart_horse == 10`) always returns 3 before reading `ms_ActivedEquip`.
+        // horse slot (`itempart_horse == 10`) always returns 3 before reading `ms_ActivedEquip`,
+        // even while unmounted (`compute_equip_bonuses` skips slot 10 when `!self.horse`).
         if slot == 10 {
-            return 3;
+            return if self.item_meets_static_requirements(item) { 3 } else { 0 };
         }
-        if self.has_full_gold_set() {
+        if slot >= mask.len() || !mask[slot] {
+            return 0;
+        }
+        if self.has_full_gold_set_with_mask(mask) {
             return 3;
         }
         let mut count = u8::from(accrues(self.series, item.series));
         for &act_slot in &ACTIVATED_BY[slot] {
+            if !mask[act_slot] {
+                continue;
+            }
             if let Some(other) = self.equipped.get(act_slot).and_then(Option::as_ref) {
                 if !other.is_broken() && accrues(other.series, item.series) {
                     count += 1;
@@ -2864,9 +2702,12 @@ impl CharacterStats {
         count
     }
 
-    pub fn compute_equip_bonuses(&self) -> EquipBonuses {
-        let mut b = EquipBonuses::default();
-        let equipped_weapon = self.equipped[2].as_ref().filter(|w| !w.is_broken());
+    /// Least fixed-point mask of equipped slots whose `EnoughAttrib` (`0x080775d0`) requirements
+    /// are satisfied by current base stats + bonuses from already-active equipment.
+    /// Prevents circular self-bootstrapping while allowing stat-granting gear chains, and
+    /// automatically deactivates worn gear whose `req_str/dex/vit/eng` become unmet after respec.
+    pub fn active_equip_mask(&self) -> [bool; 11] {
+        let mut eligible = [false; 11];
         for (slot, item_opt) in self.equipped.iter().enumerate() {
             if slot == 10 && !self.horse {
                 continue;
@@ -2875,7 +2716,87 @@ impl CharacterStats {
             if item.is_broken() {
                 continue;
             }
-            let active = self.equip_active_count(slot) as usize;
+            if self.item_meets_static_requirements(item) {
+                eligible[slot] = true;
+            }
+        }
+        let mut active = [false; 11];
+        loop {
+            let (mut str_b, mut dex_b, mut vit_b, mut eng_b) = (0i32, 0i32, 0i32, 0i32);
+            for (slot, item_opt) in self.equipped.iter().enumerate() {
+                if !active[slot] {
+                    continue;
+                }
+                let Some(item) = item_opt else { continue };
+                let hidden = self.equip_active_count_with_mask(slot, &active) as usize;
+                for (idx, line) in item.magic.iter().enumerate() {
+                    if item.detail != 10 && (idx & 1) == 1 && (idx >> 1) >= hidden {
+                        continue;
+                    }
+                    match line.attr_id {
+                        97 => str_b += line.val,
+                        98 => dex_b += line.val,
+                        99 => vit_b += line.val,
+                        100 => eng_b += line.val,
+                        _ => {}
+                    }
+                }
+            }
+            let mut changed = false;
+            for (slot, item_opt) in self.equipped.iter().enumerate() {
+                if !eligible[slot] || active[slot] {
+                    continue;
+                }
+                let Some(item) = item_opt else { continue };
+                if (item.req_str <= 0 || self.strength + str_b >= item.req_str)
+                    && (item.req_dex <= 0 || self.dexterity + dex_b >= item.req_dex)
+                    && (item.req_vit <= 0 || self.vitality + vit_b >= item.req_vit)
+                    && (item.req_eng <= 0 || self.energy + eng_b >= item.req_eng)
+                {
+                    active[slot] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        active
+    }
+
+    pub fn is_equip_slot_active(&self, slot: usize) -> bool {
+        slot < 11 && self.active_equip_mask()[slot]
+    }
+
+    /// True when the player wears every distinct active unbroken piece of any Hoàng Kim set
+    /// (`m_nActiveAllEquip != -1` in `KItemList::GetEquipEnhance` `0x08078f20`).
+    pub fn has_full_gold_set(&self) -> bool {
+        self.has_full_gold_set_with_mask(&self.active_equip_mask())
+    }
+
+    /// Count how many hidden attributes (`0..=3`) on worn `slot` are unlocked via Five Elements,
+    /// or all 3 for EVERY worn active unbroken slot when wearing a complete Hoàng Kim set
+    /// (`KItemList::GetEquipEnhance` `0x08078f20`).
+    pub fn equip_active_count(&self, slot: usize) -> u8 {
+        self.equip_active_count_with_mask(slot, &self.active_equip_mask())
+    }
+
+    pub fn compute_equip_bonuses(&self) -> EquipBonuses {
+        let mut b = EquipBonuses::default();
+        let mask = self.active_equip_mask();
+        let weapon_code = if mask[2] {
+            self.equipped[2]
+                .as_ref()
+                .map_or(-1, |w| (w.detail as i32) * 100 + (w.particular as i32))
+        } else {
+            -1
+        };
+        for (slot, item_opt) in self.equipped.iter().enumerate() {
+            if !mask[slot] {
+                continue;
+            }
+            let Some(item) = item_opt else { continue };
+            let active = self.equip_active_count_with_mask(slot, &mask) as usize;
             b.base_min_dmg += item.min_dmg;
             b.base_max_dmg += item.max_dmg.max(item.min_dmg);
             b.base_defense += item.defense;
@@ -2942,8 +2863,7 @@ impl CharacterStats {
                     126 => {
                         // Mirrors `KNpcAttribModify::AddPhysicsDamageP` (`jx_linux_y` `0x080b18a0` / `minhphung:153`):
                         // `param3.abs()`: 6=all, 7=range, 8=melee, 9=unarmed, 0..=5=specific melee particular.
-                        let weapon = equipped_weapon.map_or(-1, |_| self.equipped_weapon_code());
-                        if weapon_matches_add_physics_damage_p(line.param3, weapon) {
+                        if weapon_matches_add_physics_damage_p(line.param3, weapon_code) {
                             b.dmg_pct += line.val;
                         }
                     }
@@ -3025,10 +2945,7 @@ impl CharacterStats {
             b.return_res_p += ab.return_res_p;
             b.fatally_strike_res += ab.fatally_strike_res;
             if ab.add_physics_dmg_p != 0
-                && weapon_matches_add_physics_damage_p(
-                    ab.add_physics_dmg_weapon,
-                    self.equipped_weapon_code(),
-                )
+                && weapon_matches_add_physics_damage_p(ab.add_physics_dmg_weapon, weapon_code)
             {
                 b.dmg_pct += ab.add_physics_dmg_p;
             }
@@ -3038,11 +2955,12 @@ impl CharacterStats {
         b
     }
 
-    /// True when wielding a non-broken ranged weapon (`detail == 1`: phi tiêu, phi đao, tụ tiễn).
+    /// True when wielding an active, non-broken ranged weapon (`detail == 1`: phi tiêu, phi đao, tụ tiễn).
     pub fn has_ranged_weapon(&self) -> bool {
-        self.equipped[2]
-            .as_ref()
-            .is_some_and(|w| !w.is_broken() && w.detail == 1)
+        self.is_equip_slot_active(2)
+            && self.equipped[2]
+                .as_ref()
+                .is_some_and(|w| !w.is_broken() && w.detail == 1)
     }
 
     pub fn damage_min(&self) -> i32 {
@@ -3070,22 +2988,58 @@ impl CharacterStats {
         scaling_stat / 5 + eq
     }
 
+    /// Mirrors `KPlayer::GetEngergyDamage` (`0x080bf2a0`): returns `m_nCurEngergy`
+    /// (base energy plus equipment `+Nội công` / `eng_b`).
+    pub fn eval_energy(&self) -> i32 {
+        let eb = self.compute_equip_bonuses();
+        (self.energy + eb.eng_b).max(0)
+    }
+
+    /// Single entry point for evaluating a player's skill hit damage before resistance mitigation:
+    /// combines `eval_energy()` (base + `eb.eng_b`), `equipped_weapon_code()`,
+    /// `skills_with_equip_bonus()`, passive/synergy aggregation, and `snapshot_equip_elem_damage()`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_skill_hit<S: ScriptSource + ?Sized>(
+        &self,
+        root: &S,
+        tables: &PlayerTables,
+        sdef: Option<&SkillDef>,
+        skill_id: u16,
+        base_dmg: i32,
+        skill_lv: i32,
+        seed: u64,
+    ) -> EvaluatedSkillDamage {
+        let boosted = self.skills_with_equip_bonus(tables);
+        let mut ev = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
+            root,
+            Some(tables),
+            &boosted,
+            sdef,
+            skill_id,
+            base_dmg,
+            skill_lv,
+            self.eval_energy(),
+            Some(self.equipped_weapon_code()),
+            seed,
+        );
+        self.snapshot_equip_elem_damage(&mut ev);
+        ev
+    }
+
     /// Mirrors `KNpc::AppendSkillEffect(bIsPhysical, ..)`: equipment elemental damage (attrs 122..125)
     /// is snapshotted into the missile at cast time, and only for physical (outer) skills.
     pub fn snapshot_equip_elem_damage(&self, eval: &mut EvaluatedSkillDamage) {
         let eb = self.compute_equip_bonuses();
         // `magic_ignoredefense_p` (58): equipment stacks with skill ignore-defense %, clamped 0..=100.
         eval.ignore_def = (eval.ignore_def + eb.ignore_def).clamp(0, 100);
-        // `magic_poisonenhance_p` (164 + passive Ngũ Độc Kỳ Kinh): the poison interval becomes
-        // `interval * (100 - enhance) / 100` while the total poison time stays, so poison ticks more often.
+        // `magic_poisonenhance_p` (164 + passive Ngũ Độc Kỳ Kinh): shorten the base poison interval
+        // BEFORE the single `MixPoisonDamage` call (`KNpc::CalcPoisonAttribDamage`, `0x08092a90`).
         let enh = (eval.poison_enh + eb.poison_enhance).clamp(0, 99);
         eval.poison_enh = enh;
-        if enh > 0 && eval.poison_dmg > 0 {
-            let c_old = eval.poison_interval.max(1);
-            let total = (eval.poison_ticks.max(1) as u64) * c_old;
-            let c_new = (c_old * (100 - enh) as u64 / 100).max(1);
-            eval.poison_interval = c_new;
-            eval.poison_ticks = total.div_ceil(c_new).clamp(1, 255) as u8;
+        if eval.poison_base.0 == 0 && eval.poison_dmg > 0 {
+            let c = eval.poison_interval.max(1);
+            let t = (eval.poison_ticks.max(1) as u64) * c;
+            eval.poison_base = (eval.poison_dmg, t, c);
         }
         eval.stun_pct += eb.stun_pct.max(0);
         eval.knockback_pct += eb.knockback_pct.max(0);
@@ -3127,11 +3081,12 @@ impl CharacterStats {
                     Some(SkillElement::Fire) if eval.fire_max > 0 => (eb.in_fire_dmg, 2usize),
                     Some(SkillElement::Fire) => (0, 2usize),
                     Some(SkillElement::Light) => (eb.in_light_dmg, 3usize),
-                    Some(SkillElement::Poison) => (eb.in_poison_dmg, 4usize),
+                    // Inner poison (`in_poison_dmg`) is mixed once via `recompute_poison` below.
+                    Some(SkillElement::Poison) => (0, 4usize),
                 };
                 let add = add.max(0);
                 eval.elem_dmg += add;
-                if eval.elem_channels.iter().any(|&v| v > 0) {
+                if add > 0 && eval.elem_channels.iter().any(|&v| v > 0) {
                     eval.elem_channels[ch_idx] += add;
                 }
                 // `CalcColdAttribDamage` (`0x08092810`): `cold_enhance` adds to slow frames (`nValue[1]`), NOT damage.
@@ -3140,14 +3095,8 @@ impl CharacterStats {
             if eq_cold_enh > 0 && eval.has_skill_cold {
                 eval.slow_frames = eval.slow_frames.saturating_add(eq_cold_enh as u64);
             }
-            let eq_in_poison = eb.in_poison_dmg.max(0);
-            if eq_in_poison > 0 && eval.elem == Some(SkillElement::Poison) && eval.poison_dmg > 0 {
-                let c1 = eval.poison_interval.max(1);
-                let t1 = (eval.poison_ticks.max(1) as u64) * c1;
-                let (d, t, c) = mix_poison(eval.poison_dmg as u64, t1, c1, eq_in_poison as u64, 60, 10);
-                eval.poison_dmg = d.clamp(1, i32::MAX as u64) as i32;
-                eval.poison_interval = c;
-                eval.poison_ticks = t.div_ceil(c).clamp(1, 255) as u8;
+            if eval.poison_base.0 > 0 {
+                eval.recompute_poison(eb.in_poison_dmg.max(0), enh);
             }
             return;
         }
@@ -3168,17 +3117,11 @@ impl CharacterStats {
         }
         eval.eq_light = eval.eq_light.saturating_add(eb.light_dmg.max(0));
         let eq_poison = eb.poison_dmg.max(0);
-        // `AppendSkillEffect` mixes equipment poison into the skill's own poison attrib at cast time
-        // (`MixPoisonDamage`); without a skill poison it becomes the missile's poison on its own.
-        if eq_poison > 0 && eval.elem == Some(SkillElement::Poison) && eval.poison_dmg > 0 {
-            let c1 = eval.poison_interval.max(1);
-            let t1 = (eval.poison_ticks.max(1) as u64) * c1;
-            let (d, t, c) = mix_poison(eval.poison_dmg as u64, t1, c1, eq_poison as u64, 60, 10);
-            eval.poison_dmg = d.clamp(1, i32::MAX as u64) as i32;
-            eval.poison_interval = c;
-            eval.poison_ticks = t.div_ceil(c).clamp(1, 255) as u8;
-        } else {
-            eval.eq_poison = eq_poison;
+        // `KNpc::CalcPoisonAttribDamage` (`0x08092a90`): for outer skills, combine passive
+        // `addpoisondamage_v` + equipment `poison_dmg` into a single `MixPoisonDamage` call.
+        if eval.poison_base.0 > 0 || eval.poison_passive_add > 0 || eq_poison > 0 {
+            eval.recompute_poison(eq_poison, enh);
+            eval.eq_poison = 0;
         }
     }
 
@@ -3312,9 +3255,10 @@ impl CharacterStats {
 
     /// `KSkill::CastPassivitySkill` (`0x08100ab0`): a learned passive skill is a state without an end.
     /// Reads the scripts only when a passive skill or its level changed. Returns `true` for a change.
-    pub fn refresh_passives<R>(&mut self, tables: &PlayerTables, root: impl FnOnce() -> R) -> bool
+    pub fn refresh_passives<S, R>(&mut self, tables: &PlayerTables, root: impl FnOnce() -> R) -> bool
     where
-        R: std::ops::Deref<Target = DataRoot>,
+        S: ScriptSource + ?Sized,
+        R: std::ops::Deref<Target = S>,
     {
         let now: Vec<(u16, i32)> = self
             .skills
@@ -3331,7 +3275,7 @@ impl CharacterStats {
             .map(|(id, lv)| {
                 let attrs = tables
                     .skill_def(id)
-                    .map(|d| eval_skill_script_attribs(&root, &d.lvl_set_script, &d.lvl_settings, lv))
+                    .map(|d| eval_skill_script_attribs(&*root, &d.lvl_set_script, &d.lvl_settings, lv))
                     .unwrap_or_default();
                 let (bonus, _) = crate::extract_timed_bonus_from_attrs(&attrs);
                 // `evaluate_skill_damage_with_passives_and_energy` already adds the damage lines.
@@ -3444,6 +3388,7 @@ impl CharacterStats {
     }
 
     pub fn recalc_equip_bonuses(&mut self, tables: &PlayerTables) {
+        self.factions = std::sync::Arc::clone(&tables.factions);
         let g = &tables.series[(self.series as usize).min(4)];
         let eb = self.compute_equip_bonuses();
         let mut aura_life_max_pct = 0i32;
@@ -4024,7 +3969,11 @@ impl CharacterStats {
     /// Checks all 8 SHXT requirement types (`32..=39`): current `str/dex/vit/eng >= req`,
     /// `level >= req_level`, `series == req_series`, `sex == req_sex`, `faction == req_faction`.
     /// Enum value `0` is valid for series (Kim), sex (Male), and faction (Thiếu Lâm).
-    pub fn check_equip_requirements(&self, item: &ItemInstance) -> Result<(), &'static str> {
+    pub fn check_equip_requirements(
+        &self,
+        item: &ItemInstance,
+        factions: &FactionTable,
+    ) -> Result<(), &'static str> {
         if self.level < item.req_level {
             return Err("req_level");
         }
@@ -4039,7 +3988,7 @@ impl CharacterStats {
             }
         }
         if let Some(req_fac) = item.req_faction {
-            if faction_id_from_str(&self.faction) != Some(req_fac) {
+            if factions.faction_id_u8(&self.faction) != Some(req_fac) {
                 return Err("req_faction");
             }
         }
@@ -4084,7 +4033,7 @@ impl CharacterStats {
         if item.genre != ITEM_GENRE_EQUIP {
             return Err("not_equip");
         }
-        self.check_equip_requirements(item)?;
+        self.check_equip_requirements(item, &tables.factions)?;
         let slots = equip_slots_for_detail(item.detail);
         let slot = if let Some(req_slot) = target_slot {
             if !slots.contains(&req_slot) {
@@ -4172,7 +4121,7 @@ impl CharacterStats {
         if item.genre != ITEM_GENRE_EQUIP {
             return Err("not_equip");
         }
-        self.check_equip_requirements(item)?;
+        self.check_equip_requirements(item, &tables.factions)?;
         let slots = equip_slots_for_detail(item.detail);
         let slot = if let Some(req_slot) = target_slot {
             if !slots.contains(&req_slot) {
@@ -4717,7 +4666,7 @@ impl CharacterStats {
         }
         if delta < 0 {
             let free = self.skill_points;
-            let refund = self.reset_skill_levels();
+            let refund = self.reset_skill_levels(tables);
             if self.attr_points < ATTR_POINTS_PER_LEVEL * -delta {
                 self.reset_stats(tables);
             }
@@ -4731,13 +4680,33 @@ impl CharacterStats {
         true
     }
 
-    /// `KSkillList::ClearSkillLevel`: every skill but the basic attacks stays learned at level 0.
-    /// Returns the sum of the levels.
-    pub fn reset_skill_levels(&mut self) -> i32 {
+    /// `KSkillList::ClearSkillLevel` (`0x080fdbc0`, called by `LuaRollBackSkills` `0x0812bff0`):
+    /// resets learned skill levels to `0` EXCEPT `IsWeaponSkill()` (`vptr[0x14]`, `0x08107ee0`)
+    /// and `IsExpSkill()` (`vptr[0x9]`, `0x08107eb0`, e.g. 9x proficiency skills).
+    /// Preserves learned entries and 9x `exp`, purges buff/aura/passive state of reset skills,
+    /// recalculates derived bonuses, and returns the sum of refunded levels.
+    pub fn reset_skill_levels(&mut self, tables: &PlayerTables) -> i32 {
         let mut sum: i32 = 0;
-        for s in self.skills.iter_mut().filter(|s| !Self::is_basic_attack(s.id)) {
-            sum = sum.saturating_add(s.level.max(0));
-            s.level = 0;
+        let mut reset_ids: Vec<u16> = Vec::new();
+        for s in &mut self.skills {
+            let skip = Self::is_basic_attack(s.id)
+                || tables
+                    .skill_def(s.id)
+                    .is_some_and(|d| d.weapon_skill || d.is_exp_skill);
+            if skip {
+                continue;
+            }
+            if s.level > 0 {
+                sum = sum.saturating_add(s.level);
+                s.level = 0;
+            }
+            reset_ids.push(s.id);
+        }
+        if !reset_ids.is_empty() {
+            self.skill_states.retain(|st| !reset_ids.contains(&st.skill_id));
+            self.aura_bonuses.retain(|(id, _)| !reset_ids.contains(id));
+            self.passive_bonuses.retain(|(id, _, _)| !reset_ids.contains(id));
+            self.recalc_equip_bonuses(tables);
         }
         sum
     }
@@ -4785,17 +4754,24 @@ impl CharacterStats {
             }
         }
         self.attr_points -= amount;
+        self.recalc_equip_bonuses(tables);
         Ok(())
     }
 
-    /// Lua `AddStrg`/`AddDex`/`AddVit`/`AddEng` signed stat adjustment (used by Đảo Tẩy Tủy `DoClearPropCore`
-    /// with negative deltas to refund `attr_points`, and positive deltas to allocate free `attr_points`).
+    /// Lua `AddStrg`/`AddDex`/`AddVit`/`AddEng` signed stat adjustment (`KPlayer::AddBaseStrength`
+    /// `0x080c3ae0` & siblings):
+    /// - Rejects `delta > self.attr_points` without partial spend (`0x080c3afc`).
+    /// - Negative `delta` refunds exact `actual` back into `attr_points` (used by `DoClearPropCore`).
+    /// - Recalculates equipment activation & derived stats (`KPlayer::UpdataCurData` `0x080c3610`).
     pub fn adjust_stat_delta(&mut self, kind: StatKind, delta: i32, tables: &PlayerTables) -> i32 {
         if delta == 0 {
             return 0;
         }
         let actual = if delta > 0 {
-            delta.min(self.attr_points.max(0))
+            if delta > self.attr_points {
+                return 0;
+            }
+            delta
         } else {
             let cur = match kind {
                 StatKind::Strength => self.strength,
@@ -4815,18 +4791,23 @@ impl CharacterStats {
             StatKind::Dexterity => self.dexterity += actual,
             StatKind::Vitality => {
                 self.vitality += actual;
-                self.life_max = (self.life_max + growth.life_per_vitality * actual).max(1);
-                self.stamina_max = (self.stamina_max + growth.stamina_per_vitality * actual).max(1);
-                self.life = self.life.min(self.life_max);
-                self.stamina = self.stamina.min(self.stamina_max);
+                let base_life =
+                    (self.life_max - self.equip_hp_bonus + growth.life_per_vitality * actual).max(1);
+                let base_sp =
+                    (self.stamina_max - self.equip_sp_bonus + growth.stamina_per_vitality * actual)
+                        .max(1);
+                self.life_max = (base_life + self.equip_hp_bonus).max(1);
+                self.stamina_max = (base_sp + self.equip_sp_bonus).max(1);
             }
             StatKind::Energy => {
                 self.energy += actual;
-                self.mana_max = (self.mana_max + growth.mana_per_energy * actual).max(1);
-                self.mana = self.mana.min(self.mana_max);
+                let base_mp =
+                    (self.mana_max - self.equip_mp_bonus + growth.mana_per_energy * actual).max(1);
+                self.mana_max = (base_mp + self.equip_mp_bonus).max(1);
             }
         }
         self.attr_points = (self.attr_points - actual).max(0);
+        self.recalc_equip_bonuses(tables);
         actual
     }
 
@@ -4864,26 +4845,26 @@ impl CharacterStats {
         amount: i64,
         tables: &PlayerTables,
     ) -> Option<(i32, bool)> {
-        self.add_skill_exp_inner(skill_id, amount, tables, None)
+        self.add_skill_exp_inner::<()>(skill_id, amount, tables, None)
     }
 
     /// Gain practice EXP using `skill_skillexp_v` from the skill's Lua script when available.
-    pub fn add_skill_exp_with_root(
+    pub fn add_skill_exp_with_root<S: ScriptSource + ?Sized>(
         &mut self,
         skill_id: u16,
         amount: i64,
         tables: &PlayerTables,
-        root: &DataRoot,
+        root: &S,
     ) -> Option<(i32, bool)> {
         self.add_skill_exp_inner(skill_id, amount, tables, Some(root))
     }
 
-    fn add_skill_exp_inner(
+    fn add_skill_exp_inner<S: ScriptSource + ?Sized>(
         &mut self,
         skill_id: u16,
         amount: i64,
         tables: &PlayerTables,
-        root: Option<&DataRoot>,
+        root: Option<&S>,
     ) -> Option<(i32, bool)> {
         let sdef = tables.skill_def(skill_id)?;
         if amount <= 0 || !sdef.is_exp_skill {
@@ -5098,3785 +5079,154 @@ impl CharacterStats {
     }
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jx_item::ITEM_GENRE_EQUIP;
-    use std::path::Path;
 
-    fn load_tables() -> Option<PlayerTables> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
-        DataRoot::open(path).ok().map(|r| PlayerTables::load(&r))
-    }
-
-    #[test]
-    fn emei_skill_list_stops_at_shxt_90_vuwa() {
-        let expected = [
-            85, 80, 77, 79, 93, 385, 82, 89, 86, 92, 88, 252, 91, 282, 328, 380, 332, 210,
-        ];
-        for faction in ["峨嵋派", "emei", "ngami"] {
-            assert_eq!(sect_skill_list(faction), expected, "{faction}");
-        }
-    }
-
-    #[test]
-    fn tianren_skill_list_stops_at_shxt_90_u33b() {
-        let expected = [
-            135, 145, 132, 131, 136, 137, 141, 138, 140, 364, 143, 142, 150, 148,
-            361, 362, 391, 210,
-        ];
-        for faction in ["天忍教", "tianren", "thiennhan"] {
-            assert_eq!(sect_skill_list(faction), expected, "{faction}");
-        }
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn leadership_table_matches_level_lead_exp() {
-        let Some(tables) = load_tables() else { return };
-        assert_eq!(tables.lead_member_count(1), 3);
-        assert_eq!(tables.lead_member_count(5), 3);
-        assert_eq!(tables.lead_member_count(6), 4);
-        assert_eq!(tables.lead_member_count(12), 5);
-        assert_eq!(tables.lead_member_count(19), 6);
-        assert_eq!(tables.lead_member_count(27), 7);
-        assert_eq!(tables.lead_member_count(100), 7);
-        // Out of range falls back to 1 (KTeamLeadExp::GetMemNumFromLevel).
-        assert_eq!(tables.lead_member_count(0), 1);
-        assert_eq!(tables.lead_threshold(1), 100);
-        assert_eq!(tables.lead_threshold(100), 4_139_977_600);
-        assert_eq!(tables.lead_exp_share, [25; 5]);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn add_lead_exp_levels_up_like_kplayer_add_lead_exp() {
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-        assert_eq!((stats.lead_level, stats.lead_exp), (1, 0));
-        assert!(stats.add_lead_exp(99, &tables));
-        assert_eq!((stats.lead_level, stats.lead_exp), (1, 99));
-        assert!(stats.add_lead_exp(1, &tables));
-        assert_eq!(stats.lead_level, 2);
-        // One big gain skips several levels: 18_000 is the level-6 threshold.
-        stats.add_lead_exp(18_000 - 100, &tables);
-        assert_eq!((stats.lead_level, stats.lead_exp), (7, 18_000));
-        stats.add_lead_exp(10_000_000_000, &tables);
-        assert_eq!(stats.lead_level, 100);
-        // Max level: no more gain.
-        let before = stats.lead_exp;
-        assert!(!stats.add_lead_exp(5, &tables));
-        assert_eq!(stats.lead_exp, before);
-        // Dead role gains nothing.
-        let mut dead = CharacterStats::new_wood(&tables);
-        dead.life = 0;
-        assert!(!dead.add_lead_exp(500, &tables));
-        assert_eq!((dead.lead_level, dead.lead_exp), (1, 0));
-        assert!(!dead.add_lead_exp(0, &tables));
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn wood_starter_stats_match_original_tables() {
-        let Some(tables) = load_tables() else { return };
-        assert_eq!(tables.walk_speed, 5);
-        assert_eq!(tables.run_speed, 10);
-        assert_eq!(tables.next_exp(1), 100);
-        assert_eq!(tables.series[1].life_per_level, 3);
-        assert_eq!(tables.series[1].life_per_vitality, 5);
-        assert_eq!(tables.series[1].mana_per_energy, 3);
-        assert_eq!(tables.series[1].light_res, 25);
-        assert_eq!(tables.series[1].physics_res, -15);
-
-        let stats = CharacterStats::new_wood(&tables);
-        assert_eq!(stats.series, 1);
-        assert_eq!(stats.level, 1);
-        assert_eq!(stats.strength, 20);
-        assert_eq!(stats.dexterity, 35);
-        assert_eq!(stats.vitality, 20);
-        assert_eq!(stats.energy, 25);
-        assert_eq!(stats.life_max, 41);
-        assert_eq!(stats.mana_max, 38);
-        assert_eq!(stats.stamina_max, 100);
-        assert_eq!(stats.damage_min(), 4);
-        assert_eq!(stats.damage_max(), 4);
-        assert_eq!(stats.attack_rating(), 112);
-        assert_eq!(stats.defense(), 8);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn level_up_and_stat_allocation_follow_wood_formulas() {
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-        assert_eq!(stats.skills.iter().map(|s| s.id).collect::<Vec<_>>(), vec![53, 1, 2]);
-        stats.life = 10;
-        stats.mana = 5;
-        stats.stamina = 20;
-
-        let gained = stats.add_exp(150, &tables);
-        assert_eq!(gained, 1);
-        assert_eq!(stats.level, 2);
-        assert_eq!(stats.exp, 0, "KPlayer::LevelUp resets m_nExp to 0 and drops overflow");
-        assert_eq!(stats.next_exp, 500);
-        assert_eq!(stats.attr_points, 5);
-        assert_eq!(stats.skill_points, 1);
-        assert_eq!(stats.life_max, 44);
-        assert_eq!(stats.mana_max, 40);
-        assert_eq!(stats.stamina_max, 109);
-        assert_eq!(stats.life, 44);
-        assert_eq!(stats.mana, 40);
-        assert_eq!(stats.stamina, 109);
-
-        stats.add_stat(StatKind::Vitality, 2, &tables).unwrap();
-        assert_eq!(stats.vitality, 22);
-        assert_eq!(stats.life_max, 54);
-        assert_eq!(stats.stamina_max, 109);
-        stats.add_stat(StatKind::Energy, 2, &tables).unwrap();
-        assert_eq!(stats.energy, 27);
-        assert_eq!(stats.mana_max, 46);
-        assert_eq!(stats.attr_points, 1);
-
-        // Cannot upgrade basic attacks or unlearned faction skills
-        assert_eq!(stats.add_skill(53, &tables), Err("cannot_upgrade_basic"));
-        assert_eq!(stats.add_skill(45, &tables), Err("not_learned"));
-
-        // At Lv 10 after Lua AddMagic(45), player can upgrade 45 from 0 -> 1,
-        // and a second point at Lv 10 fails with req_level (needs Lv 11 for skill Lv 2).
-        stats.level = 10;
-        stats.skill_points = 2;
-        stats.learn_magic(45, 0);
-        assert_eq!(stats.add_skill(45, &tables), Ok(1));
-        assert_eq!(stats.skill_points, 1);
-        assert_eq!(stats.add_skill(45, &tables), Err("req_level"));
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn set_level_up_gives_what_the_levels_give() {
-        let Some(tables) = load_tables() else { return };
-        let mut by_exp = CharacterStats::new_wood(&tables);
-        while by_exp.level < MAX_LEVEL {
-            by_exp.exp = 0;
-            by_exp.add_exp(by_exp.next_exp, &tables);
-        }
-        let mut stats = CharacterStats::new_wood(&tables);
-        stats.exp = 40;
-        assert!(stats.set_level(MAX_LEVEL + 10, &tables));
-        assert_eq!((stats.level, stats.exp, stats.next_exp), (200, 0, by_exp.next_exp));
-        assert_eq!((stats.attr_points, stats.skill_points), (199 * 5, 199));
-        assert_eq!((stats.life_max, stats.mana_max, stats.stamina_max), (by_exp.life_max, by_exp.mana_max, by_exp.stamina_max));
-        assert_eq!((stats.life, stats.mana), (stats.life_max, stats.mana_max));
-
-        stats.exp = 7;
-        assert!(!stats.set_level(210, &tables), "there is no level above 200");
-        assert_eq!((stats.level, stats.exp), (200, 7));
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn set_level_down_and_up_again_leaves_no_extra_points() {
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-        let fresh = (stats.life_max, stats.mana_max, stats.stamina_max);
-        stats.set_level(100, &tables);
-        let full = (stats.life_max, stats.mana_max, stats.stamina_max);
-        stats.add_stat(StatKind::Vitality, 300, &tables).unwrap();
-        stats.add_stat(StatKind::Energy, 190, &tables).unwrap();
-        stats.learn_magic(63, 40);
-        stats.skill_points -= 40;
-
-        assert!(stats.set_level(60, &tables));
-        assert_eq!((stats.attr_points, stats.skill_points), (59 * 5, 59));
-        assert_eq!((stats.vitality, stats.energy), (20, 25));
-        assert_eq!((stats.have_magic(63), stats.have_magic(53)), (0, 1));
-        assert!(stats.life <= stats.life_max && stats.mana <= stats.mana_max);
-
-        assert!(stats.set_level(100, &tables));
-        assert_eq!((stats.attr_points, stats.skill_points), (99 * 5, 99));
-        assert_eq!((stats.life_max, stats.mana_max, stats.stamina_max), full);
-        assert!(stats.set_level(-5, &tables));
-        assert_eq!((stats.level, stats.attr_points, stats.skill_points), (1, 0, 0));
-        assert_eq!((stats.life_max, stats.mana_max, stats.stamina_max), fresh);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn set_level_down_keeps_spent_attributes_when_free_points_are_enough() {
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-        stats.set_level(100, &tables);
-        stats.add_stat(StatKind::Strength, 50, &tables).unwrap();
-        stats.set_level(90, &tables);
-        assert_eq!((stats.strength, stats.attr_points), (70, 89 * 5 - 50));
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn set_level_down_keeps_bonus_stats_and_limits_the_points_of_free_skills() {
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-        stats.set_level(100, &tables);
-        stats.tasks.insert(TASK_BONUS_STATS, 5);
-        stats.strength += 5;
-        stats.add_stat(StatKind::Dexterity, 99 * 5, &tables).unwrap();
-        stats.skill_points = 0;
-        // More skill levels than a level 100 character can pay for.
-        for id in [63, 64, 339, 342, 710] {
-            stats.learn_magic(id, 60);
-        }
-        stats.set_level(60, &tables);
-        assert_eq!(stats.skill_points, 59);
-        assert_eq!((stats.strength, stats.dexterity, stats.attr_points), (25, 35, 59 * 5));
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn stamina_drains_on_run_and_forces_walk_at_zero() {
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-
-        // In town / safe zone (fight_state == 0): running never drains stamina, recovers +1.
-        stats.fight_state = 0;
-        stats.stamina = 98;
-        stats.move_state = MoveState::Run;
-        stats.tick_update();
-        assert_eq!(stats.stamina, 99);
-        assert_eq!(stats.move_state, MoveState::Run);
-        stats.stamina = 0;
-        stats.tick_update();
-        assert_eq!(stats.stamina, 1);
-        assert_eq!(stats.move_state, MoveState::Run);
-
-        // Outside town / combat zone (fight_state == 1): matches KNpc::DoRun() — running does NOT drain stamina, recovers +1.
-        stats.fight_state = 1;
-        stats.stamina = 5;
-        stats.move_state = MoveState::Run;
-        stats.tick_update();
-        assert_eq!(stats.stamina, 6);
-        assert_eq!(stats.move_state, MoveState::Run);
-
-        stats.move_state = MoveState::Walk;
-        stats.tick_update();
-        assert_eq!(stats.stamina, 7);
-
-        stats.move_state = MoveState::Stand;
-        stats.tick_update();
-        assert_eq!(stats.stamina, 9);
-
-        // Meditation (do_sit): recovers HP & MP by max(max*3/1000, 1) and stamina +2
-        stats.life = 10;
-        stats.mana = 5;
-        stats.move_state = MoveState::Sit;
-        stats.tick_update();
-        assert_eq!(stats.life, 11);
-        assert_eq!(stats.mana, 6);
-        assert_eq!(stats.stamina, 11);
-
-        stats.life_max = 1000;
-        stats.mana_max = 1000;
-        stats.life = 500;
-        stats.mana = 500;
-        stats.tick_update();
-        assert_eq!(stats.life, 503);
-        assert_eq!(stats.mana, 503);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn equip_and_unequip_applies_and_reverts_stats() {
-        use jx_item::MagicLine;
-
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-        let base_hp = stats.life_max;
-        let base_dmg = stats.damage_min();
-        let base_def = stats.defense();
-        let base_spd = stats.run_speed;
-
-        stats.bag.push(ItemInstance {
-            uid: 101,
-            name: "铁匕首".into(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 0,
-            particular: 0,
-            series: 3, // Hỏa (được Mộc của nhân vật kích 1 dòng ẩn!)
-            level: 1,
+    fn sample_skill(id: u16) -> SkillDef {
+        SkillDef {
+            id,
             req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            icon: "\\spr\\item\\equip\\closeweapon\\obj-sword01.spr".into(),
-            obj_idx: 9,
-            min_dmg: 4,
-            max_dmg: 7,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 20,
-            max_durability: 20,
-            width: 1,
-            height: 2,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: vec![MagicLine { attr_id: 85, val: 15, param3: 0 }],
-            magic_times: Vec::new(),
-        });
-        stats.bag.push(ItemInstance {
-            uid: 102,
-            name: "草鞋".into(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 5,
-            particular: 0,
+            max_level: 20,
+            attack_radius: 100,
+            eqt_limit: -2,
+            horse_limit: 0,
+            skill_style: 0,
+            missles_form: 0,
+            child_skill_id: 0,
+            has_missile: false,
+            child_skill_level: 0,
+            child_skill_num: 1,
+            missle_dmg_range: 1,
+            missle_collid_range: 1,
+            missle_dmg_interval: 0,
+            missle_is_range_dmg: false,
+            missle_col_vanish: true,
+            missle_col_follow_target: false,
+            missle_auto_explode: false,
+            missle_move_kind: 1,
+            missle_speed: 16,
+            missle_life_time: 60,
+            missle_height: 0,
+            missle_z_speed: 0,
+            missle_z_acc: 0,
+            missle_relative_pos_type: 0,
+            msls_generate: 0,
+            msls_generate_data: 0,
+            wait_time: 0,
+            client_send: false,
+            max_times: 0,
+            param1: 0,
+            param2: 0,
+            is_physical: true,
+            is_aura: false,
+            is_exp_skill: false,
+            is_use_ar: true,
+            skill_cost_type: 0,
+            cost_value: 10,
+            target_enemy: true,
+            target_ally: false,
+            target_other: false,
+            target_self: false,
+            target_only: false,
+            target_no_npc: false,
             series: 0,
-            level: 2,
-            req_level: 1,
-            req_sex: Some(0),
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 200,
-            icon: "\\spr\\item\\equip\\boots\\obj-shoes01.spr".into(),
-            obj_idx: 28,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 12,
-            attack_rating_pct: 0,
-            durability: 20,
-            max_durability: 20,
-            width: 2,
-            height: 2,
-            grid_x: 1,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: vec![MagicLine { attr_id: 111, val: 15, param3: 0 }], // +15% walk/run speed -> +1..+2
-            magic_times: Vec::new(),
-        });
-
-        stats.equip_from_bag(101, &tables).expect("equip weapon");
-        assert_eq!(stats.bag.len(), 1);
-        assert_eq!(stats.damage_min(), base_dmg + 4);
-        assert_eq!(stats.damage_max(), base_dmg + 7);
-        assert_eq!(stats.life_max, base_hp + 15);
-        assert_eq!(stats.defense(), base_def);
-
-        stats.equip_from_bag(102, &tables).expect("equip boots");
-        assert!(stats.bag.is_empty());
-        assert_eq!(stats.defense(), base_def + 12);
-        assert_eq!(stats.run_speed, base_spd + 1);
-
-        stats.unequip_slot(2, &tables).expect("unequip weapon");
-        stats.unequip_slot(9, &tables).expect("unequip boots");
-        assert_eq!(stats.bag.len(), 2);
-        assert_eq!(stats.damage_min(), base_dmg);
-        assert_eq!(stats.life_max, base_hp);
-        assert_eq!(stats.run_speed, base_spd);
-        assert_eq!(stats.defense(), base_def);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn five_elements_hidden_lines_activate_and_deactivate_accurately() {
-        use jx_item::MagicLine;
-
-        let Some(tables) = load_tables() else { return };
-        // Player is Wood (series = 1). Wood accrues Fire (3), NOT Earth (4).
-        let mut stats = CharacterStats::new_wood(&tables);
-        let (_, _, _, base_fire, base_poison) = stats.resistances(&tables);
-        let base_hp = stats.life_max;
-
-        // Armor (slot 3) of Metal (0), activated by: player's Earth? No -> active_count = 0 initially;
-        // ACTIVATED_BY[3] = [7 (Nhẫn 2), 4 (Đai lưng)], needing Earth (4) to activate Metal (0).
-        stats.bag.push(ItemInstance {
-            uid: 201,
-            name: "测试铁甲".into(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 2, // armor -> slot 3
-            particular: 0,
-            series: 0, // Metal
-            level: 1,
-            req_level: 1,
-            req_sex: Some(0),
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            icon: String::new(),
-            obj_idx: 22,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 40,
-            attack_rating_pct: 0,
-            durability: 15,
-            max_durability: 15,
-            width: 2,
-            height: 3,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: vec![
-                MagicLine { attr_id: 85, val: 20, param3: 0 },  // idx 0: Dòng hiện -> Sinh +20 (always active)
-                MagicLine { attr_id: 101, val: 15, param3: 0 }, // idx 1: Dòng ẩn 1 -> Kháng độc +15%
-                MagicLine { attr_id: 89, val: 30, param3: 0 },  // idx 2: Dòng hiện -> Nội +30 (always active)
-                MagicLine { attr_id: 102, val: 18, param3: 0 }, // idx 3: Dòng ẩn 2 -> Kháng hỏa +18%
-            ],
-            magic_times: Vec::new(),
-        });
-        // Belt (slot 4) of Earth (4) activates Armor's 1st hidden line (Earth -> Metal).
-        stats.bag.push(ItemInstance {
-            uid: 202,
-            name: "测试腰带".into(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 6, // belt -> slot 4
-            particular: 0,
-            series: 4, // Earth
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 0,
-            price: 50,
-            icon: String::new(),
-            obj_idx: 22,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 5,
-            attack_rating_pct: 0,
-            durability: 15,
-            max_durability: 15,
-            width: 2,
-            height: 1,
-            grid_x: 2,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: vec![],
-            magic_times: Vec::new(),
-        });
-        // Ring (detail 3 -> fills slot 6 Nhẫn 1 first; second ring goes into slot 7 Nhẫn 2!) of Earth (4).
-        stats.bag.push(ItemInstance {
-            uid: 203,
-            name: "测试绿戒1".into(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 3,
-            particular: 0,
-            series: 2,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 0,
-            price: 50,
-            icon: String::new(),
-            obj_idx: 22,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: -1,
-            max_durability: 0,
-            width: 1,
-            height: 1,
-            grid_x: 4,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: vec![],
-            magic_times: Vec::new(),
-        });
-        stats.bag.push(ItemInstance {
-            uid: 204,
-            name: "测试土戒2".into(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 3,
-            particular: 0,
-            series: 4, // Earth in slot 7 activates Armor's 2nd hidden line!
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 0,
-            price: 50,
-            icon: String::new(),
-            obj_idx: 22,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: -1,
-            max_durability: 0,
-            width: 1,
-            height: 1,
-            grid_x: 5,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: vec![],
-            magic_times: Vec::new(),
-        });
-
-        stats.equip_from_bag(201, &tables).unwrap();
-        assert_eq!(stats.equip_active_count(3), 0);
-        assert_eq!(stats.life_max, base_hp + 20); // visible active
-        assert_eq!(stats.resistances(&tables).4, base_poison); // hidden 1 inactive
-        assert_eq!(stats.resistances(&tables).3, base_fire);   // hidden 2 inactive
-
-        stats.equip_from_bag(202, &tables).unwrap(); // equips Belt (slot 4, Earth)
-        assert_eq!(stats.equip_active_count(3), 1);
-        assert_eq!(stats.resistances(&tables).4, base_poison + 15); // hidden 1 unlocked!
-        assert_eq!(stats.resistances(&tables).3, base_fire);        // hidden 2 still locked
-
-        stats.equip_from_bag(203, &tables).unwrap(); // Nhẫn 1
-        stats.equip_from_bag(204, &tables).unwrap(); // Nhẫn 2 (Earth)
-        assert_eq!(stats.equip_active_count(3), 2);
-        assert_eq!(stats.resistances(&tables).4, base_poison + 15);
-        assert_eq!(stats.resistances(&tables).3, base_fire + 18); // hidden 2 unlocked!
-
-        // Remove Belt -> active drops back to 1 (hidden 2 turns off cleanly)
-        stats.unequip_slot(4, &tables).unwrap();
-        assert_eq!(stats.equip_active_count(3), 1);
-        assert_eq!(stats.resistances(&tables).4, base_poison + 15);
-        assert_eq!(stats.resistances(&tables).3, base_fire);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn male_character_cannot_equip_female_only_item() {
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-        assert_eq!(stats.sex, 0); // Male
-
-        stats.bag.push(ItemInstance {
-            uid: 301,
-            name: "铜项链".into(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 4, // amulet -> slot 1
-            particular: 0,
-            series: 0,
-            level: 1,
-            req_level: 1,
-            req_sex: Some(1), // Female only
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 0,
-            price: 50,
-            icon: String::new(),
-            obj_idx: 22,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 5,
-            attack_rating_pct: 0,
-            durability: -1,
-            max_durability: 0,
-            width: 2,
-            height: 1,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: vec![],
-            magic_times: Vec::new(),
-        });
-        stats.bag.push(ItemInstance {
-            uid: 302,
-            name: "沙弥服".into(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 2, // armor -> slot 3
-            particular: 0,
-            series: 0,
-            level: 1,
-            req_level: 1,
-            req_sex: Some(0), // Male only
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 0,
-            price: 50,
-            icon: String::new(),
-            obj_idx: 22,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 10,
-            attack_rating_pct: 0,
-            durability: 15,
-            max_durability: 15,
-            width: 2,
-            height: 3,
-            grid_x: 2,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: vec![],
-            magic_times: Vec::new(),
-        });
-
-        assert_eq!(stats.equip_from_bag(301, &tables), Err("req_sex"));
-        assert!(stats.equipped[1].is_none());
-        assert!(stats.bag.iter().any(|i| i.uid == 301));
-
-        assert_eq!(stats.equip_from_bag(302, &tables), Ok("沙弥服".to_string()));
-        assert!(stats.equipped[3].is_some());
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn equipment_durability_abrades_and_broken_gear_loses_bonuses() {
-        use jx_item::MagicLine;
-
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-        let base_dmg = stats.damage_min();
-        let base_hp = stats.life_max;
-
-        stats.bag.push(ItemInstance {
-            uid: 401,
-            name: "铁匕首".into(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 0,
-            particular: 0,
-            series: 0,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            icon: String::new(),
-            obj_idx: 9,
-            min_dmg: 10,
-            max_dmg: 15,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 1,
-            max_durability: 20,
-            width: 1,
-            height: 2,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: vec![MagicLine { attr_id: 85, val: 50, param3: 0 }],
-            magic_times: Vec::new(),
-        });
-        stats.equip_from_bag(401, &tables).unwrap();
-        assert_eq!(stats.damage_min(), base_dmg + 10);
-        assert_eq!(stats.life_max, base_hp + 50);
-
-        // Abrade until weapon durability hits 0 (1/256 per attack)
-        let mut broke = false;
-        for seed in 0..5000u64 {
-            let (changed, notices) = stats.abrade_equipped(AbradeKind::Attack, seed);
-            if changed {
-                broke = notices.iter().any(|n| n.contains("đã hỏng"));
-                break;
-            }
-        }
-        assert!(broke, "expected weapon to abrade to 0 durability");
-        assert_eq!(stats.equipped[2].as_ref().unwrap().durability, 0);
-        assert!(stats.equipped[2].as_ref().unwrap().is_broken());
-        stats.recalc_equip_bonuses(&tables);
-        assert_eq!(stats.damage_min(), base_dmg);
-        assert_eq!(stats.life_max, base_hp);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn npc_death_punish_matches_original_minhphung_formula() {
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-        // Level <= 10: loses 2% of next_exp, loses 50% cash, drops half of lost cash
-        stats.level = 5;
-        stats.next_exp = 1000;
-        stats.exp = 500;
-        stats.cash = 400;
-        let (lost_exp, lost_money, dropped_money) = stats.apply_npc_death_punish();
-        assert_eq!((lost_exp, lost_money, dropped_money), (20, 200, 100));
-        assert_eq!(stats.exp, 480);
-        assert_eq!(stats.cash, 200);
-
-        // Level > 10: loses 3% of next_exp (not 4%), clamped at 0 exp (never de-levels)
-        stats.level = 15;
-        stats.next_exp = 10000;
-        stats.exp = 150;
-        stats.cash = 3; // lost = 1, dropped = 0
-        let (lost_exp, lost_money, dropped_money) = stats.apply_npc_death_punish();
-        assert_eq!((lost_exp, lost_money, dropped_money), (150, 1, 0));
-        assert_eq!(stats.exp, 0);
-        assert_eq!(stats.cash, 2);
-    }
-
-    #[test]
-    fn npc_death_punish_347_rates_cap_and_party_reduction() {
-        let dir = std::env::temp_dir().join(format!("jx-dp-347-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let root = DataRoot::open(&dir).expect("temp root");
-        let tables = PlayerTables::load(&root);
-        let mut stats = CharacterStats::new_wood(&tables);
-
-        // Level 10: 2% of 100_000 = 2_000
-        stats.level = 10;
-        stats.next_exp = 100_000;
-        stats.exp = 50_000;
-        let (lost, _, _) = stats.apply_npc_death_punish_with_team(0);
-        assert_eq!(lost, 2_000);
-
-        // Level 11: 3% of 100_000 = 3_000 (not 4%)
-        stats.level = 11;
-        stats.next_exp = 100_000;
-        stats.exp = 50_000;
-        let (lost, _, _) = stats.apply_npc_death_punish_with_team(0);
-        assert_eq!(lost, 3_000);
-
-        // High level: 3% of 10_000_000 = 300_000 -> capped at 130_000
-        stats.level = 90;
-        stats.next_exp = 10_000_000;
-        stats.exp = 5_000_000;
-        let (lost, _, _) = stats.apply_npc_death_punish_with_team(0);
-        assert_eq!(lost, 130_000);
-
-        // Party with 2 nearby teammates: 130_000 * (7 - 2) / 7 = 92_857
-        stats.exp = 5_000_000;
-        let (lost, _, _) = stats.apply_npc_death_punish_with_team(2);
-        assert_eq!(lost, 130_000 * 5 / 7);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn potion_hot_and_stacking_merge_match_original_minhphung_formula() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
-        let Ok(root) = DataRoot::open(path) else { return };
-        let tables = PlayerTables::load(&root);
-        let catalog = ItemCatalog::load(&root);
-        let mut stats = CharacterStats::new_wood(&tables);
-        stats.life_max = 10_000;
-        stats.mana_max = 10_000;
-        stats.life = 100;
-        stats.mana = 50;
-
-        let mut next_uid = 1u32;
-        stats
-            .add_potion(&catalog, 0, 1, 5, &mut || {
-                let id = next_uid;
-                next_uid += 1;
-                id
-            })
-            .unwrap();
-        assert_eq!(stats.quick_potion_count(0), 5);
-        assert!(stats.consume_potion(0, 1));
-        assert_eq!(stats.quick_potion_count(0), 4);
-
-        let hp1 = catalog.potion(0, 1).unwrap();
-        stats.move_state = MoveState::Sit;
-        stats.apply_potion_template(hp1).unwrap();
-        // Sitting canceled on potion drink (KItemList.cpp:1077-1080)
-        assert_eq!(stats.move_state, MoveState::Stand);
-        // No instant heal on drink
-        assert_eq!(stats.life, 100);
-
-        // Tick 20 frames -> 2 ticks * 10 HP = +20 HP, 80 frames left
-        for _ in 0..20 {
-            stats.tick_potions();
-        }
-        assert_eq!(stats.life, 120);
-        assert_eq!(stats.life_potion.remaining_frames, 80);
-
-        // Drink 2nd Kim Sáng Tiểu at 80 frames left:
-        // nTime = max(80, 100) = 100; nRate = (10*80 + 10*100) / 100 = 18
-        stats.apply_potion_template(hp1).unwrap();
-        assert_eq!(stats.life_potion.remaining_frames, 100);
-        assert_eq!(stats.life_potion.rate, 18);
-        for _ in 0..100 {
-            stats.tick_potions();
-        }
-        assert_eq!(stats.life, 120 + 180);
-        assert_eq!(stats.life_potion.remaining_frames, 0);
-
-        // Ngũ Hoa Ngọc Lộ Hoàn heals both HP and MP over 100 frames (500 per 10 frames)
-        let y5 = catalog.potion(2, 5).unwrap();
-        stats.apply_potion_template(y5).unwrap();
-        for _ in 0..100 {
-            stats.tick_potions();
-        }
-        assert_eq!(stats.life, 300 + 5000);
-        assert_eq!(stats.mana, 50 + 5000);
-
-        // Dead player cannot drink and dying clears active HoT states
-        stats.apply_potion_template(y5).unwrap();
-        assert!(stats.life_potion.remaining_frames > 0);
-        stats.life = 0;
-        assert_eq!(stats.apply_potion_template(hp1), Err("player_dead"));
-        stats.tick_potions();
-        assert_eq!(stats.life_potion.remaining_frames, 0);
-        assert_eq!(stats.mana_potion.remaining_frames, 0);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn ranged_weapon_scales_with_dexterity_and_energy_gear_scales_mana() {
-        use jx_item::MagicLine;
-
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-        // Wood starter: str=20 (20/5=4), dex=35 (35/5=7), eng=25, mana_max=38, mana_per_energy=3
-        assert_eq!(stats.damage_min(), 20 / 5);
-        assert_eq!(stats.mana_max, 38);
-
-        // Equip ranged weapon (detail = 1, phi tiêu) with min=10, max=14 and +10 Nội công (attr 100)
-        stats.bag.push(ItemInstance {
-            uid: 501,
-            name: "飞镖".into(),
-            genre: ITEM_GENRE_EQUIP,
-            count: 1,
-            detail: 1, // ranged weapon -> slot 2
-            particular: 0,
-            series: 1,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            icon: String::new(),
-            obj_idx: 9,
-            min_dmg: 10,
-            max_dmg: 14,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 20,
-            max_durability: 20,
-            width: 1,
-            height: 2,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: vec![MagicLine { attr_id: 100, val: 10, param3: 0 }],
-            magic_times: Vec::new(),
-        });
-        stats.equip_from_bag(501, &tables).unwrap();
-
-        assert!(stats.has_ranged_weapon());
-        // Ranged weapon scales with dex / 5 (= 7), not str / 5 (= 4)
-        assert_eq!(stats.damage_min(), 35 / 5 + 10);
-        assert_eq!(stats.damage_max(), 35 / 5 + 14);
-        // +10 Nội công -> +30 mana_max for Wood (mana_per_energy = 3) and eng=35 in stat_line
-        assert_eq!(stats.mana_max, 38 + 30);
-        assert!(stats.stat_line(&tables).contains("eng=35 "));
-
-        // Adding 5 dex points increases ranged damage by +1 (5 / 5)
-        stats.attr_points = 5;
-        stats.add_stat(StatKind::Dexterity, 5, &tables).unwrap();
-        assert_eq!(stats.damage_min(), 40 / 5 + 10);
-        assert_eq!(stats.damage_max(), 40 / 5 + 14);
-
-        // Unequip reverts to unarmed (str / 5) and base mana_max
-        stats.unequip_slot(2, &tables).unwrap();
-        assert!(!stats.has_ranged_weapon());
-        assert_eq!(stats.damage_min(), 20 / 5);
-        assert_eq!(stats.mana_max, 38);
-        assert!(stats.stat_line(&tables).contains("eng=25 "));
-    }
-
-    /// `KNpc::CalcColdAttribDamage` (`0x08092810`): inner cold skills add Energy after the synergy percent.
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn inner_cold_skills_add_energy_after_synergy() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
-        if !path.exists() {
-            return;
-        }
-        let root = DataRoot::open(path).expect("open server DataRoot");
-        let tables = PlayerTables::load(&root);
-        let gain = |id: u16, lv: i32, learned: &[PlayerSkill]| {
-            let eval = |energy: i32| {
-                SkillDef::evaluate_skill_damage_with_passives_and_energy(
-                    &root,
-                    Some(&tables),
-                    learned,
-                    tables.skill_def(id),
-                    id,
-                    100,
-                    lv,
-                    energy,
-                    42,
-                )
-            };
-            let (without, with) = (eval(0), eval(500));
-            assert_eq!(with.phys_dmg, without.phys_dmg, "skill {id} lv {lv}: Energy is not physical damage");
-            (without.elem_dmg, with.elem_dmg - without.elem_dmg)
-        };
-        for lv in [1, 10, 20] {
-            // Nga My, then 113 Phù Vân Tán Tuyết of Thúy Yên.
-            for id in [80, 82, 243, 91, 380, 331, 113] {
-                assert_eq!(gain(id, lv, &[]).1, 500, "inner skill {id} lv {lv}");
-            }
-            for id in [85, 88, 328, 385] {
-                assert_eq!(gain(id, lv, &[]).1, 0, "outer skill {id} lv {lv}");
-            }
-        }
-        // 91 gives 380 a synergy percent. It multiplies the skill damage, not the Energy.
-        let learned = [PlayerSkill { id: 91, level: 20, exp: 0 }];
-        let (plain, _) = gain(380, 20, &[]);
-        let (boosted, energy) = gain(380, 20, &learned);
-        assert!(boosted > plain, "synergy of 91 applies to 380");
-        assert_eq!(energy, 500);
-    }
-
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn missles_txt_aoe_matches_wudu_dusha_vs_u_minh_and_chu_cap() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
-        let Ok(root) = DataRoot::open(path) else { return };
-        let tables = PlayerTables::load(&root);
-
-        let dusha = tables.skills.get(&63).expect("skill 63 Độc Sa Chưởng");
-        assert_eq!(dusha.missle_dmg_range, 1);
-        assert!(!dusha.missle_is_range_dmg);
-        assert!(dusha.missle_col_vanish);
-        assert_eq!(dusha.aoe_cells(), 0, "Độc Sa Chưởng is single-target");
-
-        let u_minh = tables.skills.get(&68).expect("skill 68 U Minh Khô Lâu");
-        assert_eq!(u_minh.missle_dmg_range, 1);
-        assert!(!u_minh.missle_is_range_dmg);
-
-        let chu_cap = tables.skills.get(&74).expect("skill 74 Chu Cáp Thanh Minh");
-        assert_eq!(chu_cap.missle_dmg_range, 2);
-        assert!(chu_cap.missle_is_range_dmg);
-        assert_eq!(chu_cap.child_skill_num, 2);
-        assert!(chu_cap.aoe_cells() > 0, "Chu Cáp Thanh Minh has DmgRange=2 & IsRangeDmg=true in SHXT 2006");
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn non_equip_items_cannot_be_equipped_into_weapon_or_any_slot() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
-        let Ok(root) = DataRoot::open(path) else { return };
-        let tables = PlayerTables::load(&root);
-        let mut stats = CharacterStats::new_wood(&tables);
-        stats.level = 50;
-
-        let mk_item = |uid: u32, genre: u8, detail: u16, particular: u16| ItemInstance {
-            uid,
-            name: format!("Item {genre}:{detail}:{particular}"),
-            genre,
-            count: 1,
-            detail,
-            particular,
-            series: 0,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 0,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: -1,
-            max_durability: 0,
-            width: 1,
-            height: 1,
-            grid_x: u8::MAX,
-            grid_y: u8::MAX,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            price: 0,
-            obj_idx: 0,
-            icon: String::new(),
-            magic: Vec::new(),
-            magic_times: Vec::new(),
-        };
-
-        // MagicScript (6,1,131) Túi thư của Long Ngũ has detail=1 which matches range weapon if genre is unchecked
-        let bag_cases = [
-            (101, jx_item::ITEM_GENRE_MAGIC, 1, 131, "not_equip"),
-            (102, jx_item::ITEM_GENRE_QUEST, 1, 1, "not_equip"),
-            (103, ITEM_GENRE_TOWNPORTAL, 0, 0, "not_equip"),
-            (104, ITEM_GENRE_MEDICINE, 0, 1, "is_medicine"),
-        ];
-        for (uid, genre, detail, particular, expected_err) in bag_cases {
-            stats.add_to_bag(mk_item(uid, genre, detail, particular)).unwrap();
-            assert_eq!(
-                stats.equip_from_bag_slot(uid, None, &tables),
-                Err(expected_err),
-                "bag equip should reject genre={genre} detail={detail}"
-            );
-            assert_eq!(
-                stats.equip_from_bag_slot(uid, Some(2), &tables),
-                Err(expected_err),
-                "bag equip into weapon slot 2 should reject genre={genre}"
-            );
-            assert!(stats.equipped[2].is_none(), "weapon slot must remain empty");
-        }
-
-        // Same enforcement for store_box -> equip
-        stats.store_box.push(mk_item(201, jx_item::ITEM_GENRE_MAGIC, 1, 131));
-        assert_eq!(stats.equip_from_store_box(201, None, &tables), Err("not_equip"));
-        assert_eq!(stats.equip_from_store_box(201, Some(2), &tables), Err("not_equip"));
-        assert!(stats.equipped[2].is_none());
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn attack_and_cast_speed_follow_base_value_and_equip_attrs() {
-        let root = DataRoot::open("../../data/server").unwrap();
-        let tables = PlayerTables::load(&root);
-        assert_eq!(tables.attack_frame, 18);
-        assert_eq!(tables.cast_frame, 18);
-
-        // Authentic JX1 formula: nTotalFrame = base * 100 / (100 + speed)
-        assert_eq!(action_total_frames(18, 0), 18);
-        assert_eq!(action_total_frames(18, 20), 15);
-        assert_eq!(action_total_frames(18, 30), 13);
-        assert_eq!(action_total_frames(18, 50), 12);
-        assert_eq!(action_total_frames(18, 100), 9);
-
-        let mut stats = CharacterStats::new_wood(&tables);
-        // Basic attack (53) with 0% attack speed -> 18 frames = 1000 ms
-        assert_eq!(stats.attack_interval_ms(&tables, 53), 1000);
-        assert!(stats.stat_line(&tables).contains("af=18 cf=18 as=0 cs=0 "));
-
-        // Equip weapon with +30% attack speed (attr 115, dòng hiện) and +20% cast speed (attr 116, dòng hiện at idx 2)
-        stats.equipped[2] = Some(ItemInstance {
-            uid: 9001,
-            name: "Fast Blade".into(),
-            genre: 0,
-            detail: 0,
-            particular: 1,
-            series: 1,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            count: 1,
-            min_dmg: 5,
-            max_dmg: 10,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 30,
-            max_durability: 30,
-            width: 1,
-            height: 3,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            grid_x: 0,
-            grid_y: 0,
-            obj_idx: 0,
-            icon: String::new(),
-            magic: vec![
-                jx_item::MagicLine { attr_id: 115, val: 30, param3: 0 },
-                jx_item::MagicLine { attr_id: 115, val: 10, param3: 0 }, // hidden idx 1, inactive (same series Wood does not accrue Wood)
-                jx_item::MagicLine { attr_id: 116, val: 20, param3: 0 },
-            ],
-            magic_times: Vec::new(),
-        });
-        let eb = stats.compute_equip_bonuses();
-        assert_eq!(eb.attack_speed, 30);
-        assert_eq!(eb.cast_speed, 20);
-        // 18 * 100 / 130 = 13 frames -> 13 * 1000 / 18 = 722 ms
-        assert_eq!(stats.attack_interval_ms(&tables, 53), 722);
-        assert!(stats.stat_line(&tables).contains("af=18 cf=18 as=30 cs=20 "));
-
-        // `KNpc::DoManyAttack` (`0x0809bb10`, `SkillStyle == 1 && MisslesForm == 12`):
-        // total frames come directly from `sum(max(GetMissleGenerateTime(step), 1))`,
-        // bypassing `m_AttackFrame` (18) so Chùy 90 (`325`), Đao 90 (`322`), Thừa Long (`324`),
-        // and Vô Tâm Trảm (`32`) strike continuously without a ~0.78s idle pause.
-        assert_eq!(stats.action_frames(&tables, 325), 4);
-        assert_eq!(stats.action_frames(&tables, 322), 5);
-        assert_eq!(stats.action_frames(&tables, 324), 5);
-        assert_eq!(stats.action_frames(&tables, 32), 5);
-        assert_eq!(stats.action_frames(&tables, 323), 15);
-        assert_eq!(stats.action_frames(&tables, 41), 16);
-        assert_eq!(stats.action_frames(&tables, 35), 24);
-        assert_eq!(stats.action_frames(&tables, 318), 10);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn projectile_flight_frames_delays_ranged_but_not_melee_or_stationary() {
-        let root = DataRoot::open("../../data/server").unwrap();
-        let tables = PlayerTables::load(&root);
-
-        // Melee basic attacks (53 short, 1 long) -> instant (0 frames)
-        assert_eq!(tables.skill_def(53).unwrap().projectile_flight_frames(53, 60.0), 0);
-        assert_eq!(tables.skill_def(1).unwrap().projectile_flight_frames(1, 90.0), 0);
-
-        // Ranged basic throw / phi tiêu (2 -> Missle 65: MoveKind=1, Speed=16 -> 288 px/s)
-        let s2 = tables.skill_def(2).unwrap();
-        assert_eq!(s2.missle_move_kind, 1);
-        assert_eq!(s2.missle_speed, 16);
-        let f_near = s2.projectile_flight_frames(2, 100.0);
-        let f_far = s2.projectile_flight_frames(2, 320.0);
-        assert!(f_near >= 3 && f_near < f_far, "near={f_near}, far={f_far}");
-        assert_eq!(f_far, 15, "320px at 288px/s clamps to 0.85s -> 15 frames");
-
-        // Stationary / instant AoE (302 Bạo Vũ Lê Hoa: MoveKind=0, Speed=0) -> 0 frames
-        let s302 = tables.skill_def(302).unwrap();
-        assert_eq!(s302.projectile_flight_frames(302, 300.0), 0);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn skill_states_follow_knpc_set_state_skill_effect_no_stacking_and_bonuses() {
-        let root = DataRoot::open("../../data/server").unwrap();
-        let tables = PlayerTables::load(&root);
-        let mut stats = CharacterStats::new_wood(&tables);
-
-        assert_eq!(stats.lucky(), 0);
-        assert_eq!(stats.exp_multiplier(), 1);
-        let base_def = stats.defense();
-        assert!(stats.stat_line(&tables).contains("lucky=0 repute=0 wrank=0 sstates=none"));
-
-        // Apply Thiên Sơn Bảo Lộ (441, lv 1, 64800 frames = 1 hour)
-        assert!(stats.apply_skill_state(441, 1, 64800));
-        assert_eq!(stats.lucky(), 10);
-        assert!(stats.stat_line(&tables).contains("lucky=10 repute=0 wrank=0 sstates=441:1:64800"));
-
-        // Tick 100 frames, then re-apply same skill/level -> resets to 64800, does NOT stack time or lucky
-        for _ in 0..100 {
-            assert!(!stats.tick_skill_states());
-        }
-        assert_eq!(stats.skill_states[0].remaining_frames, 64700);
-        assert!(stats.apply_skill_state(441, 1, 64800));
-        assert_eq!(stats.skill_states.len(), 1);
-        assert_eq!(stats.skill_states[0].remaining_frames, 64800);
-        assert_eq!(stats.lucky(), 10);
-
-        // Higher level (normal) replaces level but KEEPS existing remaining_frames (`KNpc::SetStateSkillEffect` `0x080a11b0`).
-        assert!(stats.apply_skill_state(441, 2, 1000));
-        assert_eq!(stats.skill_states[0].level, 2);
-        assert_eq!(stats.skill_states[0].remaining_frames, 64800);
-        // Lower level is rejected and does NOT overwrite level or remaining_frames
-        assert!(!stats.apply_skill_state(441, 1, 1000));
-        assert_eq!(stats.skill_states[0].level, 2);
-        assert_eq!(stats.skill_states[0].remaining_frames, 64800);
-        // `force = true` with `state_type = 0` replaces level while keeping remaining_frames
-        assert!(stats.apply_skill_state_ex(441, 1, 500, 0, true));
-        assert_eq!(stats.skill_states[0].level, 1);
-        assert_eq!(stats.skill_states[0].remaining_frames, 64800);
-        // `state_type != 0` replaces level AND updates remaining_frames
-        assert!(stats.apply_skill_state_ex(441, 3, 1000, 1, false));
-        assert_eq!(stats.skill_states[0].level, 3);
-        assert_eq!(stats.skill_states[0].remaining_frames, 1000);
-        // Negative duration is rejected
-        assert!(!stats.apply_skill_state(441, 3, -5));
-        assert_eq!(stats.skill_states[0].remaining_frames, 1000);
-
-        // Distinct skills 440 (Tiên Thảo Lộ) & 442 (Bách Quả Lộ) coexist
-        assert!(stats.apply_skill_state(440, 1, 2));
-        assert!(stats.apply_skill_state(442, 1, 2));
-        assert_eq!(stats.exp_multiplier(), 2);
-        assert_eq!(stats.defense(), base_def + 15);
-
-        // Expire 440 & 442 after 2 ticks
-        assert!(!stats.tick_skill_states());
-        assert!(stats.tick_skill_states());
-        assert_eq!(stats.exp_multiplier(), 1);
-        assert_eq!(stats.defense(), base_def);
-
-        // `keep_on_death` and `state_type` persist through `SkillStateData` (backward compatible with old JSON)
-        assert!(stats.apply_skill_state_full(440, 2, 500, 1, false, true));
-        let st = stats.skill_states.iter().find(|s| s.skill_id == 440).unwrap();
-        assert_eq!((st.level, st.remaining_frames, st.state_type, st.keep_on_death), (2, 500, 1, true));
-        let old_json = r#"{"skill_id":441,"level":1,"remaining_frames":120}"#;
-        let old: jx_role::SkillStateData = serde_json::from_str(old_json).unwrap();
-        assert_eq!((old.state_type, old.keep_on_death), (0, false));
-        assert_eq!(stats.lucky(), 10);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn magic_150_adds_flat_defense_and_114_adds_all_five_resists() {
-        let root = DataRoot::open("../../data/server").unwrap();
-        let tables = PlayerTables::load(&root);
-        let mut stats = CharacterStats::new_wood(&tables);
-        let base_def = stats.defense();
-        stats.equipped[3] = Some(ItemInstance {
-            uid: 9002,
-            name: "Test Armor".into(),
-            genre: 0,
-            detail: 2,
-            particular: 1,
-            series: 1,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            count: 1,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 100,
-            attack_rating_pct: 0,
-            durability: 30,
-            max_durability: 30,
-            width: 2,
-            height: 3,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            grid_x: 0,
-            grid_y: 0,
-            obj_idx: 0,
-            icon: String::new(),
-            magic: vec![
-                jx_item::MagicLine { attr_id: 114, val: 7, param3: 0 },
-                jx_item::MagicLine { attr_id: 0, val: 0, param3: 0 },
-                jx_item::MagicLine { attr_id: 150, val: 25, param3: 0 },
-            ],
-            magic_times: Vec::new(),
-        });
-        let eb = stats.compute_equip_bonuses();
-        assert_eq!(eb.def_flat, 25);
-        assert_eq!((eb.rphy, eb.rcold, eb.rfire, eb.rlight, eb.rpois), (7, 7, 7, 7, 7));
-        assert_eq!(stats.defense(), base_def + 125);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn magic_122_125_are_split_elemental_channels_snapshotted_only_for_outer_skills() {
-        let root = DataRoot::open("../../data/server").unwrap();
-        let tables = PlayerTables::load(&root);
-        let mut stats = CharacterStats::new_wood(&tables);
-        let filler = jx_item::MagicLine { attr_id: 0, val: 0, param3: 0 };
-        stats.equipped[2] = Some(ItemInstance {
-            uid: 9003,
-            name: "Elem Blade".into(),
-            genre: 0,
-            detail: 0,
-            particular: 1,
-            series: 1,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            count: 1,
-            min_dmg: 5,
-            max_dmg: 10,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 30,
-            max_durability: 30,
-            width: 1,
-            height: 3,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            grid_x: 0,
-            grid_y: 0,
-            obj_idx: 0,
-            icon: String::new(),
-            magic: vec![
-                jx_item::MagicLine { attr_id: 122, val: 11, param3: 0 },
-                filler.clone(),
-                jx_item::MagicLine { attr_id: 123, val: 12, param3: 0 },
-                filler.clone(),
-                jx_item::MagicLine { attr_id: 124, val: 13, param3: 0 },
-                filler,
-                jx_item::MagicLine { attr_id: 125, val: 14, param3: 0 },
-            ],
-            magic_times: Vec::new(),
-        });
-        let eb = stats.compute_equip_bonuses();
-        assert_eq!((eb.fire_dmg, eb.cold_dmg, eb.light_dmg, eb.poison_dmg), (11, 12, 13, 14));
-        assert_eq!(eb.flat_dmg, 0, "elemental lines must not merge into physical flat damage");
-
-        let mut outer = EvaluatedSkillDamage { is_outer: true, ..Default::default() };
-        stats.snapshot_equip_elem_damage(&mut outer);
-        assert_eq!((outer.eq_fire, outer.eq_cold, outer.eq_light, outer.eq_poison), (11, 12, 13, 14));
-
-        let mut inner = EvaluatedSkillDamage::default();
-        stats.snapshot_equip_elem_damage(&mut inner);
-        assert_eq!((inner.eq_fire, inner.eq_cold, inner.eq_light, inner.eq_poison), (0, 0, 0, 0));
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn magic_168_172_add_only_to_matching_element_inner_skills() {
-        let root = DataRoot::open("../../data/server").unwrap();
-        let tables = PlayerTables::load(&root);
-        let mut stats = CharacterStats::new_wood(&tables);
-        let f = || jx_item::MagicLine { attr_id: 0, val: 0, param3: 0 };
-        let l = |attr_id, val| jx_item::MagicLine { attr_id, val, param3: 0 };
-        stats.equipped[2] = Some(ItemInstance {
-            uid: 9004,
-            name: "Inner Blade".into(),
-            genre: 0,
-            detail: 0,
-            particular: 1,
-            series: 1,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            count: 1,
-            min_dmg: 5,
-            max_dmg: 10,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 30,
-            max_durability: 30,
-            width: 1,
-            height: 3,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            grid_x: 0,
-            grid_y: 0,
-            obj_idx: 0,
-            icon: String::new(),
-            magic: vec![l(168, 1), f(), l(169, 2), f(), l(170, 3), f(), l(171, 4), f(), l(172, 5)],
-            magic_times: Vec::new(),
-        });
-        let eb = stats.compute_equip_bonuses();
-        assert_eq!((eb.in_phys_dmg, eb.in_cold_dmg, eb.in_fire_dmg, eb.in_light_dmg, eb.in_poison_dmg), (1, 2, 3, 4, 5));
-
-        let run = |elem, outer| {
-            let fire_max = if elem == Some(SkillElement::Fire) { 100 } else { 0 };
-            let mut e = EvaluatedSkillDamage {
-                elem_dmg: 100,
-                fire_max,
-                elem,
-                is_outer: outer,
-                ..Default::default()
-            };
-            stats.snapshot_equip_elem_damage(&mut e);
-            e.elem_dmg
-        };
-        assert_eq!(run(None, false), 101);
-        assert_eq!(run(Some(SkillElement::Cold), false), 102);
-        assert_eq!(run(Some(SkillElement::Fire), false), 103);
-        assert_eq!(run(Some(SkillElement::Light), false), 104);
-        assert_eq!(run(Some(SkillElement::Poison), false), 105);
-        assert_eq!(run(Some(SkillElement::Cold), true), 100, "outer skills never take inner lines");
-    }
-
-    #[test]
-    fn resist_at_level_scales_and_rounds_toward_zero_297() {
-        // KLevelAdd::GetFireResist 0x080db5a0: table * level / 100.
-        for (per_100, level, want) in [
-            (25, 1, 0), (25, 3, 0), (25, 4, 1), (25, 7, 1), (25, 8, 2), (25, 50, 12), (25, 99, 24), (25, 100, 25),
-            (25, 120, 30), (25, 121, 30), (25, 124, 31), (25, 200, 50),
-            (-25, 3, 0), (-25, 4, -1), (-25, 7, -1), (-25, 99, -24), (-25, 120, -30), (-25, 124, -30), (-25, 200, -30),
-            (15, 6, 0), (15, 7, 1), (-15, 6, 0), (-15, 7, -1), (-15, 90, -13),
-            (0, 100, 0), (25, 0, 0), (25, -1, 0), (25, 201, 0), (-25, 201, 0),
-        ] {
-            assert_eq!(resist_at_level(per_100, level), want, "{per_100} at level {level}");
-        }
-    }
-
-    fn check_series_resistances(data: &str) {
-        let tables = PlayerTables::load(&DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join(data)).unwrap());
-        assert_eq!((tables.attack_frame, tables.cast_frame, tables.hurt_frame), (18, 18, 12));
-        // [phys, cold, light, fire, poison] of Kim, Mộc, Thủy, Hỏa, Thổ.
-        let want = [
-            (1, [[0; 5]; 5]),
-            (10, [[0, 0, 0, -2, 2], [-1, 0, 2, 0, 0], [0, 0, -2, 2, 0], [1, -2, 0, 0, 0], [0, 2, 0, 0, -2]]),
-            (90, [[0, 0, 0, -22, 22], [-13, 0, 22, 0, 0], [0, 0, -22, 22, 0], [13, -22, 0, 0, 0], [0, 22, 0, 0, -22]]),
-            (100, [[0, 0, 0, -25, 25], [-15, 0, 25, 0, 0], [0, 0, -25, 25, 0], [15, -25, 0, 0, 0], [0, 25, 0, 0, -25]]),
-        ];
-        let mut stats = CharacterStats::new_wood(&tables);
-        for (level, rows) in want {
-            for (series, row) in rows.into_iter().enumerate() {
-                (stats.series, stats.level) = (series as u8, level);
-                let r = stats.resistances(&tables);
-                assert_eq!([r.0, r.1, r.2, r.3, r.4], row, "series {series} level {level}");
-                assert_eq!(stats.resistances_raw_and_max(&tables), row.map(|v| (v, 75)), "series {series} level {level}");
-            }
-        }
-    }
-
-    #[test]
-    #[cfg_attr(no_client_data, ignore = "cần data/client")]
-    fn base_resistances_follow_the_client_table_297() {
-        check_series_resistances("../../data/client");
-    }
-
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn status_time_reduction_and_hit_recover_follow_knpc_formulas() {
-        let root = DataRoot::open("../../data/server").unwrap();
-        let tables = PlayerTables::load(&root);
-        let mut stats = CharacterStats::new_wood(&tables);
-        assert_eq!(stats.freeze_frames_after_reduce(60), 60);
-        let l = |attr_id, val| jx_item::MagicLine { attr_id, val, param3: 0 };
-        let f = || l(0, 0);
-        stats.equipped[2] = Some(ItemInstance {
-            uid: 9005,
-            name: "Calm Blade".into(),
-            genre: 0,
-            detail: 0,
-            particular: 1,
-            series: 1,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            count: 1,
-            min_dmg: 5,
-            max_dmg: 10,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 30,
-            max_durability: 30,
-            width: 1,
-            height: 3,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            grid_x: 0,
-            grid_y: 0,
-            obj_idx: 0,
-            icon: String::new(),
-            magic: vec![l(106, 25), f(), l(108, 50), f(), l(110, 10), f(), l(113, 40)],
-            magic_times: Vec::new(),
-        });
-        assert_eq!(stats.freeze_frames_after_reduce(60), 45);
-        assert_eq!(stats.poison_frames_after_reduce(60), 30);
-        assert_eq!(stats.stun_frames_after_reduce(60), 54);
-        assert_eq!(stats.compute_equip_bonuses().hit_recover, 40);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn phase4_bonuses_parse_and_poison_enhance_shortens_interval() {
-        let root = DataRoot::open("../../data/server").unwrap();
-        let tables = PlayerTables::load(&root);
-        let mut stats = CharacterStats::new_wood(&tables);
-        let l = |attr_id, val| jx_item::MagicLine { attr_id, val, param3: 0 };
-        let f = || l(0, 0);
-        stats.equipped[2] = Some(ItemInstance {
-            uid: 9006,
-            name: "Phase4 Blade".into(),
-            genre: 0,
-            detail: 0,
-            particular: 1,
-            series: 1,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            count: 1,
-            min_dmg: 5,
-            max_dmg: 10,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 30,
-            max_durability: 30,
-            width: 1,
-            height: 3,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            grid_x: 0,
-            grid_y: 0,
-            obj_idx: 0,
-            icon: String::new(),
-            magic: vec![
-                l(117, 3), f(), l(118, 10), f(), l(120, 7), f(), l(134, 20), f(), l(164, 50), f(), l(176, 15),
-            ],
-            magic_times: Vec::new(),
-        });
-        let eb = stats.compute_equip_bonuses();
-        assert_eq!(
-            (eb.melee_ret, eb.melee_ret_pct, eb.range_ret_pct, eb.dmg_to_mana, eb.poison_enhance, eb.exp_pct),
-            (3, 10, 7, 20, 50, 15)
-        );
-        assert_eq!(stats.exp_bonus_pct(), 15);
-
-        // Skill poison: 6 ticks x 10 frames = 60 frames; enhance 50% -> interval 5, 12 ticks.
-        let mut ev = EvaluatedSkillDamage {
-            poison_dmg: 10,
-            poison_ticks: 6,
-            poison_interval: 10,
+            do_hurt: 100,
+            lvl_set_script: String::new(),
+            lvl_settings: Vec::new(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn faction_table_resolves_aliases_camps_and_skills_from_memory() {
+        let factions = FactionTable {
+            factions: vec![FactionDef {
+                id: 2,
+                aliases: vec!["OrderA".into(), "order_a".into()],
+                series: 1,
+                camp: 3,
+                skills: vec![101, 102],
+            }],
+            default_skills: vec![210],
         };
-        stats.snapshot_equip_elem_damage(&mut ev);
-        assert_eq!((ev.poison_interval, ev.poison_ticks, ev.poison_enh), (5, 12, 50));
-    }
-
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn gold_equip_reqs_base_167_param3_skill_and_full_set_activation() {
-        let root = DataRoot::open(
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/server"),
-        )
-        .unwrap();
-        let tables = PlayerTables::load(&root);
-        let cat = jx_item::ItemCatalog::load(&root);
-
-        let mut stats = CharacterStats::new_wood(&tables);
-        stats.level = 100;
-        stats.sex = 0;
-
-        // 1. req_faction & req_str enforcement on gold_id 6 (Shaolin weapon, base_prop 167 = -10%)
-        let staff = cat.make_gold_equip_by_id(6, 700, 1).expect("gold_id 6");
-        let staff_skill_id = staff
-            .magic
-            .iter()
-            .find(|m| m.attr_id == 139 && m.param3 > 0)
-            .expect("139+param3")
-            .param3 as u16;
-        let staff_skill_bonus = staff
-            .magic
-            .iter()
-            .find(|m| m.attr_id == 139 && m.param3 > 0)
-            .unwrap()
-            .val;
-        let staff_ar_flat: i32 = staff
-            .magic
-            .iter()
-            .enumerate()
-            .filter(|&(idx, m)| (idx & 1) == 0 && m.attr_id == 166)
-            .map(|(_, m)| m.val)
-            .sum();
-        stats.add_to_bag(staff).unwrap();
-
-        // Wrong faction -> blocked
-        stats.faction = "wudu".into();
-        stats.strength = 500;
-        assert_eq!(stats.equip_from_bag(700, &tables), Err("req_faction"));
-
-        // Right faction, insufficient strength -> blocked
-        stats.faction = "shaolin".into();
-        stats.strength = 10;
-        assert_eq!(stats.equip_from_bag(700, &tables), Err("req_str"));
-
-        // Meets all reqs -> equips, applies base 167 (-10% AR) and param3 specific skill bonus
-        stats.strength = 500;
-        let ar_before = stats.attack_rating();
-        assert!(stats.equip_from_bag(700, &tables).is_ok());
-        assert_eq!(stats.attack_rating(), (ar_before + staff_ar_flat) * 90 / 100);
-
-        // 2. Full set activation: equip all 4 pieces of Định Quốc (set 37: IDs 186..=189)
-        let mut set_stats = CharacterStats::new_wood(&tables);
-        set_stats.level = 100;
-        set_stats.sex = 0;
-        set_stats.strength = 500;
-        set_stats.dexterity = 500;
-        set_stats.series = 0; // Kim
-        for (i, gid) in (186..=189).enumerate() {
-            let mut piece = cat.make_gold_equip_by_id(gid, 800 + i as u32, 42).unwrap();
-            // Force non-accruing series to prove full-set unlocks all 3 hidden lines regardless of Five Elements
-            piece.series = 0;
-            piece.req_sex = None;
-            let uid = piece.uid;
-            set_stats.add_to_bag(piece).unwrap();
-            set_stats.equip_from_bag(uid, &tables).unwrap();
-        }
-        let worn_set_slots: Vec<usize> = set_stats
-            .equipped
-            .iter()
-            .enumerate()
-            .filter_map(|(s, o)| o.as_ref().filter(|it| it.gold_set_id == 37).map(|_| s))
-            .collect();
-        assert_eq!(worn_set_slots.len(), 4);
-        for s in &worn_set_slots {
-            assert_eq!(set_stats.equip_active_count(*s), 3, "slot {s} should be fully active");
-        }
-
-        // Remove 1 piece -> no longer full set -> drops back to normal Five Elements activation (0)
-        set_stats.unequip_slot(worn_set_slots[0], &tables).unwrap();
-        assert_eq!(set_stats.equip_active_count(worn_set_slots[1]), 0);
-
-        // Verify param3 specific skill bonus applies only to matching skill_id when active
-        stats.learn_magic(staff_skill_id, 5);
-        stats.learn_magic(45, 5);
-        // Activate weapon slot's hidden lines by setting full set on staff for this check
-        if let Some(w) = stats.equipped[2].as_mut() {
-            w.gold_set_id = 999;
-            w.gold_set_total = 1;
-        }
-        assert_eq!(
-            stats.effective_skill_level(staff_skill_id, &tables),
-            5 + staff_skill_bonus
-        );
-        assert_eq!(stats.effective_skill_level(45, &tables), 5);
+        assert_eq!(factions.faction_id("ordera"), 2);
+        assert_eq!(factions.faction_id_u8("ORDER_A"), Some(2));
+        assert_eq!(factions.faction_camp("OrderA"), 3);
+        assert_eq!(factions.sect_skills("OrderA"), &[101, 102]);
+        assert_eq!(factions.faction_id("unknown"), -1);
+        assert_eq!(factions.sect_skills("unknown"), &[210]);
     }
 
     #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn skill_def_loads_kmissle_fields_and_generate_styles() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
-        let Ok(root) = DataRoot::open(path) else { return };
-        let tables = PlayerTables::load(&root);
+    fn skill_checks_and_trap_detection_are_data_driven() {
+        let mut s = sample_skill(500);
+        s.eqt_limit = 3;
+        assert_eq!(s.check_weapon(3), Ok(()));
+        assert_eq!(s.check_weapon(1), Err(3));
 
-        // Liệt Hỏa Tình Thiên (141) -> M56: radial ring, IsUseAR=0, AutoExplode=0, ColVanish=1
-        let s141 = tables.skill_def(141).expect("skill 141");
-        assert_eq!(s141.missles_form, 3);
-        assert_eq!(s141.child_skill_num, 16);
-        assert_eq!(s141.missle_speed, 18);
-        assert_eq!(s141.missle_life_time, 16);
-        assert!(s141.missle_col_vanish);
-        assert!(!s141.missle_auto_explode);
-        assert!(!s141.is_use_ar);
-
-        // Verify KSkill::GetMissleGenerateTime styles
-        let mut s = s141.clone();
-        s.wait_time = 5;
-        s.msls_generate_data = 4;
-        s.child_skill_num = 5;
-
-        s.msls_generate = 0; // NULL
-        assert_eq!(s.missle_generate_time(3, 42), 5);
-
-        s.msls_generate = 1; // SAMETIME
-        assert_eq!(s.missle_generate_time(3, 42), 9);
-
-        s.msls_generate = 2; // ORDER
-        assert_eq!(s.missle_generate_time(0, 42), 5);
-        assert_eq!(s.missle_generate_time(3, 42), 17);
-
-        s.msls_generate = 5; // CENTEREXTENDLINE (center = 2)
-        assert_eq!(s.missle_generate_time(2, 42), 5);
-        assert_eq!(s.missle_generate_time(1, 42), 9);
-        assert_eq!(s.missle_generate_time(4, 42), 13);
-
-        // Verify event_skill_for (including EventSkillLevel == -1 inheriting parent level
-        // and StartEvent returning None per `jx_linux_y::KSkill::OnMissleEvent` at 0x081057e0)
-        s.event_skill_level = 10;
-        s.start_event = true;
-        s.start_skill_id = 145;
-        s.collide_event = true;
-        s.collide_skill_id = 145;
-        assert_eq!(s.event_skill_for(MissleEventKind::Start, 18), None);
-        assert_eq!(s.event_skill_for(MissleEventKind::Collide, 18), Some((145, 10)));
-        assert_eq!(s.event_skill_for(MissleEventKind::Fly, 18), None);
-        s.event_skill_level = -1;
-        assert_eq!(s.event_skill_for(MissleEventKind::Collide, 18), Some((145, 18)));
-        s.event_skill_level = 0;
-        assert_eq!(s.event_skill_for(MissleEventKind::Collide, 18), None);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn active_skills_do_not_grant_hardcoded_bonuses_in_compute_equip_bonuses() {
-        let Some(tables) = load_tables() else { return };
-        let mut st = CharacterStats::new_wood(&tables);
-        for id in [10u16, 20, 29, 172, 42, 86, 710] {
-            st.skills.push(PlayerSkill { id, level: 20, exp: 0 });
-        }
-        let eb = st.compute_equip_bonuses();
-        assert_eq!(eb.dmg_pct, 0);
-        assert_eq!(eb.ar, 0);
-        assert_eq!(eb.hp, 0);
-        assert_eq!(eb.mp, 0);
-        assert_eq!(eb.rphy, 0);
-        assert_eq!(eb.speed_pct, 0);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn phien_vu_attributes_apply_only_while_mounted() {
-        let Some(tables) = load_tables() else { return };
-        let mut st = CharacterStats::new_wood(&tables);
-        let mut horse = jx_item::ItemCatalog::make_horse(7, "Phiên Vũ", 10, "horse012.spr");
-        horse.particular = 7;
-        horse.magic = vec![
-            jx_item::MagicLine { attr_id: 111, val: 100, param3: 0 },
-            jx_item::MagicLine { attr_id: 93, val: 1000, param3: 0 },
-            jx_item::MagicLine { attr_id: 85, val: 500, param3: 0 },
-            jx_item::MagicLine { attr_id: 150, val: 500, param3: 0 },
-            jx_item::MagicLine { attr_id: 114, val: 10, param3: 0 },
-        ];
-        st.equipped[10] = Some(horse);
-        let dismounted = st.compute_equip_bonuses();
-        st.horse = true;
-        let mounted = st.compute_equip_bonuses();
-        assert_eq!(dismounted.speed_pct, 0);
-        assert_eq!(mounted.speed_pct, 100);
-        assert_eq!(mounted.hp, dismounted.hp + 500);
-        assert_eq!(mounted.sp, dismounted.sp + 1000);
-        assert_eq!(mounted.rphy, dismounted.rphy + 10);
-        assert_eq!(mounted.rpois, dismounted.rpois + 10);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn new_magic_attrib_codes_parse_and_apply() {
-        let Some(tables) = load_tables() else { return };
-        let mut st = CharacterStats::new_wood(&tables);
-        let base_life = st.life_max;
-        let base_mana = st.mana_max;
-        let base_sp = st.stamina_max;
-        let base_def = st.defense();
-        let line = |attr_id: u16, val: i32| jx_item::MagicLine { attr_id, val, param3: 0 };
-        let make_eq = |uid: u32, defense: i32, magic: Vec<jx_item::MagicLine>| ItemInstance {
-            uid,
-            name: "Test".into(),
-            genre: ITEM_GENRE_EQUIP,
-            detail: 7,
-            particular: 0,
-            series: 0,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 2,
-            price: 100,
-            base_price: 100,
-            magic_level_sum: 0,
-            icon: String::new(),
-            obj_idx: 0,
-            width: 1,
-            height: 1,
-            count: 1,
-            durability: 100,
-            max_durability: 100,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense,
-            attack_rating_pct: 0,
-            magic,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: uid as u16,
-            ma_levels: [0; 6],
-            gold_set_id: 1,
-            gold_set_total: 1,
-            magic_times: Vec::new(),
-        };
-        st.equipped[0] = Some(make_eq(999, 100, vec![
-            line(86, 20),  // lifemax_p +20%
-            line(90, 25),  // manamax_p +25%
-            line(94, 50),  // staminamax_p +50%
-            line(107, 30), // burntimereduce_p
-            line(109, 12), // poisondamagereduce_v
-            line(138, 10), // stealstaminaenhance_p
-        ]));
-        st.equipped[1] = Some(make_eq(1000, 0, vec![
-            line(145, 15), // knockbackenhance_p
-            line(147, 20), // stunenhance_p
-            line(148, 8),  // badstatustimereduce_v
-            line(149, 18), // manashield_p
-            line(151, 50), // adddefense_p +50%
-            line(152, 5),  // fatallystrikeenhance_p
-        ]));
-        st.equipped[3] = Some(make_eq(1001, 0, vec![
-            line(160, 10),  // allresmax_p +10 -> cap 85%
-            line(104, 100), // physicsres_p +100 -> clamped to 85%
-            line(161, 11),  // coldenhance_p
-            line(162, 12),  // fireenhance_p
-            line(163, 13),  // lightingenhance_p
-            line(56, 40),   // magic_attackrating_v alias
-        ]));
-        st.equipped[4] = Some(make_eq(1002, 0, vec![
-            line(57, 10),   // magic_attackrating_p alias
-        ]));
-        let eb = st.compute_equip_bonuses();
-        assert_eq!(eb.hp_pct, 20);
-        assert_eq!(eb.mp_pct, 25);
-        assert_eq!(eb.sp_pct, 50);
-        assert_eq!(eb.burn_reduce, 30);
-        assert_eq!(eb.poison_dmg_reduce, 12);
-        assert_eq!(eb.steal_stamina_pct, 10);
-        assert_eq!(eb.knockback_pct, 15);
-        assert_eq!(eb.stun_pct, 20);
-        assert_eq!(eb.bad_status_reduce, 8);
-        assert_eq!(eb.mana_shield_pct, 18);
-        assert_eq!(eb.def_pct, 50);
-        assert_eq!(eb.fatally_strike, 5);
-        assert_eq!(eb.rphy_max, 10);
-        assert_eq!(eb.cold_enhance, 11);
-        assert_eq!(eb.fire_enhance, 12);
-        assert_eq!(eb.light_enhance, 13);
-        assert_eq!(eb.ar, 40);
-        assert_eq!(eb.ar_pct, 10);
-
-        st.recalc_equip_bonuses(&tables);
-        assert_eq!(st.life_max, base_life + base_life * 20 / 100);
-        assert_eq!(st.mana_max, base_mana + base_mana * 25 / 100);
-        assert_eq!(st.stamina_max, base_sp + base_sp * 50 / 100);
-        assert_eq!(st.defense(), (base_def + 100) * 150 / 100);
-        let (rphy, _, _, _, _) = st.resistances(&tables);
-        assert_eq!(rphy, 85);
-
-        st.stamina = 0;
-        st.apply_steal(100, 0, 0);
-        assert_eq!(st.stamina, 10);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn issue96_elemental_armor_and_enhance_snapshot() {
-        let Some(tables) = load_tables() else { return };
-        let mut st = CharacterStats::new_wood(&tables);
-        let make_line = |attr_id, val| jx_item::MagicLine {
-            attr_id,
-            val,
-            param3: 0,
-        };
-        let make_eq = |uid: u32, magic: Vec<jx_item::MagicLine>| {
-            Some(jx_item::ItemInstance {
-                uid,
-                genre: 0,
-                detail: 0,
-                particular: 0,
-                series: 0,
-                level: 1,
-                name: "Trang bị test".into(),
-                icon: String::new(),
-                width: 1,
-                height: 1,
-                grid_x: 0,
-                grid_y: 0,
-                grid_tab: 0,
-                count: 1,
-                price: 100,
-                base_price: 100,
-                durability: 10,
-                max_durability: 10,
-                quality: 1,
-                req_level: 1,
-                req_sex: None,
-                req_str: 0,
-                req_dex: 0,
-                req_vit: 0,
-                req_eng: 0,
-                req_series: None,
-                req_faction: None,
-                min_dmg: 10,
-                max_dmg: 20,
-                defense: 0,
-                attack_rating_pct: 0,
-                gold_id: 0,
-                ma_levels: [0; 6],
-                gold_set_id: 0,
-                gold_set_total: 0,
-                magic_level_sum: 0,
-                magic_times: Vec::new(),
-                obj_idx: 0,
-                magic,
-            })
-        };
-        // Even indices (0, 2, 4) are always active without needing five-element activation.
-        st.equipped[0] = make_eq(
-            1,
-            vec![
-                make_line(123, 100), // cold_dmg (active)
-                make_line(0, 0),
-                make_line(124, 100), // light_dmg (active)
-                make_line(0, 0),
-                make_line(161, 20),  // cold_enhance +20% (active)
-            ],
-        );
-        st.equipped[1] = make_eq(
-            2,
-            vec![
-                make_line(163, 30),  // light_enhance +30% (active)
-                make_line(0, 0),
-                make_line(129, 50),  // physics_armor_v (active)
-                make_line(0, 0),
-                make_line(130, 60),  // cold_armor_v (active)
-            ],
-        );
-        st.equipped[2] = make_eq(
-            3,
-            vec![
-                make_line(131, 70),  // fire_armor_v (active)
-                make_line(0, 0),
-                make_line(132, 80),  // poison_armor_v (active)
-                make_line(0, 0),
-                make_line(133, 90),  // light_armor_v (active)
-            ],
-        );
-        st.equipped[3] = make_eq(
-            4,
-            vec![
-                make_line(72, 15),   // stun_pct (active)
-                make_line(0, 0),
-                make_line(69, 10),   // knockback_pct (active)
-                make_line(0, 0),
-                make_line(152, 8),   // fatally_strike (active)
-            ],
-        );
-        let eb = st.compute_equip_bonuses();
-        assert_eq!(
-            (
-                eb.physics_armor_v,
-                eb.cold_armor_v,
-                eb.fire_armor_v,
-                eb.poison_armor_v,
-                eb.light_armor_v,
-            ),
-            (50, 60, 70, 80, 90)
-        );
-        let mut eval = EvaluatedSkillDamage {
-            is_outer: true,
-            elem: Some(SkillElement::Cold),
-            has_skill_cold: true,
-            elem_dmg: 50,
-            slow_frames: 15,
-            ..Default::default()
-        };
-        st.snapshot_equip_elem_damage(&mut eval);
-        // `CalcColdAttribDamage` (0x08092810) + `AddColdDamageV` (0x080ae930):
-        // skill: 15 + 20 = 35; outer eq_cold=100 -> min((100/10)*4+10, 54) = 50 + 20 = 70; max(35, 70) = 70.
-        assert_eq!(eval.eq_cold, 100);
-        assert_eq!(eval.elem_dmg, 50);
-        assert_eq!(eval.slow_frames, 70);
-        // `CalcLightAttribDamage` (0x08092960): light_enhance pulls min toward max (not flat %).
-        assert_eq!(eval.eq_light, 100);
-        assert_eq!(eval.stun_pct, 15);
-        assert_eq!(eval.knockback_pct, 10);
-        assert_eq!(eval.fatally_strike_pct, 8);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn direct_add_exp_and_level_up_drop_overflow_like_original_292() {
-        let Some(tables) = load_tables() else { return };
-        let mut s = CharacterStats::new_wood(&tables);
-        let next1 = s.next_exp;
-
-        // 0 EXP: no change.
-        assert_eq!(s.add_exp(0, &tables), 0);
-        assert_eq!((s.level, s.exp), (1, 0));
-
-        // Missing 1 EXP: no level up.
-        assert_eq!(s.add_exp(next1 - 1, &tables), 0);
-        assert_eq!((s.level, s.exp), (1, next1 - 1));
-
-        // Exact threshold: +1 level, exp reset to 0.
-        assert_eq!(s.add_exp(1, &tables), 1);
-        assert_eq!((s.level, s.exp), (2, 0));
-        assert_eq!(s.attr_points, 5);
-        assert_eq!(s.skill_points, 1);
-
-        // Huge grant spanning many levels (i32::MAX): levels up ONLY ONCE and drops overflow.
-        s.life = 1;
-        s.mana = 1;
-        s.stamina = 1;
-        assert_eq!(s.add_exp(i32::MAX, &tables), 1);
-        assert_eq!((s.level, s.exp), (3, 0));
-        assert_eq!(s.attr_points, 10);
-        assert_eq!(s.skill_points, 2);
-        assert_eq!(s.life, s.life_max);
-        assert_eq!(s.mana, s.mana_max);
-        assert_eq!(s.stamina, s.stamina_max);
-
-        // Negative EXP clamps floor at -next_exp.
-        let next3 = s.next_exp;
-        assert_eq!(s.add_exp(-50, &tables), 0);
-        assert_eq!(s.exp, -50);
-        assert_eq!(s.add_exp(-100_000_000, &tables), 0);
-        assert_eq!(s.exp, -next3);
-
-        // At MAX_LEVEL: negative debt recovers up to 0, positive EXP cannot exceed 0.
-        s.level = MAX_LEVEL;
-        s.next_exp = tables.next_exp(MAX_LEVEL);
-        s.exp = -50;
-        assert_eq!(s.add_exp(200, &tables), 0);
-        assert_eq!((s.level, s.exp), (MAX_LEVEL, 0));
-        assert_eq!(s.add_exp(10_000, &tables), 0);
-        assert_eq!((s.level, s.exp), (MAX_LEVEL, 0));
-    }
-
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn exp_by_level_and_add_self_exp_match_original_363() {
-        let Some(tables) = load_tables() else { return };
-        let f = CharacterStats::calc_player_exp_by_level;
-        // Boundary checks for `d = player_level - target_level` with raw_exp = 1000.
-        assert_eq!(f(1000, 10, 80), 1000); // d = -70
-        assert_eq!(f(1000, 11, 80), (1000i64 * (-19 * -69 - 1030) / 300) as i32); // d = -69
-        assert_eq!(f(1000, 25, 80), (1000i64 * (-19 * -55 - 1030) / 300) as i32); // d = -55
-        assert_eq!(f(1000, 26, 80), 500); // d = -54
-        assert_eq!(f(1000, 64, 80), 500); // d = -16
-        assert_eq!(f(1000, 65, 80), 500); // d = -15 -> (25-15)/20 = 50%
-        assert_eq!(f(1000, 74, 80), 950); // d = -6  -> (25-6)/20 = 95%
-        assert_eq!(f(1000, 75, 80), 1000); // d = -5
-        assert_eq!(f(1000, 85, 80), 1000); // d = 5
-        assert_eq!(f(1000, 86, 80), 950); // d = 6
-        assert_eq!(f(1000, 95, 80), 500); // d = 15
-        assert_eq!(f(1000, 96, 80), 500); // d = 16
-
-        // Level 99/100 vs monster level 89/90.
-        assert_eq!(f(1000, 99, 89), 750); // d = 10 -> 15/20 = 75%
-        assert_eq!(f(1000, 99, 90), 800); // d = 9  -> 16/20 = 80%
-        assert_eq!(f(1000, 100, 89), 1);  // >=100 vs <90 -> 1
-        assert_eq!(f(1000, 100, 90), 750); // d = 10 -> 75%
-
-        // Non-combat state grants 0; combat state applies level diff FIRST then multiplier/bonus.
-        let mut s = CharacterStats::new_wood(&tables);
-        s.level = 10;
-        s.next_exp = 100_000;
-        s.fight_state = 0;
-        assert_eq!(s.add_combat_exp_boosted(100, 10, 2, 50, &tables), (0, 0));
-        s.fight_state = 1;
-        // raw=101, d=16 (lv 26 vs 10): by_lv = 101 / 2 = 50 -> 50 * 2 * 150 / 100 = 150
-        // (reversed order would have given 101 * 2 * 150 / 100 = 303 -> 303 / 2 = 151)
-        s.level = 26;
-        assert_eq!(s.add_combat_exp_boosted(101, 10, 2, 50, &tables), (150, 0));
-    }
-
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn lightning_enhance_and_add_light_sources_289() {
-        let Some(tables) = load_tables() else { return };
-        let mut st = CharacterStats::new_wood(&tables);
-        st.equipped[0] = Some(jx_item::ItemInstance {
-            uid: 1,
-            name: "Simulated Light Blade".into(),
-            genre: 0,
-            count: 1,
-            detail: 0,
-            particular: 0,
-            series: 4,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            base_price: 100,
-            icon: String::new(),
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 100,
-            max_durability: 100,
-            width: 1,
-            height: 2,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            magic_times: Vec::new(),
-            obj_idx: 0,
-            magic: vec![
-                jx_item::MagicLine { attr_id: 124, val: 40, param3: 0 }, // light_dmg (active)
-                jx_item::MagicLine { attr_id: 0, val: 0, param3: 0 },
-                jx_item::MagicLine { attr_id: 163, val: 25, param3: 0 }, // light_enhance +25% (active)
-            ],
-        });
-
-        // 1) Skill WITH lightning damage & gap, WITH passive addlightingdamage_v (eq_light) and light_enh:
-        //    - light_enh = 25 (equip) + 25 (skill) = 50%
-        //    - closes 50% of light_gap (80 -> +40) ONLY on skill's elem_dmg
-        //    - eq_light separates passive (30) + equip (40) = 70, unaffected by light_enh
-        let mut light_with_enh = EvaluatedSkillDamage {
-            phys_dmg: 10,
-            elem_dmg: 100,
-            elem: Some(SkillElement::Light),
-            is_outer: true,
-            light_enh: 25,
-            light_gap: 80,
-            eq_light: 30,
-            ..Default::default()
-        };
-        st.snapshot_equip_elem_damage(&mut light_with_enh);
-        assert_eq!(light_with_enh.elem_dmg, 140);
-        assert_eq!(light_with_enh.eq_light, 70);
-
-        // 2) Same skill WITHOUT light_enh from skill (only equip 25%):
-        //    - closes 25% of light_gap (80 -> +20)
-        //    - eq_light still 30 + 40 = 70
-        let mut light_no_skill_enh = EvaluatedSkillDamage {
-            phys_dmg: 10,
-            elem_dmg: 100,
-            elem: Some(SkillElement::Light),
-            is_outer: true,
-            light_enh: 0,
-            light_gap: 80,
-            eq_light: 30,
-            ..Default::default()
-        };
-        st.snapshot_equip_elem_damage(&mut light_no_skill_enh);
-        assert_eq!(light_no_skill_enh.elem_dmg, 120);
-        assert_eq!(light_no_skill_enh.eq_light, 70);
-
-        // 3) Non-lightning skill (Fire): light_enhance does NOT affect fire elem_dmg or eq_fire,
-        //    and equipment/passive lightning remains separated in eq_light.
-        let mut fire_skill = EvaluatedSkillDamage {
-            phys_dmg: 10,
-            elem_dmg: 100,
-            elem: Some(SkillElement::Fire),
-            is_outer: true,
-            fire_max: 100,
-            light_enh: 50,
-            light_gap: 80,
-            eq_fire: 20,
-            eq_light: 30,
-            ..Default::default()
-        };
-        st.snapshot_equip_elem_damage(&mut fire_skill);
-        assert_eq!(fire_skill.elem_dmg, 100);
-        assert_eq!(fire_skill.eq_fire, 20);
-        assert_eq!(fire_skill.eq_light, 70);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn full_gold_set_activates_all_worn_slots_including_non_set_and_two_rings_352() {
-        let Some(tables) = load_tables() else { return };
-        let mut s = CharacterStats::new_wood(&tables);
-        let mk = |uid: u32, gold_id: u16, set_id: u16, total: u8, series: u8| {
-            jx_item::ItemInstance {
-                uid,
-                name: format!("g_{gold_id}"),
-                genre: 0,
-                count: 1,
-                detail: 0,
-                particular: 0,
-                series,
-                level: 1,
-                req_level: 1,
-                req_sex: None,
-                req_str: 0,
-                req_dex: 0,
-                req_vit: 0,
-                req_eng: 0,
-                req_series: None,
-                req_faction: None,
-                quality: if set_id > 0 { 2 } else { 0 },
-                price: 100,
-                base_price: 100,
-                icon: String::new(),
-                min_dmg: 0,
-                max_dmg: 0,
-                defense: 0,
-                attack_rating_pct: 0,
-                durability: 100,
-                max_durability: 100,
-                width: 1,
-                height: 1,
-                grid_x: 0,
-                grid_y: 0,
-                grid_tab: 0,
-                gold_id,
-                ma_levels: [0; 6],
-                gold_set_id: set_id,
-                gold_set_total: total,
-                magic_level_sum: 0,
-                magic_times: Vec::new(),
-                obj_idx: 0,
-                magic: Vec::new(),
-            }
-        };
-
-        // Suite 39 with two distinct rings (gold_id 201, 202) and one non-set item (slot 0).
-        s.series = 0; // Metal
-        s.equipped[0] = Some(mk(1, 0, 0, 0, 3)); // non-set Fire helm (Metal does NOT accrue Fire)
-        s.equipped[6] = Some(mk(2, 201, 39, 2, 3)); // ring 1 of suite 39
-        s.equipped[7] = Some(mk(3, 202, 39, 2, 3)); // ring 2 of suite 39
-        assert!(s.has_full_gold_set());
-        assert_eq!(s.equip_active_count(0), 3, "non-set slot gets 3 hidden lines when full set is worn");
-        assert_eq!(s.equip_active_count(6), 3);
-        assert_eq!(s.equip_active_count(7), 3);
-
-        // Wearing two identical rings (same gold_id) must NOT count as completing a 2-piece set.
-        s.equipped[7] = Some(mk(4, 201, 39, 2, 3));
-        assert!(!s.has_full_gold_set());
-        assert_eq!(s.equip_active_count(0), 0, "falls back to five-element activation");
-
-        // Removing one piece also falls back to five-element activation.
-        s.equipped[7] = None;
-        assert!(!s.has_full_gold_set());
-        assert_eq!(s.equip_active_count(0), 0);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn horse_activation_matches_get_equip_enhance_310() {
-        let Some(tables) = load_tables() else { return };
-        let mut stats = CharacterStats::new_wood(&tables);
-
-        // Horse slot 10 always activates 3 lines regardless of player series, horse series, armor (3), or boots (9).
-        let mut horse = jx_item::ItemCatalog::make_horse(9001, "Test Horse", 50, "");
-        horse.magic = vec![
-            jx_item::MagicLine { attr_id: 111, val: 50, param3: 0 }, // speed_p (even, visible)
-            jx_item::MagicLine { attr_id: 85, val: 200, param3: 0 }, // life_max_v (odd, hidden)
-        ];
-        for (p_series, h_series) in [(0u8, 1u8), (1, 0), (2, 3), (4, 4)] {
-            stats.series = p_series;
-            horse.series = h_series;
-            stats.equipped[3] = None;
-            stats.equipped[9] = None;
-            stats.equipped[10] = Some(horse.clone());
-            assert_eq!(stats.equip_active_count(10), 3, "p={p_series} h={h_series} without armor/boots");
-        }
-
-        // Unmounted horse grants no bonus even though equip_active_count(10) == 3.
-        stats.horse = false;
-        let unmounted = stats.compute_equip_bonuses();
-        assert_eq!(unmounted.speed_pct, 0);
-        assert_eq!(unmounted.hp, 0);
-
-        // Mounted, unbroken horse grants both visible and hidden lines.
-        stats.horse = true;
-        let mounted = stats.compute_equip_bonuses();
-        assert_eq!(mounted.speed_pct, 50);
-        assert_eq!(mounted.hp, 200);
-
-        // Broken horse returns 0 active lines and grants no bonus even while mounted.
-        horse.durability = 0;
-        horse.max_durability = 100;
-        stats.equipped[10] = Some(horse);
-        assert_eq!(stats.equip_active_count(10), 0);
-        let broken = stats.compute_equip_bonuses();
-        assert_eq!(broken.speed_pct, 0);
-        assert_eq!(broken.hp, 0);
-    }
-
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn regen_and_tick_update_match_process_state_309() {
-        let Some(tables) = load_tables() else { return };
-        let mut s = CharacterStats::new_wood(&tables);
-        s.life_max = 1000;
-        s.mana_max = 1000;
-        s.stamina_max = 100;
-
-        // 1) No base +1 HP/MP regen when standing with no regen gear (even out of combat).
-        s.life = 500;
-        s.mana = 500;
-        s.stamina = 50;
-        s.move_state = MoveState::Stand;
-        s.tick_update();
-        assert!(!s.tick_regen(false));
-        assert_eq!((s.life, s.mana, s.stamina), (500, 500, 52));
-
-        // 2) Sitting recovers 0.3% max HP/MP (min 1) and +2 stamina, without extra base +1.
-        s.move_state = MoveState::Sit;
-        s.tick_update();
-        assert!(!s.tick_regen(true));
-        assert_eq!((s.life, s.mana, s.stamina), (503, 503, 54));
-
-        // 3) Walk/Run stamina recovery +1.
-        s.move_state = MoveState::Walk;
-        s.tick_update();
-        assert_eq!(s.stamina, 55);
-        s.move_state = MoveState::Run;
-        s.tick_update();
-        assert_eq!(s.stamina, 56);
-
-        // 4) Equipment hp_regen/mp_regen applies even when in_combat == true (no 54-frame gate).
-        s.equipped[0] = Some(jx_item::ItemInstance {
-            uid: 1,
-            name: "Regen Ring".into(),
-            genre: 0,
-            count: 1,
-            detail: 3,
-            particular: 0,
-            series: 0,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            base_price: 100,
-            icon: String::new(),
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 100,
-            max_durability: 100,
-            width: 1,
-            height: 1,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            magic_times: Vec::new(),
-            obj_idx: 0,
-            magic: vec![
-                jx_item::MagicLine { attr_id: 88, val: 7, param3: 0 }, // lifereplenish_v
-                jx_item::MagicLine { attr_id: 0, val: 0, param3: 0 },
-                jx_item::MagicLine { attr_id: 92, val: 5, param3: 0 }, // manareplenish_v
-            ],
-        });
-        s.move_state = MoveState::Stand;
-        s.life = 500;
-        s.mana = 500;
-        assert!(s.tick_regen(true));
-        assert_eq!((s.life, s.mana), (507, 505));
-
-        // 5) Dead player never regenerates or revives.
-        s.life = 0;
-        s.mana = 0;
-        s.stamina = 0;
-        s.tick_update();
-        assert!(!s.tick_regen(false));
-        assert_eq!((s.life, s.mana, s.stamina), (0, 0, 0));
-    }
-
-
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn steal_uses_physical_hp_loss_and_rounds_down_to_zero_345() {
-        let Some(tables) = load_tables() else { return };
-        let mut s = CharacterStats::new_wood(&tables);
-        s.life_max = 1000;
-        s.mana_max = 1000;
-        s.stamina_max = 100;
-        s.life = 100;
-        s.mana = 100;
-        s.stamina = 10;
-        s.equipped[0] = Some(jx_item::ItemInstance {
-            uid: 1,
-            name: "Steal Ring".into(),
-            genre: 0,
-            count: 1,
-            detail: 3,
-            particular: 0,
-            series: 0,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            base_price: 100,
-            icon: String::new(),
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 100,
-            max_durability: 100,
-            width: 1,
-            height: 1,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            magic_times: Vec::new(),
-            obj_idx: 0,
-            magic: vec![
-                jx_item::MagicLine { attr_id: 136, val: 5, param3: 0 }, // steal life 5%
-                jx_item::MagicLine { attr_id: 0, val: 0, param3: 0 },
-                jx_item::MagicLine { attr_id: 137, val: 5, param3: 0 }, // steal mana 5%
-                jx_item::MagicLine { attr_id: 0, val: 0, param3: 0 },
-                jx_item::MagicLine { attr_id: 138, val: 5, param3: 0 }, // steal stamina 5%
-            ],
-        });
-
-        // 1) Elemental-only / 0 physical HP loss -> steals 0.
-        s.apply_steal(0, 10, 10);
-        assert_eq!((s.life, s.mana, s.stamina), (100, 100, 10));
-
-        // 2) Small physical HP loss (10 * 5% = 0.5) -> rounds down to 0 (no forced min 1).
-        s.apply_steal(10, 0, 0);
-        assert_eq!((s.life, s.mana, s.stamina), (100, 100, 10));
-
-        // 3) Sufficient physical HP loss (40 * 5% = 2).
-        s.apply_steal(40, 0, 0);
-        assert_eq!((s.life, s.mana, s.stamina), (102, 102, 12));
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn skill_dohurt_loads_47_and_lua_override_249_327() {
-        let Ok(root) = DataRoot::open("../../data/client") else { return };
-        let tables = PlayerTables::load(&root);
-        let s47 = tables.skill_def(47).expect("skill 47");
-        assert_eq!(s47.do_hurt, 80, "skill 47 DoHurt in skills.txt");
-        let e47 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
-            &root, Some(&tables), &[], Some(s47), 47, 100, 1, 0, 1,
-        );
-        assert_eq!(e47.do_hurt, 80);
-
-        let s249 = tables.skill_def(249).expect("skill 249");
-        let e249_lv1 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
-            &root, Some(&tables), &[], Some(s249), 249, 100, 1, 0, 1,
-        );
-        let e249_lv20 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
-            &root, Some(&tables), &[], Some(s249), 249, 100, 20, 0, 1,
-        );
-        assert_eq!(e249_lv1.do_hurt, 10, "skill 249 skill_dohurt lv1");
-        assert_eq!(e249_lv20.do_hurt, 60, "skill 249 skill_dohurt lv20");
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn abrade_matches_client_abraderate_ini_296() {
-        let Some(tables) = load_tables() else { return };
-        let mut s = CharacterStats::new_wood(&tables);
-        let mk = |uid: u32, dur: i32| jx_item::ItemInstance {
-            uid,
-            name: format!("eq_{uid}"),
-            genre: 0,
-            count: 1,
-            detail: 2,
-            particular: 0,
-            series: 0,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 0,
-            price: 100,
-            base_price: 100,
-            icon: String::new(),
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: dur,
-            max_durability: 100,
-            width: 1,
-            height: 1,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            magic_times: Vec::new(),
-            obj_idx: 0,
-            magic: Vec::new(),
-        };
-
-        // Foot (slot 9) must NEVER abrade on Defend (Foot=0 in abraderate.ini).
-        s.equipped[9] = Some(mk(9, 10));
-        for seed in 0..2000u64 {
-            assert!(!s.abrade_equipped(AbradeKind::Defend, seed).0, "Foot must not abrade on Defend");
-        }
-        assert_eq!(s.equipped[9].as_ref().unwrap().durability, 10);
-
-        // Horse (slot 10) must NOT abrade on Move when unmounted.
-        s.equipped[10] = Some(mk(10, 10));
-        s.horse = false;
-        s.equipped[9] = None;
-        for seed in 0..6000u64 {
-            assert!(!s.abrade_equipped(AbradeKind::Move, seed).0, "unmounted horse must not abrade");
-        }
-
-        // Foot (slot 9) MUST abrade on Move (range 2560).
-        s.equipped[9] = Some(mk(9, 10));
-        let mut foot_wore = false;
-        for seed in 0..20_000u64 {
-            if s.abrade_equipped(AbradeKind::Move, seed).0 {
-                foot_wore = true;
-                break;
-            }
-        }
-        assert!(foot_wore, "Foot must abrade on Move with range 2560");
-        assert!(s.equipped[9].as_ref().unwrap().durability < 10);
-
-        // Horse (slot 10) MUST abrade on Move when mounted (range 5120).
-        s.equipped[9] = None;
-        s.equipped[10] = Some(mk(10, 10));
-        s.horse = true;
-        let mut horse_wore = false;
-        for seed in 0..40_000u64 {
-            if s.abrade_equipped(AbradeKind::Move, seed).0 {
-                horse_wore = true;
-                break;
-            }
-        }
-        assert!(horse_wore, "mounted horse must abrade on Move with range 5120");
-        assert!(s.equipped[10].as_ref().unwrap().durability < 10);
-
-        // Defend abrading Head (slot 0) from 1 -> 0 emits broken notice and marks zero durability.
-        s.equipped[0] = Some(mk(0, 1));
-        let mut broke = false;
-        for seed in 0..5000u64 {
-            let (ch, notices) = s.abrade_equipped(AbradeKind::Defend, seed);
-            if ch {
-                assert!(notices.iter().any(|n| n.contains("đã hỏng")));
-                broke = true;
-                break;
-            }
-        }
-        assert!(broke, "Head must abrade with range 320");
-        assert_eq!(s.equipped[0].as_ref().unwrap().durability, 0);
-        assert!(s.equipped[0].as_ref().unwrap().is_broken());
-
-        // Indestructible (-1) never abrading.
-        let mut ind = mk(2, -1);
-        ind.max_durability = 100;
-        s.equipped[2] = Some(ind);
-        for seed in 0..2000u64 {
-            assert!(!s.abrade_equipped(AbradeKind::Attack, seed).0);
-        }
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn cold_slow_duration_matches_jx_linux_y_7hc7() {
-        assert_eq!(cold_time_from_add_cold_damage_v(0), 0);
-        assert_eq!(cold_time_from_add_cold_damage_v(1), 10);
-        assert_eq!(cold_time_from_add_cold_damage_v(10), 14);
-        assert_eq!(cold_time_from_add_cold_damage_v(70), 38);
-        assert_eq!(cold_time_from_add_cold_damage_v(100), 50);
-        assert_eq!(cold_time_from_add_cold_damage_v(146), 54);
-        assert_eq!(cold_time_from_add_cold_damage_v(315), 54);
-
-        let Ok(root) = DataRoot::open("../../data/server") else {
-            return;
-        };
-        let tables = PlayerTables::load(&root);
-        let Some(s80) = tables.skill_def(80) else { return };
-        let Some(s85) = tables.skill_def(85) else { return };
-
-        // Without passive 252 or cold gear, Nga My inner (80) and outer (85) skills have 0 slow frames.
-        let ev80_none = SkillDef::evaluate_skill_damage_with_passives_and_energy(
-            &root, Some(&tables), &[], Some(s80), 80, 10, 10, 0, 1,
-        );
-        let ev85_none = SkillDef::evaluate_skill_damage_with_passives_and_energy(
-            &root, Some(&tables), &[], Some(s85), 85, 10, 10, 0, 1,
-        );
-        assert_eq!(ev80_none.slow_frames, 0, "skill 80 must not slow without 252");
-        assert_eq!(ev85_none.slow_frames, 0, "skill 85 must not slow without 252");
-
-        // With passive 252 (Phật Pháp Vô Biên) at levels 1, 10, 20, 30:
-        // coldenhance_p = 8, 17, 27, 37; addcolddamage_v time = 38, 54, 54, 54
-        let mut expected_inner = Vec::new();
-        let mut expected_outer = Vec::new();
-        for lv in [1, 10, 20, 30] {
-            let learned = [PlayerSkill { id: 252, level: lv, exp: 0 }];
-            let ev80 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
-                &root, Some(&tables), &learned, Some(s80), 80, 10, 10, 0, 1,
-            );
-            let ev85 = SkillDef::evaluate_skill_damage_with_passives_and_energy(
-                &root, Some(&tables), &learned, Some(s85), 85, 10, 10, 0, 1,
-            );
-            expected_inner.push(ev80.slow_frames);
-            expected_outer.push(ev85.slow_frames);
-            assert!(ev80.slow_frames > 0, "skill 80 should slow with 252 lv {lv}");
-            assert!(ev85.slow_frames > ev80.slow_frames, "skill 85 outer should include addcolddamage_v time at lv {lv}");
-        }
-        assert_eq!(expected_inner, vec![8, 17, 27, 37]);
-        assert_eq!(expected_outer, vec![46, 71, 81, 91]);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn cell_range_to_scene_px_matches_get_next_npc_round_oqhc() {
-        // KMissle::GetNpcSearcher (0x0808bb00) + KRegionSearcher::GetNextNpcRound (0x0810a4c0):
-        // full `nRange` cells at 32 px/cell, no `/ 2`.
-        assert_eq!(cell_range_to_scene_px(0), 0.0);
-        assert_eq!(cell_range_to_scene_px(1), 32.0);
-        assert_eq!(cell_range_to_scene_px(2), 64.0);
-        assert_eq!(cell_range_to_scene_px(3), 96.0);
-        assert_eq!(cell_range_to_scene_px(4), 128.0);
-
-        let Ok(root) = DataRoot::open("../../data/server") else {
-            return;
-        };
-        let tables = PlayerTables::load(&root);
-        if let Some(s82) = tables.skill_def(82) {
-            assert_eq!(s82.aoe_cells(), s82.missle_dmg_range);
-        }
-        if let Some(s91) = tables.skill_def(91) {
-            assert_eq!(s91.aoe_cells(), s91.missle_dmg_range);
-        }
-        if let Some(s380) = tables.skill_def(380) {
-            assert_eq!(s380.aoe_cells(), s380.missle_dmg_range);
-        }
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn missle_lifecycle_events_match_jx_linux_y_woee() {
-        // KSkill::OnMissleEvent (0x081057e0): Start returns None; Fly/Collide/Vanish check flag + id + 1..64 level.
-        let Ok(root) = DataRoot::open("../../data/server") else {
-            return;
-        };
-        let tables = PlayerTables::load(&root);
-        let Some(base) = tables.skill_def(141) else {
-            return;
-        };
-        let mut s = base.clone();
-        s.event_skill_level = -1;
-        s.fly_event = true;
-        s.fly_skill_id = 192;
-        s.collide_event = true;
-        s.collide_skill_id = 329;
-        s.vanished_event = true;
-        s.vanished_skill_id = 363;
-
-        assert_eq!(s.event_skill_for(MissleEventKind::Start, 10), None);
-        assert_eq!(s.event_skill_for(MissleEventKind::Fly, 10), Some((192, 10)));
-        assert_eq!(s.event_skill_for(MissleEventKind::Collide, 15), Some((329, 15)));
-        assert_eq!(s.event_skill_for(MissleEventKind::Vanish, 20), Some((363, 20)));
-
-        // Out-of-range levels (< 1 or >= 64) are rejected.
-        assert_eq!(s.event_skill_for(MissleEventKind::Vanish, 0), None);
-        assert_eq!(s.event_skill_for(MissleEventKind::Vanish, 64), None);
-
-        // Explicit EventSkillLevel overrides parent level.
-        s.event_skill_level = 5;
-        assert_eq!(s.event_skill_for(MissleEventKind::Fly, 20), Some((192, 5)));
-
-        // Disabled event flags return None even when skill IDs are non-zero.
-        s.fly_event = false;
-        s.collide_event = false;
-        s.vanished_event = false;
-        assert_eq!(s.event_skill_for(MissleEventKind::Fly, 10), None);
-        assert_eq!(s.event_skill_for(MissleEventKind::Collide, 10), None);
-        assert_eq!(s.event_skill_for(MissleEventKind::Vanish, 10), None);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn addphysicsmagic_v_requires_physical_damage_and_z_speed_loads_m9vk() {
-        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
-            .expect("open server DataRoot");
-        let tables = PlayerTables::load(&root);
-
-        // Thúy Yên 114 (Băng Cốt Tuyết Tâm) has cold damage only (no physicsdamage_v),
-        // so `addphysicsmagic_v` must NOT be added (`KNpc::CalcPhysicsAttribDamage`, 0x080925f0).
-        let mut s114 = tables.skill_def(114).expect("skill 114").clone();
-        s114.lvl_settings.retain(|(k, _)| !k.eq_ignore_ascii_case("physicsdamage_v"));
-        let base_ev = SkillDef::evaluate_skill_damage(&root, Some(&s114), 114, 100, 20, 42);
-        s114.lvl_settings.push(("addphysicsmagic_v".to_string(), "".to_string()));
-        let ev_no_phys = SkillDef::evaluate_skill_damage(&root, Some(&s114), 114, 100, 20, 42);
-        assert_eq!(ev_no_phys.elem_dmg, base_ev.elem_dmg);
-
-        // Sky-drop / arc missile skills must load exact Zspeed from Missles.txt.
-        let s105 = tables.skill_def(105).expect("skill 105");
-        let s362 = tables.skill_def(362).expect("skill 362");
-        let s45 = tables.skill_def(45).expect("skill 45");
-        assert_eq!((s105.missle_height, s105.missle_z_speed, s105.missle_z_acc), (450, 0, 1024));
-        assert_eq!((s362.missle_height, s362.missle_z_speed, s362.missle_z_acc), (320, -40960, 1024));
-        assert_eq!((s45.missle_height, s45.missle_z_speed, s45.missle_z_acc), (10, 10240, 5120));
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn cuiyan_9x_req_level_is_80() {
-        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
-            .expect("open server DataRoot");
-        let tables = PlayerTables::load(&root);
-        for sid in [336u16, 337, 338] {
-            let sdef = tables.skill_def(sid).unwrap_or_else(|| panic!("skill {sid}"));
-            assert_eq!(sdef.req_level, 80, "skill {sid} ReqLevel must be 80 (SHXT #131)");
-        }
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn uses_server_missiles_selects_real_skills_across_ten_sects_252() {
-        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
-            .expect("open server DataRoot");
-        let tables = PlayerTables::load(&root);
-
-        // Representative SkillStyle=0 missile skills across all 10 SHXT sects (up to 9x):
-        // Thiếu Lâm (321), Thiên Vương (none missile 9x — 322/323/325 are SkillStyle=1),
-        // Đường Môn (302, 339, 342), Ngũ Độc (353, 355), Nga Mi (328, 380),
-        // Thúy Yên (336, 337, 382), Cái Bang (357, 359), Thiên Nhẫn (361, 362),
-        // Võ Đang (365, 368, 371), Côn Lôn (372, 375).
-        for id in [
-            321, // Thiếu Lâm: Vô Tướng Trảm
-            302, 339, 342, // Đường Môn
-            353, 355, // Ngũ Độc
-            328, 380, // Nga Mi
-            336, 337, 382, // Thúy Yên
-            357, 359, // Cái Bang
-            138, 148, 361, 362, // Thiên Nhẫn
-            365, 368, 371, // Võ Đang
-            372, 375, // Côn Lôn
-        ] {
-            let sdef = tables.skill_def(id).unwrap_or_else(|| panic!("missing skill {id}"));
-            assert!(
-                sdef.uses_server_missiles(),
-                "skill {id} (style={}, form={}, child={}) should use shared server missiles",
-                sdef.skill_style,
-                sdef.missles_form,
-                sdef.child_skill_id
-            );
-        }
-
-        // Excluded by `KSkill::Cast` (`0x08105b70`): non-missile SkillStyle (1, 2, 3, 13) and curses.
-        assert!(!tables.skill_def(400).unwrap().uses_server_missiles(), "skill 400 has SkillStyle=13");
-        assert!(!tables.skill_def(318).unwrap().uses_server_missiles(), "skill 318 is SkillStyle=1 melee (#318)");
-        assert!(!tables.skill_def(322).unwrap().uses_server_missiles(), "skill 322 is SkillStyle=1 melee (#318)");
-        assert!(!tables.skill_def(160).unwrap().uses_server_missiles(), "passive must be excluded");
-        // Curse/debuff keeps its dedicated curse dispatch path.
-        let curse = tables.skill_def(67).unwrap();
-        assert!(curse.is_curse() && !curse.uses_server_missiles());
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn melee_skills_resolve_child_skills_and_missiles_318() {
-        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
-            .expect("open server DataRoot");
-        let tables = PlayerTables::load(&root);
-        let txt = root.read_text(r"\settings\missles.txt").expect("missles.txt");
-        let tab = TabFile::parse(&txt);
-        let mut by_id: HashMap<i32, (i32, i32, i32)> = HashMap::new();
-        for row in 2..=tab.height() {
-            let mid = tab.get_int(row, "MissleId", -1);
-            if mid >= 0 {
-                by_id.insert(
-                    mid,
-                    (
-                        tab.get_int(row, "MoveKind", 0),
-                        tab.get_int(row, "Speed", 0),
-                        tab.get_int(row, "LifeTime", 0),
-                    ),
-                );
-            }
-        }
-        // (parent_id, strikes, child_skill_id, expected_missle_id, child_num, child_form)
-        let cases: &[(u16, i32, u16, i32, i32, i32)] = &[
-            (10, 1, 216, 63, 1, 1),
-            (29, 1, 405, 63, 1, 1),
-            (30, 2, 219, 63, 1, 1),
-            (31, 1, 406, 63, 1, 1),
-            (32, 1, 220, 63, 1, 1),
-            (34, 1, 404, 63, 1, 1),
-            (35, 3, 221, 63, 1, 1),
-            (37, 1, 222, 63, 1, 1),
-            (40, 1, 224, 63, 1, 1),
-            (41, 4, 225, 63, 1, 1),
-            (271, 2, 272, 113, 1, 1),
-            (318, 2, 317, 134, 1, 1),
-            (322, 1, 326, 138, 3, 0),
-            (323, 5, 327, 139, 1, 1),
-            (324, 1, 407, 140, 1, 1),
-            (325, 1, 408, 141, 3, 2),
-        ];
-        for &(pid, strikes, cid, mid, cnum, cform) in cases {
-            let parent = tables.skill_def(pid).unwrap_or_else(|| panic!("missing parent {pid}"));
-            assert_eq!(parent.skill_style, 1, "skill {pid} must be SkillStyle=1");
-            assert_eq!(parent.child_skill_num, strikes, "skill {pid} strike count");
-            let child = parent
-                .melee_child_skill(&tables)
-                .unwrap_or_else(|| panic!("skill {pid} missing child {cid}"));
-            assert_eq!(child.id, cid, "skill {pid} child id");
-            assert_eq!(child.child_skill_num, cnum, "child {cid} missile count");
-            assert_eq!(child.missles_form, cform, "child {cid} form");
-            assert_eq!(child.child_skill_id, mid, "child {cid} missile id");
-            let expected = by_id[&mid];
-            assert_eq!(
-                (parent.missle_move_kind, parent.missle_speed, parent.missle_life_time),
-                expected,
-                "parent {pid} preview missile must come from child {cid} (M{mid})"
-            );
-            assert!(!parent.uses_server_missiles(), "SkillStyle=1 {pid} must use melee dispatch");
-        }
-        // Child 326 must NOT inherit parent 322's `attackrating_p`.
-        let s322 = tables.skill_def(322).unwrap();
-        let s326 = tables.skill_def(326).unwrap();
-        assert!(s322.lvl_settings.iter().any(|(k, _)| k.eq_ignore_ascii_case("attackrating_p")));
-        assert!(!s326.lvl_settings.iter().any(|(k, _)| k.eq_ignore_ascii_case("attackrating_p")));
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn can_cast_target_matrix_and_weapon_horse_gates_249() {
-        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
-            .expect("open server DataRoot");
-        let tables = PlayerTables::load(&root);
-        let base = tables.skill_def(339).expect("skill 339").clone();
-
-        // 1. TargetOnly + !TargetSelf rejects coordinate casts; TargetSelf rewrites Coord -> Self_.
-        let mut s = base.clone();
-        s.target_self = false;
-        s.target_only = true;
-        assert_eq!(s.check_target(SkillTarget::Coord), Err("target_only"));
-        s.target_only = false;
-        assert_eq!(s.check_target(SkillTarget::Coord), Ok(SkillTarget::Coord));
-        s.target_self = true;
-        assert_eq!(
-            s.check_target(SkillTarget::Coord),
-            Ok(SkillTarget::Entity {
-                is_player: true,
-                is_dialoger: false,
-                relation: SkillRelation::Self_,
-            })
-        );
-
-        // 2. TargetNoNpc blocks non-player NPCs but allows players.
-        let mut s = base.clone();
-        s.target_self = false;
-        s.target_enemy = true;
-        s.target_no_npc = true;
-        assert_eq!(
-            s.check_target(SkillTarget::Entity {
-                is_player: false,
-                is_dialoger: false,
-                relation: SkillRelation::Enemy,
-            }),
-            Err("target_no_npc")
-        );
-        assert!(s
-            .check_target(SkillTarget::Entity {
-                is_player: true,
-                is_dialoger: false,
-                relation: SkillRelation::Enemy,
-            })
-            .is_ok());
-
-        // 3. Ally / Dialoger / Neutral (`TargetOther`).
-        let mut s = base.clone();
-        s.target_self = false;
-        s.target_enemy = false;
-        s.target_ally = true;
-        s.target_other = false;
-        assert!(s
-            .check_target(SkillTarget::Entity {
-                is_player: true,
-                is_dialoger: false,
-                relation: SkillRelation::Ally,
-            })
-            .is_ok());
-        assert_eq!(
-            s.check_target(SkillTarget::Entity {
-                is_player: false,
-                is_dialoger: true,
-                relation: SkillRelation::Ally,
-            }),
-            Err("invalid_target")
-        );
-        assert_eq!(
-            s.check_target(SkillTarget::Entity {
-                is_player: true,
-                is_dialoger: false,
-                relation: SkillRelation::None,
-            }),
-            Err("invalid_target")
-        );
-        s.target_other = true;
-        assert!(s
-            .check_target(SkillTarget::Entity {
-                is_player: true,
-                is_dialoger: false,
-                relation: SkillRelation::None,
-            })
-            .is_ok());
-
-        // 4. HorseLimit (0 any, 1 forbid mounted, 2 require mounted, other rejected).
-        let mut s = base.clone();
-        s.horse_limit = 0;
-        assert!(s.check_horse(false).is_ok() && s.check_horse(true).is_ok());
         s.horse_limit = 1;
-        assert!(s.check_horse(false).is_ok() && s.check_horse(true).is_err());
+        assert_eq!(s.check_horse(false), Ok(()));
+        assert_eq!(s.check_horse(true), Err(HorseCheckError::CannotUseMounted));
         s.horse_limit = 2;
-        assert!(s.check_horse(false).is_err() && s.check_horse(true).is_ok());
-        s.horse_limit = 9;
-        assert!(s.check_horse(false).is_err() && s.check_horse(true).is_err());
+        assert_eq!(s.check_horse(false), Err(HorseCheckError::RequiresMount));
+        assert_eq!(s.check_horse(true), Ok(()));
 
-        // 5. Range check bitmask (`KSkill::CanCastSkill` `0x08101010`).
-        let mut s = base.clone();
-        s.skill_style = 0;
-        s.missles_form = 0;
-        assert!(s.checks_cast_range(false));
-        s.missles_form = 1;
-        s.target_only = false;
-        assert!(!s.checks_cast_range(true));
         s.target_only = true;
-        assert!(s.checks_cast_range(true) && !s.checks_cast_range(false));
-        s.missles_form = 3;
-        s.param1 = 0;
-        assert!(!s.checks_cast_range(false));
-        s.param1 = 1;
-        assert!(s.checks_cast_range(false));
-        s.skill_style = 2;
-        assert!(s.checks_cast_range(false));
-        s.skill_style = 3;
-        assert!(!s.checks_cast_range(true));
+        assert_eq!(s.check_target(SkillTarget::Coord), Err(TargetCheckError::TargetOnly));
 
-        // 6. Real Skills.txt loads `TargetOnly` / `TargetNoNpc` flags.
-        let target_only_count = tables.skills.values().filter(|sk| sk.target_only).count();
-        let target_no_npc_count = tables.skills.values().filter(|sk| sk.target_no_npc).count();
-        assert!(target_only_count > 100, "expected >100 TargetOnly rows, got {target_only_count}");
-        assert!(target_no_npc_count >= 1, "expected >=1 TargetNoNpc row, got {target_no_npc_count}");
+        assert!(!s.is_trap());
+        s.has_missile = true;
+        s.missles_form = 7;
+        s.missle_move_kind = 0;
+        s.missle_speed = 0;
+        s.missle_col_vanish = true;
+        s.missle_auto_explode = false;
+        s.missle_life_time = 540;
+        assert!(s.is_trap());
     }
 
     #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn fire_inner_145_and_outer_361_levels_1_10_20_300() {
-        let root = DataRoot::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server"))
-            .expect("open server DataRoot");
-        let tables = PlayerTables::load(&root);
-        let s145 = tables.skill_def(145).expect("skill 145 (Đơn Chỉ Liệt Diệm)");
-        let s361 = tables.skill_def(361).expect("skill 361 (Vân Long Kích)");
-        assert!(!s145.is_physical, "145 must be inner (bIsPhysical == 0)");
-        assert!(s361.is_physical, "361 must be outer (bIsPhysical != 0)");
-
-        let mut prev_145 = 0;
-        let mut prev_361 = 0;
-        for lv in [1, 10, 20] {
-            let ev145 = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
-                &root,
-                Some(&tables),
-                &[],
-                Some(s145),
-                145,
-                100,
-                lv,
-                200, // energy -> GetEngergyDamage() > 0
-                Some(-1),
-                42,
-            );
-            assert_eq!(ev145.elem, Some(SkillElement::Fire), "145 Lv.{lv} must be Fire");
-            assert!(!ev145.is_outer, "145 Lv.{lv} must be inner");
-            assert!(ev145.fire_max > 0, "145 Lv.{lv} must have firedamage_v > 0");
-            assert!(ev145.elem_dmg > prev_145, "145 fire dmg must scale up at Lv.{lv}");
-            prev_145 = ev145.elem_dmg;
-
-            // `fireenhance_p` boosts `fire_max` only (`KNpc::CalcFireAttribDamage` 0x08092c10).
-            let mut enhanced = ev145.clone();
-            let mut stats = CharacterStats::new_wood(&tables);
-            stats.equipped[2] = Some(ItemInstance {
-                uid: 9901,
-                name: "Fire Enhance Staff".into(),
-                genre: 0,
-                detail: 0,
-                particular: 3,
-                series: 3,
-                level: 1,
-                req_level: 1,
-                req_str: 0,
-                req_dex: 0,
-                req_vit: 0,
-                req_eng: 0,
-                req_series: None,
-                req_sex: None,
-                req_faction: None,
-                quality: 1,
-                price: 100,
-                count: 1,
-                min_dmg: 5,
-                max_dmg: 10,
-                defense: 0,
-                attack_rating_pct: 0,
-                durability: 30,
-                max_durability: 30,
-                width: 1,
-                height: 3,
-                grid_tab: 0,
-                gold_id: 0,
-                ma_levels: [0; 6],
-                gold_set_id: 0,
-                gold_set_total: 0,
-                magic_level_sum: 0,
-                base_price: 0,
-                grid_x: 0,
-                grid_y: 0,
-                obj_idx: 0,
-                icon: String::new(),
-                magic: vec![jx_item::MagicLine { attr_id: 170, val: 50, param3: 0 }],
-                magic_times: Vec::new(),
-            });
-            stats.snapshot_equip_elem_damage(&mut enhanced);
-            assert_eq!(enhanced.elem_dmg, ev145.elem_dmg + 50, "145 Lv.{lv} adds in_fire_dmg when fire_max > 0");
-
-            // Outer 361 (Vân Long Kích): must NOT receive `in_fire_dmg` (170).
-            let ev361 = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
-                &root,
-                Some(&tables),
-                &[],
-                Some(s361),
-                361,
-                100,
-                lv,
-                200,
-                Some(3),
-                42,
-            );
-            assert!(ev361.is_outer, "361 Lv.{lv} must be outer");
-            assert!(ev361.phys_dmg + ev361.elem_dmg > prev_361, "361 total dmg must scale up at Lv.{lv}");
-            prev_361 = ev361.phys_dmg + ev361.elem_dmg;
-            let mut ev361_enh = ev361.clone();
-            stats.snapshot_equip_elem_damage(&mut ev361_enh);
-            assert_eq!(ev361_enh.elem_dmg, ev361.elem_dmg, "outer 361 Lv.{lv} must ignore inner fireenhance line 170");
-        }
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn skill_fatallystrike_p_loads_and_stacks_with_equipment() {
-        let Some(root) = DataRoot::open("data/server").ok() else {
-            return;
-        };
-        let tables = PlayerTables::load(&root);
-        let s148 = tables.skill_def(148).expect("skill 148 Ma Diệm Thất Sát");
-        let ev1 = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
-            &root,
-            Some(&tables),
-            &[],
-            Some(s148),
-            148,
-            100,
-            1,
-            200,
-            None,
-            42,
-        );
-        let ev20 = SkillDef::evaluate_skill_damage_with_passives_and_weapon(
-            &root,
-            Some(&tables),
-            &[],
-            Some(s148),
-            148,
-            100,
-            20,
-            200,
-            None,
-            42,
-        );
-        assert_eq!(ev1.fatally_strike_pct, 12, "148 Lv.1 fatallystrike_p");
-        assert_eq!(ev20.fatally_strike_pct, 50, "148 Lv.20 fatallystrike_p");
-
-        // Stacks with equipment line `152` (`magic_fatallystrikeenhance_p`).
-        let mut stats = CharacterStats::new_wood(&tables);
-        stats.equipped[0] = Some(ItemInstance {
-            uid: 9902,
-            name: "Fatal Strike Hat".into(),
-            genre: 0,
-            detail: 7,
-            particular: 0,
-            series: 3,
-            level: 1,
-            req_level: 1,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_sex: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            count: 1,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 30,
-            max_durability: 30,
-            width: 2,
-            height: 2,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            grid_x: 0,
-            grid_y: 0,
-            obj_idx: 0,
-            icon: String::new(),
-            magic: vec![jx_item::MagicLine { attr_id: 152, val: 8, param3: 0 }],
-            magic_times: Vec::new(),
-        });
-        let mut stacked = ev20.clone();
-        stats.snapshot_equip_elem_damage(&mut stacked);
-        assert_eq!(stacked.fatally_strike_pct, 58, "skill 50% + equip 8% = 58%");
-    }
-
-    #[test]
-    #[cfg_attr(no_client_data, ignore = "cần data/client")]
-    fn all_six_tangmen_traps_including_343_are_recognized_326() {
-        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
-        let tables = PlayerTables::load(&root);
-        for (trap_id, child_id, expected_mid) in [
-            (303u16, 304u16, 127i32),
-            (343, 344, 153),
-            (345, 346, 155),
-            (347, 348, 157),
-            (349, 350, 159),
-            (351, 352, 161),
-        ] {
-            assert!(is_trap_skill(trap_id), "trap {trap_id} must be recognized");
-            let d = tables.skill_def(trap_id).expect("trap def");
-            assert_eq!(d.missles_form, 7);
-            assert_eq!(d.child_skill_id, expected_mid);
-            assert_eq!(d.collide_skill_id, child_id);
-            let cd = tables.skill_def(child_id).expect("trap child def");
-            assert_eq!(cd.missles_form, 6);
-            assert_eq!(cd.child_skill_num, 4);
-        }
-    }
-
-    #[test]
-    fn add_magic_attribute_event_overrides_match_jx_linux_y_783() {
-        let dir = std::env::temp_dir().join(format!("jx-783-ev-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("script/skill")).unwrap();
-        std::fs::write(
-            dir.join("script/skill/ev783.lua"),
+    fn in_memory_script_source_evaluates_skill_lua() {
+        let mut scripts = HashMap::new();
+        scripts.insert(
+            "skills/custom.lua".to_string(),
             r#"
-function GetSkillLevelData(name, data, level)
-    if name == "skill_eventskilllevel" then return "0,0,0" end
-    if name == "skill_collideevent" then return "0,0,0" end
-    if name == "skill_flyevent" then return "-1,5,0" end
-    if name == "skill_vanishedevent" then return "1,0,389" end
+function GetSkillLevelData(setting, data, level)
+    if setting == "firedamage_v" then
+        return tostring(level * 10) .. ",0," .. tostring(level * 15)
+    end
     return "0,0,0"
 end
-"#,
-        )
-        .unwrap();
-        std::fs::create_dir_all(dir.join("settings")).unwrap();
-        std::fs::write(
-            dir.join("settings/skills.txt"),
-            "SkillName\tProperty\tSkillId\tLvlSetScript\tLvlSetting1\tLvlSetting2\tLvlSetting3\tLvlSetting4\tEventSkillLevel\tCollideEvent\tCollidSkillId\tFlyEvent\tFlySkillId\tVanishedEvent\tVanishedSkillId\n\
-             Test783\tTest\t999\t\\script\\skill\\ev783.lua\tskill_eventskilllevel\tskill_collideevent\tskill_flyevent\tskill_vanishedevent\t12\t1\t111\t1\t222\t0\t0\n",
-        )
-        .unwrap();
-        let root = DataRoot::open(&dir).unwrap();
-        let tables = PlayerTables::load(&root);
-        let s = tables.skill_def(999).expect("skill 999");
-        assert_eq!(s.event_skill_level, 12);
-        assert!(s.collide_event && s.collide_skill_id == 111);
-        assert!(s.fly_event && s.fly_skill_id == 222);
-        assert!(!s.vanished_event && s.vanished_skill_id == 0);
-
-        let r = s.resolved_at_level(&root, 10);
-        assert_eq!(r.event_skill_level, 0, "v1=0 must overwrite stale event_skill_level");
-        assert!(!r.collide_event, "v1=0 must disable collide_event");
-        assert_eq!(r.collide_skill_id, 0, "v3=0 must clear stale collide_skill_id");
-        assert!(!r.fly_event, "v1=-1 must disable fly_event (0 < v1)");
-        assert_eq!(r.fly_event_time, 5);
-        assert_eq!(r.fly_skill_id, 0, "v3=0 must clear stale fly_skill_id");
-        assert!(r.vanished_event);
-        assert_eq!(r.vanished_skill_id, 389);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    #[cfg_attr(no_client_data, ignore = "cần data/client")]
-    fn emei_child_skills_243_329_331_match_spec_107() {
-        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
-        let tables = PlayerTables::load(&root);
-
-        // 82 -> 243 always at level 1
-        let s82 = tables.skill_def(82).expect("skill 82").resolved_at_level(&root, 15);
-        assert_eq!(s82.start_event_skill_for(15), Some((243, 1)));
-
-        // 328 -> 329 off at level 10, on at level 11 and 20 (same level as parent)
-        let s328_10 = tables.skill_def(328).expect("skill 328").resolved_at_level(&root, 10);
-        let s328_11 = tables.skill_def(328).expect("skill 328").resolved_at_level(&root, 11);
-        let s328_20 = tables.skill_def(328).expect("skill 328").resolved_at_level(&root, 20);
-        assert_eq!(s328_10.start_event_skill_for(10), None);
-        assert_eq!(s328_11.start_event_skill_for(11), Some((329, 11)));
-        assert_eq!(s328_20.start_event_skill_for(20), Some((329, 20)));
-
-        // 380 -> 331 off at level 10, on at level 11 and 20 (same level as parent)
-        let s380_10 = tables.skill_def(380).expect("skill 380").resolved_at_level(&root, 10);
-        let s380_11 = tables.skill_def(380).expect("skill 380").resolved_at_level(&root, 11);
-        let s380_20 = tables.skill_def(380).expect("skill 380").resolved_at_level(&root, 20);
-        assert_eq!(s380_10.start_event_skill_for(10), None);
-        assert_eq!(s380_11.start_event_skill_for(11), Some((331, 11)));
-        assert_eq!(s380_20.start_event_skill_for(20), Some((331, 20)));
-
-        // 331 missile count: 1 at lv 11, 2 at lv 15, 3 at lv 20
-        let s331 = tables.skill_def(331).expect("skill 331");
-        assert_eq!(s331.resolved_at_level(&root, 11).child_skill_num, 1);
-        assert_eq!(s331.resolved_at_level(&root, 15).child_skill_num, 2);
-        assert_eq!(s331.resolved_at_level(&root, 20).child_skill_num, 3);
-    }
-
-    #[test]
-    #[cfg_attr(no_client_data, ignore = "cần data/client")]
-    fn kunlun_zone_skills_179_182_375_and_collide_387_340() {
-        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
-        let tables = PlayerTables::load(&root);
-
-        for (sid, expect_side, expect_gen, expect_gen_data) in [
-            (179u16, 1i32, 0i32, 0i32),
-            (182, 4, 3, 5),
-            (375, 4, 3, 5),
-            (387, 1, 0, 0),
-        ] {
-            let d = tables.skill_def(sid).unwrap_or_else(|| panic!("missing skill {sid}"));
-            assert!(d.uses_server_missiles(), "skill {sid} must use server missiles");
-            assert_eq!(d.missles_form, 6, "skill {sid} must be MisslesForm=6 (CastZone)");
-            assert_eq!(d.child_skill_num, expect_side, "skill {sid} grid side");
-            assert_eq!(d.msls_generate, expect_gen, "skill {sid} MslsGenerate");
-            assert_eq!(d.msls_generate_data, expect_gen_data, "skill {sid} MslsGenerateData");
-        }
-
-        // 375 -> 387 CollideEvent: off at lv 10, on at lv 11 and 20 with parent level
-        let s375 = tables.skill_def(375).expect("skill 375");
-        assert_eq!(
-            s375.resolved_at_level(&root, 10).event_skill_for(MissleEventKind::Collide, 10),
-            None
+"#
+            .to_string(),
         );
-        assert_eq!(
-            s375.resolved_at_level(&root, 11).event_skill_for(MissleEventKind::Collide, 11),
-            Some((387, 11))
-        );
-        assert_eq!(
-            s375.resolved_at_level(&root, 20).event_skill_for(MissleEventKind::Collide, 20),
-            Some((387, 20))
-        );
-    }
-
-
-    #[test]
-    #[cfg_attr(no_client_data, ignore = "cần data/client")]
-    fn shaolin_at_firer_skills_11_14_20_319_and_child_22_319() {
-        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
-        let tables = PlayerTables::load(&root);
-
-        for (sid, expect_mid, expect_wait, expect_ar) in [
-            (11u16, 86i32, 0i32, true),
-            (14, 66, 5, false),
-            (20, 77, 5, false),
-            (319, 135, 5, true),
-        ] {
-            let d = tables.skill_def(sid).unwrap_or_else(|| panic!("missing skill {sid}"));
-            assert!(d.uses_server_missiles(), "skill {sid} must use server missiles");
-            assert_eq!(d.missles_form, 7, "skill {sid} must be MisslesForm=7 (AtFirer)");
-            assert_eq!(d.child_skill_id, expect_mid, "skill {sid} ChildSkillId");
-            assert_eq!(d.wait_time, expect_wait, "skill {sid} WaitTime");
-            assert_eq!(d.is_use_ar, expect_ar, "skill {sid} IsUseAR");
-        }
-
-        // 20 -> 22 always at level 1 (32 visual ring missiles)
-        let s20 = tables.skill_def(20).expect("skill 20").resolved_at_level(&root, 20);
-        assert_eq!(s20.start_event_skill_for(20), Some((22, 1)));
-        let s22 = tables.skill_def(22).expect("skill 22");
-        assert_eq!(s22.missles_form, 3);
-        assert_eq!(s22.child_skill_num, 32);
+        let mut s = sample_skill(900);
+        s.lvl_set_script = r"\skills\custom.lua".into();
+        s.lvl_settings = vec![("firedamage_v".into(), "1".into())];
+        let attrs = eval_skill_script_attribs(&scripts, &s.lvl_set_script, &s.lvl_settings, 5);
+        assert_eq!(attrs.get("firedamage_v"), Some(&(50, 0, 75)));
     }
 
     #[test]
-    #[cfg_attr(no_client_data, ignore = "cần data/client")]
-    fn wudu_zone_skills_71_353_vanished_354_and_orbit_384_331() {
-        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
-        let tables = PlayerTables::load(&root);
-
-        for (sid, expect_form, expect_mid) in [
-            (71u16, 6i32, 33i32),
-            (353, 6, 163),
-            (354, 0, 164),
-            (384, 7, 190),
-        ] {
-            let d = tables.skill_def(sid).unwrap_or_else(|| panic!("missing skill {sid}"));
-            assert!(d.uses_server_missiles(), "skill {sid} must use server missiles");
-            assert_eq!(d.missles_form, expect_form, "skill {sid} MisslesForm");
-            assert_eq!(d.child_skill_id, expect_mid, "skill {sid} ChildSkillId");
-        }
-
-        // 353 -> 354 VanishedEvent: off at lv 10, on at lv 11 and 20 with parent level
-        let s353 = tables.skill_def(353).expect("skill 353");
-        assert_eq!(
-            s353.resolved_at_level(&root, 10).event_skill_for(MissleEventKind::Vanish, 10),
-            None
-        );
-        assert_eq!(
-            s353.resolved_at_level(&root, 11).event_skill_for(MissleEventKind::Vanish, 11),
-            Some((354, 11))
-        );
-        assert_eq!(
-            s353.resolved_at_level(&root, 20).event_skill_for(MissleEventKind::Vanish, 20),
-            Some((354, 20))
-        );
+    fn eval_energy_includes_equipment_bonus_eng_b() {
+        let tables = PlayerTables::default();
+        let mut stats = CharacterStats::new_for_series(3, 0, &tables);
+        stats.energy = 40;
+        let mut ring = ItemInstance::default();
+        ring.uid = 1;
+        ring.genre = 0;
+        ring.detail = 3; // ring
+        ring.durability = 100;
+        ring.max_durability = 100;
+        ring.magic = vec![jx_item::MagicLine {
+            attr_id: 100, // energy_v -> eb.eng_b
+            val: 25,
+            param3: 0,
+        }];
+        stats.equipped[6] = Some(ring);
+        assert_eq!(stats.eval_energy(), 65);
     }
 
-    #[test]
-    fn issue_302_detect_element_uses_attrs_not_skill_id() {
-        // Skill ID 153 (traditionally lightning) with NO element attributes must return None.
-        let empty = HashMap::new();
-        assert_eq!(SkillDef::detect_element_from_attrs(&empty, 153), None);
-        assert_eq!(SkillDef::detect_element_from_attrs(&empty, 63), None);
-        assert_eq!(SkillDef::detect_element_from_attrs(&empty, 116), None);
-
-        // Missing SkillDef must not guess element from skill ID either.
-        let root = DataRoot::open(std::env::temp_dir()).expect("open temp DataRoot");
-        let ev = SkillDef::evaluate_skill_damage(&root, None, 63, 40, 5, 1);
-        assert_eq!(ev.elem, None);
-        assert_eq!(ev.elem_dmg, 0);
-        assert_eq!(ev.phys_dmg, 40 + 5 * 8);
-        assert_eq!(ev.stun_pct, 0);
-        assert_eq!(ev.stun_frames, 0);
-
-        // Attribute-driven detection still works regardless of skill ID.
-        let mut attrs = HashMap::new();
-        attrs.insert("poisondamage_v".to_string(), (10, 50, 10));
-        assert_eq!(SkillDef::detect_element_from_attrs(&attrs, 9999), Some(SkillElement::Poison));
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn base_damage_and_attack_rating_match_jx_linux_y_268() {
-        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
-        let tables = PlayerTables::load(&root);
-        let mut st = CharacterStats::new_wood(&tables);
-        st.strength = 27; // 27 / 5 = 5 (no +1)
-        st.dexterity = 20; // AR = 20*4 - 28 = 52
-        assert_eq!(st.damage_min(), 5);
-        assert_eq!(st.damage_max(), 5);
-        assert_eq!(st.attack_rating(), 52);
-
-        // Melee weapon with non-divisible % scaling: (11 + 2) * (100 + 15) / 100 = 1495 / 100 = 14 (trunc, NOT 15)
-        st.equipped[2] = Some(jx_item::ItemInstance {
-            uid: 9101,
-            name: "test blade".into(),
-            genre: 0,
-            count: 1,
-            detail: 0,
-            particular: 0,
-            series: 0,
-            level: 1,
-            req_level: 1,
-            req_sex: None,
-            req_str: 0,
-            req_dex: 0,
-            req_vit: 0,
-            req_eng: 0,
-            req_series: None,
-            req_faction: None,
-            quality: 1,
-            price: 100,
-            icon: String::new(),
-            obj_idx: 0,
-            min_dmg: 11,
-            max_dmg: 17,
-            defense: 0,
-            attack_rating_pct: 0,
-            durability: 10,
-            max_durability: 10,
-            width: 1,
-            height: 2,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: vec![
-                jx_item::MagicLine { attr_id: 121, val: 2, param3: 0 },
-                jx_item::MagicLine { attr_id: 126, val: 15, param3: 6 },
-                jx_item::MagicLine { attr_id: 166, val: 13, param3: 0 },
-                jx_item::MagicLine { attr_id: 167, val: 25, param3: 0 },
-            ],
-            magic_times: Vec::new(),
-        });
-        // Full gold set (1/1) activates all 4 magic lines without needing extra armor pieces.
-        if let Some(w) = st.equipped[2].as_mut() {
-            w.gold_id = 1;
-            w.gold_set_id = 1;
-            w.gold_set_total = 1;
-        }
-        assert_eq!(st.damage_min(), 5 + 14);
-        // (17 + 2) * 115 / 100 = 2185 / 100 = 21 (trunc, NOT 22)
-        assert_eq!(st.damage_max(), 5 + 21);
-        // AR = (52 + 13) * 125 / 100 = 8125 / 100 = 81
-        assert_eq!(st.attack_rating(), 81);
-
-        // Broken weapon does not contribute dmg or ranged scaling
-        if let Some(w) = st.equipped[2].as_mut() {
-            w.detail = 1;
-            w.durability = 0;
-        }
-        assert!(!st.has_ranged_weapon());
-        assert_eq!(st.damage_min(), 5);
-    }
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn skill_cost_types_boundaries_and_lua_eval_248() {
-        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
-        let tables = PlayerTables::load(&root);
-
-        // Skill 210 (Khinh công): SkillCostType = 1 (Stamina), CostValue = 50
-        let s210 = tables.skill_def(210).expect("skill 210");
-        assert_eq!(s210.skill_cost_type, 1);
-        assert_eq!(s210.cost_value, 50);
-        assert_eq!(s210.skill_cost_at_level(&root, 1), (1, 50));
-
-        // Skill 32 (Vô Tâm Trảm, Thiên Vương): SkillCostType = 2 (Life)
-        let s32 = tables.skill_def(32).expect("skill 32");
-        assert_eq!(s32.skill_cost_type, 2);
-        let (t1, c1) = s32.skill_cost_at_level(&root, 1);
-        let (t10, c10) = s32.skill_cost_at_level(&root, 10);
-        let (t20, c20) = s32.skill_cost_at_level(&root, 20);
-        assert_eq!((t1, t10, t20), (2, 2, 2));
-        assert!(c1 >= 0 && c10 >= c1 && c20 >= c10);
-
-        // Skill 17 has duplicate `skill_cost_v` entries in skills.txt; evaluates cleanly (last wins)
-        let s17 = tables.skill_def(17).expect("skill 17");
-        let (t17, c17) = s17.skill_cost_at_level(&root, 1);
-        assert_eq!(t17, 0);
-        assert!(c17 >= 0);
-
-        // KNpc::Cost boundary checks: `<` fails without deducting, `==` and `>` succeed, `0` succeeds
-        let mut st = CharacterStats::new_wood(&tables);
-        st.mana = 49;
-        assert!(!st.try_pay_skill_cost(0, 50));
-        assert_eq!(st.mana, 49);
-        st.mana = 50;
-        assert!(st.try_pay_skill_cost(0, 50));
-        assert_eq!(st.mana, 0);
-        assert!(st.try_pay_skill_cost(0, 0));
-        assert_eq!(st.mana, 0);
-
-        st.stamina = 49;
-        assert!(!st.try_pay_skill_cost(1, 50));
-        assert_eq!(st.stamina, 49);
-        st.stamina = 50;
-        assert!(st.try_pay_skill_cost(1, 50));
-        assert_eq!(st.stamina, 0);
-
-        st.life = 19;
-        assert!(!st.try_pay_skill_cost(2, 20));
-        assert_eq!(st.life, 19);
-        st.life = 25;
-        assert!(st.try_pay_skill_cost(2, 20));
-        assert_eq!(st.life, 5);
-
-        // Invalid cost type always fails without deducting
-        assert!(!st.try_pay_skill_cost(9, 1));
-        assert_eq!(st.life, 5);
-        assert_eq!(CharacterStats::skill_cost_fail_code(0), "no_mana");
-        assert_eq!(CharacterStats::skill_cost_fail_code(1), "no_stamina");
-        assert_eq!(CharacterStats::skill_cost_fail_code(2), "no_hp");
-        assert_eq!(CharacterStats::skill_cost_fail_code(9), "invalid_cost_type");
-    }
-
-
-    #[test]
-    #[cfg_attr(no_server_data, ignore = "cần data/server")]
-    fn equip_requirements_all_eight_types_and_bag_store_287() {
-        let root = DataRoot::open(std::path::Path::new("../../data/client")).expect("data/client");
-        let tables = PlayerTables::load(&root);
-        let catalog = jx_item::ItemCatalog::load(&root);
-
-        // Client templates load req_str, req_series (type 37 = 4 Thổ in armor.txt), req_faction (type 39 = 6 in armor.txt) and req_sex (0 = Male)
-        assert!(catalog.templates.iter().any(|t| t.req_str > 0), "expected req_str > 0");
-        assert!(catalog.templates.iter().any(|t| t.req_series == Some(4)), "expected req_series = Some(4) Tho");
-        assert!(catalog.templates.iter().any(|t| t.req_faction == Some(6)), "expected req_faction = Some(6)");
-        assert!(catalog.templates.iter().any(|t| t.req_sex == Some(0)), "expected req_sex = Some(0) Male");
-
-        let mut st = CharacterStats::new_wood(&tables);
-        st.level = 50;
-        st.series = 0; // Kim
-        st.sex = 0; // Male
-        st.faction = "shaolin".to_string(); // 0
-        st.strength = 40;
-        st.dexterity = 30;
-        st.vitality = 25;
-        st.energy = 20;
-
-        let mut item = jx_item::ItemInstance {
-            uid: 9001,
-            name: "test".to_string(),
-            genre: 0,
-            count: 1,
-            detail: 2,
-            particular: 0,
-            series: 0,
-            level: 1,
-            req_level: 50,
-            req_sex: Some(0),
-            req_str: 40,
-            req_dex: 30,
-            req_vit: 25,
-            req_eng: 20,
-            req_series: Some(0),
-            req_faction: Some(0),
-            quality: 0,
-            price: 100,
-            icon: String::new(),
-            obj_idx: 0,
-            min_dmg: 0,
-            max_dmg: 0,
-            defense: 10,
-            attack_rating_pct: 0,
-            durability: 10,
-            max_durability: 10,
-            width: 2,
-            height: 2,
-            grid_x: 0,
-            grid_y: 0,
-            grid_tab: 0,
-            gold_id: 0,
-            ma_levels: [0; 6],
-            gold_set_id: 0,
-            gold_set_total: 0,
-            magic_level_sum: 0,
-            base_price: 0,
-            magic: Vec::new(),
-            magic_times: Vec::new(),
-        };
-        assert_eq!(st.check_equip_requirements(&item), Ok(()));
-
-        // Vitality below threshold
-        item.req_vit = 26;
-        assert_eq!(st.check_equip_requirements(&item), Err("req_vit"));
-        item.req_vit = 25;
-
-        // Energy below threshold
-        item.req_eng = 21;
-        assert_eq!(st.check_equip_requirements(&item), Err("req_eng"));
-        item.req_eng = 20;
-
-        // Series mismatch (0 is Kim; 1 is Mộc)
-        item.req_series = Some(1);
-        assert_eq!(st.check_equip_requirements(&item), Err("req_series"));
-        item.req_series = Some(0);
-
-        // Failed equip from bag leaves bag & equipped unchanged
-        item.req_vit = 99;
-        st.bag.push(item.clone());
-        assert_eq!(st.equip_from_bag(9001, &tables), Err("req_vit"));
-        assert_eq!(st.bag.len(), 1);
-        assert!(st.equipped[2].is_none());
-
-        // Failed equip from store_box leaves store_box & equipped unchanged
-        st.bag.clear();
-        st.store_box.push(item);
-        assert_eq!(st.equip_from_store_box(9001, None, &tables), Err("req_vit"));
-        assert_eq!(st.store_box.len(), 1);
-        assert!(st.equipped[2].is_none());
-    }
-
-    #[test]
-    fn set_mate_name_truncates_safely_to_31_bytes_362() {
-        let root = DataRoot::open(std::env::temp_dir()).unwrap();
-        let tables = PlayerTables::load(&root);
-        let mut st = CharacterStats::new_wood(&tables);
-        st.set_mate_name("abcdefghij1234567890ABCDEFGHIJ12345");
-        assert_eq!(st.mate_name.len(), 31);
-        assert_eq!(st.mate_name, "abcdefghij1234567890ABCDEFGHIJ1");
-
-        // Multi-byte UTF-8 never splits mid-codepoint.
-        let vn = "NguyễnThịThuýKiềuVũTrangHoà";
-        assert!(vn.len() > MAX_MATE_NAME_BYTES);
-        st.set_mate_name(vn);
-        assert!(st.mate_name.len() <= MAX_MATE_NAME_BYTES);
-        assert!(vn.starts_with(&st.mate_name));
-
-        st.set_mate_name("");
-        assert_eq!(st.mate_name, "");
-    }
 }

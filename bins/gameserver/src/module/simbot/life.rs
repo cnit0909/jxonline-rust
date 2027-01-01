@@ -10,7 +10,7 @@ use jx_simbot::{ActivityKind, ArchetypeConfig, BotProfile, SimbotConfig, TrainMa
 use crate::combat::{scene_dist, NpcInstance};
 use crate::item::{GroundItem, ITEM_GENRE_MEDICINE};
 use crate::listen::{Role, World};
-use crate::player::{is_trap_skill, CharacterStats, MoveState, PlayerTables, SkillRelation, SkillTarget};
+use crate::player::{CharacterStats, MoveState, PlayerTables, SkillRelation, SkillTarget};
 
 use super::client::{stand_line, ServerLine};
 use super::client::TALK_REACH;
@@ -73,6 +73,10 @@ pub struct Scene<'a> {
     pub npcs: &'a [NpcInstance],
     pub ground: &'a [GroundItem],
     pub pk_targets: &'a HashMap<String, super::pk_ai::PkTarget>,
+    /// Precomputed `team_id -> SquadOrders` (avoids re-locking `world.accounts` inside `decide`).
+    pub squad_orders: &'a HashMap<u32, super::companion::SquadOrders>,
+    /// Same-map living allies per simbot (real players first, then lowest HP%).
+    pub party_allies: &'a HashMap<String, Vec<super::social::AllySnapshot>>,
 }
 
 /// The bot that decides now.
@@ -101,6 +105,13 @@ impl Me<'_> {
 
     fn archetype<'c>(&self, cfg: &'c SimbotConfig) -> Option<&'c ArchetypeConfig> {
         cfg.archetypes.iter().find(|a| a.id == self.bot.archetype)
+    }
+
+    fn auto_preset(&self, cfg: &SimbotConfig) -> jx_simbot::FactionAutoPreset {
+        match self.archetype(cfg) {
+            Some(arch) => jx_simbot::resolve_archetype_preset(arch),
+            None => jx_simbot::default_preset_for_faction(&self.bot.faction),
+        }
     }
 
     /// True once in `seconds`.
@@ -145,6 +156,7 @@ struct Mind {
     /// Look for a better attack at this tick.
     attack_until: u64,
     next_drink: u64,
+    next_auto_buff: u64,
     pk_phase: usize,
     next_pk_switch: u64,
     /// Sitting until life and mana are back.
@@ -275,6 +287,9 @@ impl Life {
             (Some("attack" | "cast" | "aura"), _) => {
                 if let Some(mind) = self.minds.get_mut(&bot) {
                     mind.attack_until = 0;
+                    if verb == Some("cast") {
+                        mind.next_auto_buff = now + 10 * SECOND;
+                    }
                 }
             }
             _ => {}
@@ -282,6 +297,47 @@ impl Life {
     }
 
     pub fn heard(&mut self, _bot: u32, _lines: &[ServerLine]) {}
+
+    /// Simplified grinding step for ephemeral map-filler bots on their assigned training map.
+    /// Reuses combat, buffs/auras, dialog cleanup, and roams to a new monster cluster whenever
+    /// local monsters around `home_spot` clear out or `PathNotFound` occurs.
+    pub(super) fn hunt_map_filler(
+        &mut self,
+        scene: &Scene,
+        me: &mut Me,
+        home_spot: &mut (i32, i32),
+    ) -> Act {
+        let close = self.close_menus(scene, me);
+        if close != Act::Pass {
+            return close;
+        }
+        let hunted = self.hunt(scene, me);
+        if hunted != Act::Pass {
+            return hunted;
+        }
+        let reach = me.reach(scene.now);
+        let dist = scene_dist(me.role.x, me.role.y, home_spot.0, home_spot.1);
+        let mut need_roam = dist <= 160.0 && me.every(scene.now, 4);
+        if dist > 160.0 {
+            match self.walker.step(scene.world, me.bot.bot_id, me.at(), *home_spot, reach) {
+                WalkStep::Move { x, y, dir } => return Act::Cmd(run_to(x, y, dir)),
+                WalkStep::Searching => return Act::Wait,
+                WalkStep::Arrived => need_roam = true,
+                WalkStep::PathNotFound => need_roam = true,
+            }
+        }
+        if need_roam {
+            if let Some(next_spot) = pick_roam_cluster(scene, me, *home_spot) {
+                *home_spot = next_spot;
+                match self.walker.step(scene.world, me.bot.bot_id, me.at(), *home_spot, reach) {
+                    WalkStep::Move { x, y, dir } => return Act::Cmd(run_to(x, y, dir)),
+                    WalkStep::Searching => return Act::Wait,
+                    WalkStep::Arrived | WalkStep::PathNotFound => {}
+                }
+            }
+        }
+        stand_line(me.role).map_or(Act::Wait, Act::Cmd)
+    }
 
     /// The next command of a bot.
     pub fn decide(&mut self, scene: &Scene, me: &mut Me) -> Act {
@@ -334,7 +390,31 @@ impl Life {
         let Some(leader) = scene.leaders.get(me.key) else {
             return Act::Pass;
         };
-        if leader != me.key {
+        let is_custom = me.bot.archetype == "custom";
+        let orders = if is_custom {
+            scene.squad_orders.get(&me.role.team_id).copied().unwrap_or_default()
+        } else {
+            super::companion::SquadOrders::default()
+        };
+        if is_custom && !orders.follow {
+            if let Some((aw, ax, ay)) = orders.stay_anchor {
+                if aw == me.role.world && scene_dist(me.role.x, me.role.y, ax, ay) > 280.0 {
+                    self.minds.entry(me.bot.bot_id).or_default().prey = None;
+                    return match self.walker.step(
+                        scene.world,
+                        me.bot.bot_id,
+                        me.at(),
+                        (ax, ay),
+                        me.reach(scene.now),
+                    ) {
+                        WalkStep::Move { x, y, dir } => Act::Cmd(run_to(x, y, dir)),
+                        WalkStep::Searching | WalkStep::PathNotFound | WalkStep::Arrived => {
+                            Act::Wait
+                        }
+                    };
+                }
+            }
+        } else if leader != me.key {
             if let Some(&(map, x, y)) = scene.positions.get(leader) {
                 if map == me.role.world && scene_dist(me.role.x, me.role.y, x, y) > 280.0 {
                     self.minds.entry(me.bot.bot_id).or_default().prey = None;
@@ -353,24 +433,103 @@ impl Life {
                 }
             }
         }
-        if me.archetype(scene.cfg).is_none_or(|a| a.role != "support") {
-            return Act::Pass;
-        }
-        let Some(target) = scene
-            .heal_targets
-            .get(me.key)
-            .and_then(|k| scene.positions.get(k))
-        else {
-            return Act::Pass;
-        };
-        if target.0 != me.role.world {
+        if !is_custom && me.archetype(scene.cfg).is_none_or(|a| a.role != "support") {
             return Act::Pass;
         }
         let tables = &scene.world.player_tables;
-        let Some(arch) = me.archetype(scene.cfg) else {
-            return Act::Pass;
+        let can_use = |id: u16| -> bool {
+            let Some(d) = tables.skill_def(id) else {
+                return false;
+            };
+            me.role.stats.have_magic(id) > 0
+                && d.check_horse(me.role.stats.horse).is_ok()
+                && d.check_weapon(me.role.stats.equipped_weapon_code()).is_ok()
+                && me.role.check_skill_cadence(id, scene.now).is_ok()
+                && {
+                    let lv = me.role.stats.effective_skill_level(id, tables);
+                    let root = scene.world.root.lock().expect("root");
+                    let (kind, cost) = d.skill_cost_at_level(&root, lv);
+                    me.role.stats.can_pay_skill_cost(kind, cost)
+                }
         };
-        let skill = arch.skill_priority.iter().copied().find(|&id| {
+
+        // 1. Targeted ally heal (Nga Mi 93 Từ Hàng Phổ Độ) when a same-map ally is below 75% HP.
+        //    Only cast in combat (town heals automatically).
+        const EMEI_HEAL_SKILL: u16 = 93;
+        const ALLY_HEAL_PCT: i32 = 75;
+        const ALLY_SUPPORT_RANGE: f64 = 520.0;
+        let allies = scene.party_allies.get(me.key).map(Vec::as_slice).unwrap_or(&[]);
+        if me.role.stats.fight_state != 0 && can_use(EMEI_HEAL_SKILL) {
+            if let Some(hurt) = allies
+                .iter()
+                .find(|a| a.hp_pct < ALLY_HEAL_PCT && scene_dist(me.role.x, me.role.y, a.x, a.y) <= ALLY_SUPPORT_RANGE)
+            {
+                return Act::Cmd(format!("cast {EMEI_HEAL_SKILL} @{}", hurt.player_id));
+            }
+        }
+
+        // 2. Non-aura ally buffs (e.g. Côn Lôn 171 Thanh Phong Phù, 173 Thiên Thanh Địa Trọc,
+        //    178 Nhất Khí Tam Thanh; Nga Mi 101 Phật Quang Phổ Chiếu). Cast even at full HP
+        //    when the ally is missing that timed buff state.
+        const PREFERRED_ALLY_BUFFS: &[u16] = &[171, 178, 173, 101];
+        let mut buff_candidates: Vec<u16> = Vec::new();
+        for &id in PREFERRED_ALLY_BUFFS {
+            if me.role.stats.have_magic(id) > 0 {
+                buff_candidates.push(id);
+            }
+        }
+        for s in &me.role.stats.skills {
+            if s.level > 0 && s.id != EMEI_HEAL_SKILL && !buff_candidates.contains(&s.id) {
+                if let Some(d) = tables.skill_def(s.id) {
+                    if !d.is_aura && d.target_ally && !d.target_enemy && d.skill_style != 3 {
+                        buff_candidates.push(s.id);
+                    }
+                }
+            }
+        }
+        for id in buff_candidates {
+            if !can_use(id) {
+                continue;
+            }
+            if let Some(target) = allies.iter().find(|a| {
+                !a.active_states.contains(&id)
+                    && scene_dist(me.role.x, me.role.y, a.x, a.y) <= ALLY_SUPPORT_RANGE
+            }) {
+                return Act::Cmd(format!("cast {id} @{}", target.player_id));
+            }
+        }
+
+        // 3. Ally aura (runs even when allies are at full HP). Prefer higher-tier Nga Mi auras:
+        //    332 Phổ Độ Chúng Sinh > 92 Phật Tâm Từ Hựu > 86 Lưu Thủy > 89 Mộng Điệp > 282 Thanh Âm Phạn Xướng.
+        let need_aura = !allies.is_empty()
+            || scene
+                .heal_targets
+                .get(me.key)
+                .and_then(|k| scene.positions.get(k))
+                .is_some_and(|t| t.0 == me.role.world);
+        if !need_aura {
+            return Act::Pass;
+        }
+        const PREFERRED_ALLY_AURAS: &[u16] = &[332, 92, 86, 89, 282];
+        let mut aura_candidates: Vec<u16> = Vec::new();
+        for &id in PREFERRED_ALLY_AURAS {
+            if me.role.stats.have_magic(id) > 0 {
+                aura_candidates.push(id);
+            }
+        }
+        if let Some(arch) = me.archetype(scene.cfg) {
+            for &id in &arch.skill_priority {
+                if !aura_candidates.contains(&id) {
+                    aura_candidates.push(id);
+                }
+            }
+        }
+        for s in &me.role.stats.skills {
+            if s.level > 0 && !aura_candidates.contains(&s.id) {
+                aura_candidates.push(s.id);
+            }
+        }
+        let skill = aura_candidates.iter().copied().find(|&id| {
             let Some(d) = tables.skill_def(id) else {
                 return false;
             };
@@ -559,14 +718,16 @@ impl Life {
         if scene.now < mind.next_drink {
             return Act::Pass;
         }
+        let preset = me.auto_preset(scene.cfg);
+        let (base_hp, base_mp) = (i64::from(preset.auto.hp_pct), i64::from(preset.auto.mp_pct));
         let (hp_limit, mp_limit) = if scene.cfg.pk_ai_enabled && s.fight_state != 0 && scene.pk_targets.contains_key(me.key) {
-            (65, 35)
+            (base_hp.max(65), base_mp.max(35))
         } else {
-            (55, 25)
+            (base_hp, base_mp)
         };
-        let life = (part(s.life, s.life_max) < hp_limit && s.life_potion.remaining_frames <= SECOND as i32)
+        let life = (preset.auto.life_enabled && part(s.life, s.life_max) < hp_limit && s.life_potion.remaining_frames <= SECOND as i32)
             .then(|| medicine(me.role, 0)).flatten();
-        let mana = || (part(s.mana, s.mana_max) < mp_limit && s.mana_potion.remaining_frames <= SECOND as i32)
+        let mana = || (preset.auto.mana_enabled && part(s.mana, s.mana_max) < mp_limit && s.mana_potion.remaining_frames <= SECOND as i32)
             .then(|| medicine(me.role, 1)).flatten();
         let Some(uid) = life.or_else(mana) else { return Act::Pass };
         // A medicine works for some seconds.
@@ -592,7 +753,7 @@ impl Life {
         let tables = &scene.world.player_tables;
         let enemy = SkillTarget::Entity { is_player: true, is_dialoger: false, relation: SkillRelation::Enemy };
         let mut skills: Vec<u16> = s.skills.iter().map(|k| k.id).filter(|&id| {
-            id != 210 && !is_trap_skill(id) && s.have_magic(id) > 0 && tables.skill_def(id).is_some_and(|d|
+            id != 210 && !tables.is_trap_skill(id) && s.have_magic(id) > 0 && tables.skill_def(id).is_some_and(|d|
                 d.req_level <= 90 && !d.is_passive()
                 && d.check_horse(s.horse).is_ok() && d.check_weapon(s.equipped_weapon_code()).is_ok())
         }).collect();
@@ -686,13 +847,18 @@ impl Life {
         let tables = &scene.world.player_tables;
         let mind = self.minds.entry(me.bot.bot_id).or_default();
         let skill = mind.attack.map_or(PLAIN_ATTACK, |a| a.skill);
-        if s.attr_points > 0 {
-            return Act::Cmd(format!("addstat {} {}", stat_to_raise(s, tables, skill), s.attr_points.min(5)));
-        }
-        if s.skill_points > 0 {
-            if let Some(id) = skill_to_raise(s, tables, me.archetype(scene.cfg)) {
-                return Act::Cmd(format!("addskill {id}"));
+        if me.bot.archetype != "custom" {
+            if s.attr_points > 0 {
+                return Act::Cmd(format!("addstat {} {}", stat_to_raise(s, tables, skill), s.attr_points.min(5)));
             }
+            if s.skill_points > 0 {
+                if let Some(id) = skill_to_raise(s, tables, me.archetype(scene.cfg)) {
+                    return Act::Cmd(format!("addskill {id}"));
+                }
+            }
+        }
+        if me.bot.archetype == "custom" {
+            return Act::Pass;
         }
         let gear = gear::gear_key(s, skill);
         if mind.gear_seen != gear {
@@ -705,7 +871,7 @@ impl Life {
     }
 
     fn travel_to_training(&mut self, scene: &Scene, me: &mut Me) -> Act {
-        if me.role.team_id != 0 { return Act::Pass; }
+        if me.role.team_id != 0 || me.bot.archetype == "custom" { return Act::Pass; }
         let id = me.bot.bot_id;
         let quest = self.quests.hunt_at(id);
         let band = || jx_simbot::select_train_map(me.role.stats.level.max(1) as u16, scene.bands).map(band_place);
@@ -794,6 +960,9 @@ impl Life {
     }
 
     fn pick_up(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        if me.bot.archetype == "custom" {
+            return Act::Pass;
+        }
         let (map, x, y) = me.at();
         let near = scene
             .ground
@@ -812,6 +981,17 @@ impl Life {
 
     /// Fight the monster of the last decision, or choose the best near one.
     fn hunt(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        if me.bot.archetype == "custom"
+            && me.role.team_id != 0
+            && !scene
+                .squad_orders
+                .get(&me.role.team_id)
+                .copied()
+                .unwrap_or_default()
+                .attack
+        {
+            return Act::Pass;
+        }
         let id = me.bot.bot_id;
         let mind = self.minds.entry(id).or_default();
         let prey = mind.prey.take().filter(|p| {
@@ -845,6 +1025,11 @@ impl Life {
         if !me.role.stats.can_pay_skill_cost(attack.cost.0, attack.cost.1) {
             attack = plain_attack(scene.world);
         }
+        if me.role.stats.fight_state != 0 {
+            if let Some(prep) = self.auto_prepare_combat(scene, me, attack.skill) {
+                return prep;
+            }
+        }
         if !near_enough(me, foe, attack.range) {
             return self.walk_to(scene, me, Target::Npc(prey.id), (foe.x, foe.y));
         }
@@ -852,6 +1037,70 @@ impl Life {
             return Act::Wait;
         }
         Act::Cmd(format!("attack {} {}", prey.id, attack.skill))
+    }
+
+    /// Activate the faction Auto preset's aura or self-buff via real `aura` / `cast` commands (#635).
+    fn auto_prepare_combat(&mut self, scene: &Scene, me: &Me, attack_skill: u16) -> Option<Act> {
+        let preset = me.auto_preset(scene.cfg);
+        let tables = &scene.world.player_tables;
+        let s = &me.role.stats;
+        let can_cast = |id: u16| -> bool {
+            let Some(d) = tables.skill_def(id) else {
+                return false;
+            };
+            d.req_level <= 90
+                && !d.is_passive()
+                && s.have_magic(id) > 0
+                && d.check_horse(s.horse).is_ok()
+                && d.check_weapon(s.equipped_weapon_code()).is_ok()
+                && me.role.check_skill_cadence(id, scene.now).is_ok()
+                && {
+                    let lv = s.effective_skill_level(id, tables);
+                    let root = scene.world.root.lock().expect("root");
+                    let (kind, cost) = d.skill_cost_at_level(&root, lv);
+                    s.can_pay_skill_cost(kind, cost)
+                }
+        };
+
+        let mut available: Vec<u16> = Vec::with_capacity(
+            preset.aura_skills.len() + preset.buff_skills.len() + 1,
+        );
+        for &id in &preset.aura_skills {
+            if tables.skill_def(id).is_some_and(|d| d.is_aura) && can_cast(id) {
+                available.push(id);
+            }
+        }
+        for &id in &preset.buff_skills {
+            let is_valid_buff = tables.skill_def(id).is_some_and(|d| {
+                !d.is_aura && (d.target_self || d.target_ally) && !d.target_enemy
+            });
+            let already_active = s.skill_states.iter().any(|st| st.skill_id == id);
+            // Nga Mi 93 (Từ Hàng Phổ Độ) is a heal skill: only self-cast when HP < preset threshold.
+            let heal_needed = id != 93 || part(s.life, s.life_max) < i64::from(preset.auto.hp_pct);
+            if is_valid_buff && !already_active && heal_needed && can_cast(id) {
+                available.push(id);
+            }
+        }
+        if !available.contains(&attack_skill) {
+            available.push(attack_skill);
+        }
+
+        let mind = self.minds.entry(me.bot.bot_id).or_default();
+        let buff_ready = scene.now >= mind.next_auto_buff;
+        let chosen = jx_simbot::select_next_skill(
+            &preset,
+            &available,
+            me.role.active_aura.map(|(id, _)| id),
+            buff_ready,
+        )?;
+        if me.role.active_aura.is_none() && preset.aura_skills.contains(&chosen) {
+            return Some(Act::Cmd(format!("aura {chosen}")));
+        }
+        if preset.auto.auto_buff && buff_ready && preset.buff_skills.contains(&chosen) {
+            mind.next_auto_buff = scene.now + 3 * SECOND;
+            return Some(Act::Cmd(format!("cast {chosen}")));
+        }
+        None
     }
 
     pub(super) fn choose_prey(&self, scene: &Scene, me: &Me) -> Option<Prey> {
@@ -869,9 +1118,12 @@ impl Life {
             else if me.role.team_id != 0 && owner.is_some_and(|o| scene.teams.get(o) == Some(&me.role.team_id)) { 1 }
             else { 2 }
         };
+        let is_custom = me.bot.archetype == "custom";
         self.herd
             .on_map(map, scene.npcs)
-            // Alone, a player leaves Hoàng Kim bosses.
+            // Companion bots prioritize monsters engaged with their team (0/1),
+            // and proactively scan nearby unaggroed monsters inside the party area (2) when outside safe zones.
+            .filter(|(_, n)| !is_custom || party_priority(n) < 2 || me.role.stats.fight_state != 0)
             .filter(|(_, n)| (n.elite < 2 || party_priority(n) < 2 || !self.quests.hunt_scripts(id).is_empty()) && may_attack(scene, me, n) && within_party_area(scene, me, n))
             .filter(|(_, n)| self.quests.hunt_scripts(id).is_empty() || super::sect::matches_any(&n.script, self.quests.hunt_scripts(id)))
             .filter(|(_, n)| party_priority(n) < 2 || self.herd.claims.get(&n.id).is_none_or(|c| c.0 == id || c.1 <= scene.now))
@@ -881,9 +1133,55 @@ impl Life {
             .map(|(_, index, n)| Prey { index, id: n.id, hp: n.hp, hurt_at: scene.now })
     }
 
-    /// Walk around in the first town when there is nothing to hunt.
-    fn stroll(&mut self, scene: &Scene, me: &mut Me) -> Act {
-        if me.role.team_id != 0 { return Act::Pass; }
+    /// Walk around in the first town when there is nothing to hunt,
+    /// or patrol around the party leader for custom companions to actively spot enemies.
+    pub(super) fn stroll(&mut self, scene: &Scene, me: &mut Me) -> Act {
+        if me.role.team_id != 0 {
+            if me.bot.archetype != "custom" || me.role.stats.fight_state == 0 {
+                return Act::Pass;
+            }
+            let orders = scene
+                .squad_orders
+                .get(&me.role.team_id)
+                .copied()
+                .unwrap_or_default();
+            if !orders.follow || !orders.attack {
+                return Act::Pass;
+            }
+            let Some(&(lw, lx, ly)) = scene.leaders.get(me.key).and_then(|k| scene.positions.get(k)) else {
+                return Act::Pass;
+            };
+            if lw != me.role.world {
+                return Act::Pass;
+            }
+            let w = scene.world;
+            let mind = self.minds.entry(me.bot.bot_id).or_default();
+            if me.every(scene.now, 2) || mind.stroll_to.is_none() {
+                // Pseudo-random angle around the leader so multiple companions fan out and scan.
+                let step_salt = if mind.stroll_to.is_none() {
+                    scene.now
+                } else {
+                    scene.now / (2 * SECOND)
+                };
+                let seed = step_salt
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(u64::from(me.bot.bot_id).wrapping_mul(1442695040888963407));
+                let angle = ((seed % 360) as f64).to_radians();
+                let radius = 120.0 + ((seed >> 16) % 140) as f64;
+                let tx = lx + (radius * angle.cos()) as i32;
+                let ty = ly + (radius * angle.sin()) as i32;
+                mind.stroll_to = is_open(w, me.role.world, tx, ty).then_some((tx, ty));
+            }
+            let Some(place) = mind.stroll_to else { return Act::Pass };
+            return match self.walker.step(w, me.bot.bot_id, me.at(), place, me.reach(scene.now)) {
+                WalkStep::Move { x, y, dir } => Act::Cmd(run_to(x, y, dir)),
+                WalkStep::Searching => Act::Wait,
+                WalkStep::Arrived | WalkStep::PathNotFound => {
+                    mind.stroll_to = None;
+                    Act::Pass
+                }
+            };
+        }
         let w = scene.world;
         let far = scene_dist(me.role.x, me.role.y, w.spawn_x, w.spawn_y) > 500.0;
         let mind = self.minds.entry(me.bot.bot_id).or_default();
@@ -942,6 +1240,42 @@ fn near_enough(me: &Me, foe: &NpcInstance, range: f64) -> bool {
     scene_dist(me.role.x, me.role.y, foe.x, foe.y) <= range
 }
 
+/// Pick another walkable monster cluster on the bot's map when local monsters around `current_spot`
+/// have cleared out or become unreachable.
+fn pick_roam_cluster(scene: &Scene, me: &Me, current_spot: (i32, i32)) -> Option<(i32, i32)> {
+    let map = me.role.world;
+    let salt = scene
+        .now
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(u64::from(me.bot.bot_id).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+    let mut candidates: Vec<(bool, u64, (i32, i32))> = scene
+        .npcs
+        .iter()
+        .filter(|n| n.world == map && n.kind == 0 && n.level > 0 && n.hp_max > 0)
+        .map(|n| {
+            let pos = if is_alive(n) { (n.x, n.y) } else { (n.spawn_x, n.spawn_y) };
+            let far_enough = scene_dist(pos.0, pos.1, current_spot.0, current_spot.1) >= 240.0;
+            let h = super::map_filler_build::mix64(
+                salt ^ ((pos.0 as u64) << 32) ^ (pos.1 as u32 as u64),
+            );
+            (far_enough, h, pos)
+        })
+        .collect();
+    // Prefer alive/distant clusters first, shuffled deterministically.
+    candidates.sort_by_key(|&(far, h, _)| (!far, h));
+    let offsets = [(0, 0), (48, 0), (-48, 0), (0, 48), (0, -48), (64, 64), (-64, -64)];
+    for (_, _, (mx, my)) in candidates.into_iter().take(16) {
+        if let Some(p) = offsets
+            .into_iter()
+            .map(|(dx, dy)| (mx + dx, my + dy))
+            .find(|&(x, y)| super::map_filler::is_roomy_open(scene.world, map, x, y))
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// A free place `step` away from `foe`, straight back or to a side.
 pub fn away_from(world: &World, map: i32, me: (i32, i32), foe: (i32, i32), step: f64) -> Option<(i32, i32)> {
     let back = f64::from(me.1 - foe.1).atan2(f64::from(me.0 - foe.0));
@@ -984,7 +1318,7 @@ pub fn stat_to_raise(s: &CharacterStats, tables: &PlayerTables, skill: u16) -> &
 fn is_attack_skill(tables: &PlayerTables, skill: u16) -> bool {
     let foe = SkillTarget::Entity { is_player: false, is_dialoger: false, relation: SkillRelation::Enemy };
     skill != 210
-        && !is_trap_skill(skill)
+        && !tables.is_trap_skill(skill)
         && tables.skill_def(skill).is_some_and(|d| {
             d.skill_style != 3 && !d.is_curse() && !d.is_buff_or_heal() && d.target_enemy && d.check_target(foe).is_ok()
         })
@@ -993,11 +1327,30 @@ fn is_attack_skill(tables: &PlayerTables, skill: u16) -> bool {
 /// The best attack skill that the bot knows, also when it needs another weapon.
 pub fn main_skill(stats: &CharacterStats, tables: &PlayerTables, arch: Option<&ArchetypeConfig>, ready: impl Fn(u16) -> bool) -> Option<u16> {
     let ready = |id: u16| stats.have_magic(id) > 0 && is_attack_skill(tables, id) && ready(id);
-    let wanted = arch.into_iter().flat_map(|a| a.skill_priority.iter().copied()).find(|&id| ready(id));
-    wanted.or_else(|| {
-        let own = stats.skills.iter().map(|k| k.id).filter(|&id| ready(id));
-        own.max_by_key(|&id| (tables.skill_limits(id).0, stats.have_magic(id)))
-    })
+    if let Some(a) = arch {
+        if !a.skill_priority.is_empty() {
+            if let Some(id) = a.skill_priority.iter().copied().find(|&id| ready(id)) {
+                return Some(id);
+            }
+        }
+        if let Some(auto) = &a.auto {
+            if let Some(id) = auto.combat_skills.iter().copied().filter(|&id| id != 0).find(|&id| ready(id)) {
+                return Some(id);
+            }
+        }
+    }
+    let preset = arch
+        .map(jx_simbot::resolve_archetype_preset)
+        .unwrap_or_else(|| jx_simbot::default_preset_for_faction(&stats.faction));
+    let rank = |id: u16| {
+        preset
+            .primary_skills
+            .iter()
+            .position(|&p| p == id)
+            .unwrap_or(usize::MAX)
+    };
+    let own = stats.skills.iter().map(|k| k.id).filter(|&id| ready(id));
+    own.max_by_key(|&id| (tables.skill_limits(id).0, stats.have_magic(id), std::cmp::Reverse(rank(id))))
 }
 
 /// The first usable skill of the archetype, else the usable skill with the highest need of level.

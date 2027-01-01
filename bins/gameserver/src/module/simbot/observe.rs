@@ -36,7 +36,7 @@ impl Seen {
         self.level = s.level;
         for skill in s.skills.iter().filter(|k| k.level > 0) {
             if self.skills.insert(skill.id) {
-                news.push((EventKind::SkillNew, jx_data::skill_vi_name(skill.id).unwrap_or_default().to_string()));
+                news.push((EventKind::SkillNew, jx_legacy_loader::skill_vi_name(skill.id).unwrap_or_default().to_string()));
             }
         }
         let newest = s.bag.iter().map(|i| i.uid).max().unwrap_or(0);

@@ -32,7 +32,7 @@ fn has_region_files(dir: &Path, suffix: &str) -> bool {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn wudu_649_enrollment_levels_and_world_task() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     for level in [10, 60, 90] {
         for world_task in [240, 250] {
             let mut stats = CharacterStats::new_wood(&tables);
@@ -79,7 +79,7 @@ fn wudu_649_enrollment_levels_and_world_task() {
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
 fn wudu_649_master_opens_legacy_dialog_without_later_hooks() {
     let root = server_data().expect("cần data/server");
-    let tables = PlayerTables::load(&root);
+    let tables = jx_legacy_loader::load_player_tables(&root);
     let mut stats = CharacterStats::new_wood(&tables);
     stats.series = 1;
     stats.level = 50;

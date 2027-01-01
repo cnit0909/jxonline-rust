@@ -86,21 +86,30 @@ pub struct Channel {
     label: &'static str,
     /// The label on the button, at most five characters.
     short: &'static str,
-    /// Section of `tieu_tuc_tap_hop_dien_ban_ta.ini` with the colours.
+    /// Section of `tieu_tuc_tap_hop_dien_ban_ta.ini` with the colours (`CH_*` in VN data).
     ini: &'static str,
+    /// Alternate section name in original SHXT 2006 client `.pak` INI (`世界`, `附近玩家`, ...).
+    ini_alt: &'static str,
     icon: &'static str,
     /// The server refuses the other ones.
     open: bool,
 }
 
 pub const CHANNELS: [Channel; 6] = [
-    Channel { key: "world", label: "Thế giới", short: "Công", ini: "CH_WORLD", icon: "the_gioi", open: true },
-    Channel { key: "near", label: "Gần", short: "Gần", ini: "CH_NEARBY", icon: "phu_can", open: true },
-    Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "CH_TEAM", icon: "doi_ngu", open: true },
-    Channel { key: "faction", label: "Phái", short: "Phái", ini: "CH_FACTION", icon: "mon_phai", open: true },
-    Channel { key: "whisper", label: "Mật", short: "Mật", ini: "CH_WHISPER", icon: "mat_nhan", open: true },
-    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", icon: "thanh_thi", open: true },
+    Channel { key: "world", label: "Thế giới", short: "Công", ini: "CH_WORLD", ini_alt: "世界", icon: "the_gioi", open: true },
+    Channel { key: "near", label: "Gần", short: "Gần", ini: "CH_NEARBY", ini_alt: "附近玩家", icon: "phu_can", open: true },
+    Channel { key: "team", label: "Tổ đội", short: "Đội", ini: "CH_TEAM", ini_alt: "队伍", icon: "doi_ngu", open: true },
+    Channel { key: "faction", label: "Phái", short: "Phái", ini: "CH_FACTION", ini_alt: "同门", icon: "mon_phai", open: true },
+    Channel { key: "whisper", label: "Mật", short: "Mật", ini: "CH_WHISPER", ini_alt: "CH_WHISPER", icon: "mat_nhan", open: true },
+    Channel { key: "tong", label: "Bang", short: "Bang", ini: "CH_TONG", ini_alt: "同帮", icon: "thanh_thi", open: true },
 ];
+
+fn channel_colors_from_ini(pad: &Ini, c: &Channel) -> (Color, Color) {
+    let sec = pad.find(c.ini).or_else(|| pad.find(c.ini_alt));
+    let fg = sec.and_then(|s| s.color("TextColor")).unwrap_or(Color::WHITE);
+    let bg = sec.and_then(|s| s.color("TextBorderColor")).unwrap_or(Color::WHITE);
+    (fg, bg)
+}
 
 /// Color tone for private (`whisper`) lines in `[MSNRoom]` (`KUiMsgCentrePad::MSNMessageArrival`,
 /// `0x4363b0..0x436488` in `game_y_unpacked.exe`):
@@ -233,6 +242,7 @@ pub struct ChatState {
     pub typing: bool,
     pub draft: String,
     pub tong_toggle: bool,
+    pub trade_open_toggle: bool,
     draft_items: Vec<(u32, String)>,
     /// Last message sent, restored if the server rejects it for cooldown.
     last_sent_draft: String,
@@ -272,6 +282,7 @@ impl ChatState {
             typing: false,
             draft: String::new(),
             tong_toggle: false,
+            trade_open_toggle: false,
             draft_items: Vec::new(),
             last_sent_draft: String::new(),
             last_sent_items: Vec::new(),
@@ -689,7 +700,7 @@ impl ChatLayout {
                     if c.key == "whisper" {
                         msn_friend_color
                     } else {
-                        (pad.color(c.ini, "TextColor"), pad.color(c.ini, "TextBorderColor"))
+                        channel_colors_from_ini(&pad, c)
                     }
                 })
                 .collect(),
@@ -1141,6 +1152,25 @@ fn submit_with_tx(chat: &mut ChatState, tx: &std::sync::mpsc::Sender<String>) {
             chat.tong_toggle = true;
             return;
         }
+        if msg.eq_ignore_ascii_case("/giaodich") {
+            chat.draft.clear();
+            chat.trade_open_toggle = true;
+            return;
+        }
+        if let Some(rest) = msg
+            .strip_prefix("/giaodich ")
+            .or_else(|| msg.strip_prefix("/GIAODICH "))
+        {
+            chat.draft.clear();
+            let banner = crate::menu_state_ui::truncate_banner(rest);
+            let cmd = if banner.is_empty() {
+                "trade_open".to_string()
+            } else {
+                format!("trade_open {banner}")
+            };
+            let _ = tx.send(cmd);
+            return;
+        }
         let Some((target, body)) = parse_whisper_slash(&msg) else {
             let target_only = msg.trim_start_matches('/').trim();
             if target_only.is_empty() {
@@ -1257,7 +1287,7 @@ pub fn update_chat_ui(
     res: ChatUiRes,
     mut chat: ResMut<ChatState>,
     mut ui_pointer: ResMut<UiPointerState>,
-    friend: Res<crate::friend_ui::FriendState>,
+    kb_focus: Option<Res<crate::ui_kit::UiKeyboardFocus>>,
     mut inv: ResMut<crate::inv_ui::InventoryState>,
     mut team: ResMut<crate::team_ui::TeamState>,
 ) {
@@ -1419,7 +1449,7 @@ pub fn update_chat_ui(
     if dialog.open
         || minimap.blocks_keyboard()
         || p0.blocks_keyboard()
-        || friend.blocks_keyboard()
+        || kb_focus.as_deref().is_some_and(|k| k.owner().is_some())
         || ui_pointer.active_modal.is_some()
     {
         kb.clear();
@@ -1938,6 +1968,18 @@ mod tests {
         assert!(state.draft.is_empty());
         assert!(rx.try_recv().is_err());
 
+        // `/giaodich` toggles trade-open banner prompt; `/giaodich <banner>` sends `trade_open <banner>`.
+        state.draft = "/giaodich".into();
+        submit_with_tx(&mut state, &tx);
+        assert!(state.trade_open_toggle);
+        assert!(state.draft.is_empty());
+        assert!(rx.try_recv().is_err());
+
+        state.draft = "/giaodich Ban do HKMP".into();
+        submit_with_tx(&mut state, &tx);
+        assert!(state.draft.is_empty());
+        assert_eq!(rx.try_recv().unwrap(), "trade_open Ban do HKMP");
+
         // Cooldown rejection restores draft; clearing after `ok say` prevents stale restores.
         state.last_sent_draft = "xin chao".into();
         state.draft.clear();
@@ -2208,5 +2250,45 @@ mod item_link_draft_tests {
         let (wire, linked) = chat.wire_draft(&body);
         assert!(linked);
         assert_eq!(jx_data::chat_link::split_draft(&wire).unwrap()[0].1, Some(77));
+    }
+
+    #[test]
+    fn channel_colors_support_both_ch_and_shxt_2006_ini_sections() {
+        let ch_ini = Ini::from_text(
+            "[CH_WORLD]\nTextColor=146,255,143\nTextBorderColor=0,45,0\n\
+             [CH_NEARBY]\nTextColor=255,255,255\nTextBorderColor=49,21,0\n\
+             [CH_TEAM]\nTextColor=64,190,255\nTextBorderColor=11,0,134\n\
+             [CH_FACTION]\nTextColor=255,244,0\nTextBorderColor=73,0,0\n\
+             [CH_TONG]\nTextColor=255,244,0\nTextBorderColor=73,0,0\n",
+        );
+        let shxt_ini = Ini::from_text(
+            "[世界]\nTextColor=146,255,143\nTextBorderColor=0,45,0\n\
+             [附近玩家]\nTextColor=255,255,255\nTextBorderColor=49,21,0\n\
+             [队伍]\nTextColor=64,190,255\nTextBorderColor=11,0,134\n\
+             [同门]\nTextColor=255,244,0\nTextBorderColor=73,0,0\n\
+             [同帮]\nTextColor=255,244,0\nTextBorderColor=73,0,0\n",
+        );
+        for pad in [&ch_ini, &shxt_ini] {
+            assert_eq!(
+                channel_colors_from_ini(pad, &CHANNELS[0]),
+                (Color::srgb_u8(146, 255, 143), Color::srgb_u8(0, 45, 0))
+            );
+            assert_eq!(
+                channel_colors_from_ini(pad, &CHANNELS[1]),
+                (Color::srgb_u8(255, 255, 255), Color::srgb_u8(49, 21, 0))
+            );
+            assert_eq!(
+                channel_colors_from_ini(pad, &CHANNELS[2]),
+                (Color::srgb_u8(64, 190, 255), Color::srgb_u8(11, 0, 134))
+            );
+            assert_eq!(
+                channel_colors_from_ini(pad, &CHANNELS[3]),
+                (Color::srgb_u8(255, 244, 0), Color::srgb_u8(73, 0, 0))
+            );
+            assert_eq!(
+                channel_colors_from_ini(pad, &CHANNELS[5]),
+                (Color::srgb_u8(255, 244, 0), Color::srgb_u8(73, 0, 0))
+            );
+        }
     }
 }

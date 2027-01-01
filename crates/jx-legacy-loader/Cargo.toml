@@ -1,0 +1,19 @@
+[package]
+name = "jx-legacy-loader"
+version = "0.1.0"
+edition = "2021"
+description = "Legacy JX .txt/.ini table loaders and SHXT preset tables"
+license = "MIT"
+build = "build.rs"
+
+[dependencies]
+jx-combat = { path = "../jx-combat" }
+jx-data = { path = "../jx-data", features = ["script-source"] }
+jx-events = { path = "../jx-events" }
+jx-item = { path = "../jx-item" }
+jx-lua = { path = "../jx-lua" }
+jx-player = { path = "../jx-player" }
+
+[dev-dependencies]
+jx-role = { path = "../jx-role", default-features = false }
+serde_json = "1"

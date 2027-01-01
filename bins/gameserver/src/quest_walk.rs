@@ -27,7 +27,7 @@ pub struct Walk {
 
 impl Walk {
     pub fn new(root: DataRoot, world: i32, series: i32, sex: i32, level: i32) -> Self {
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let worlds = load_worlds(&root)
             .iter()
             .filter(|s| matches!(s.state, WorldState::Loaded { .. }))

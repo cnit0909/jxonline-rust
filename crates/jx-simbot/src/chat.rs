@@ -1,7 +1,7 @@
 //! Lightweight Vietnamese template chat engine for simbots (zero LLM/HTTP).
 
 /// Social context for picking a Vietnamese template line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChatContext {
     Sell,
     Buy,
@@ -20,6 +20,35 @@ pub struct ChatVars<'a> {
     pub price: &'a str,
     pub player: &'a str,
     pub map: &'a str,
+}
+
+/// Owned variant of [`ChatVars`] for sending chat requests to a background worker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatVarsOwned {
+    pub item: String,
+    pub price: String,
+    pub player: String,
+    pub map: String,
+}
+
+impl ChatVarsOwned {
+    pub fn from_vars(vars: &ChatVars<'_>) -> Self {
+        Self {
+            item: vars.item.to_string(),
+            price: vars.price.to_string(),
+            player: vars.player.to_string(),
+            map: vars.map.to_string(),
+        }
+    }
+
+    pub fn as_vars(&self) -> ChatVars<'_> {
+        ChatVars {
+            item: &self.item,
+            price: &self.price,
+            player: &self.player,
+            map: &self.map,
+        }
+    }
 }
 
 const SELL_TEMPLATES: &[&str] = &[
@@ -130,6 +159,53 @@ impl TemplateChatEngine {
             .replace("{player}", vars.player)
             .replace("{map}", vars.map)
     }
+}
+
+/// Event category for lightweight ephemeral map-filler near-chat templates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MapFillerChatKind {
+    Idle,
+    PtAccept,
+    PkHit,
+    ReturnMap,
+}
+
+const FILLER_CHAT_IDLE: &[&str] = &[
+    "Bãi này quái đông quá",
+    "Ai pt kéo cấp không?",
+    "Đánh mãi chưa rớt đồ tím",
+    "Luyện cấp ở đây lên nhanh ghê",
+    "Có ai đi chung bãi này không?",
+    "Tí nữa chắc phải về thành mua thêm máu",
+];
+
+const FILLER_CHAT_PT_ACCEPT: &[&str] = &[
+    "Ok pt chung đánh cho lẹ",
+    "Cảm ơn đã kéo nha",
+    "Vào đội luôn, cùng đánh nào",
+];
+
+const FILLER_CHAT_PK_HIT: &[&str] = &[
+    "Sao tự nhiên đồ sát vậy?",
+    "Chơi luôn sợ gì!",
+    "Đang luyện công mà cũng đánh à?",
+];
+
+const FILLER_CHAT_RETURN_MAP: &[&str] = &[
+    "Lên lại bãi rồi nè",
+    "Phải cẩn thận hơn mới được",
+    "Về thành mua máu xong lên lại liền",
+];
+
+/// Deterministically pick a Vietnamese SHXT near-chat line for an ephemeral map-filler bot.
+pub fn pick_map_filler_line(kind: MapFillerChatKind, seed: u64) -> &'static str {
+    let pool = match kind {
+        MapFillerChatKind::Idle => FILLER_CHAT_IDLE,
+        MapFillerChatKind::PtAccept => FILLER_CHAT_PT_ACCEPT,
+        MapFillerChatKind::PkHit => FILLER_CHAT_PK_HIT,
+        MapFillerChatKind::ReturnMap => FILLER_CHAT_RETURN_MAP,
+    };
+    pool[(seed as usize) % pool.len()]
 }
 
 #[cfg(test)]

@@ -48,7 +48,7 @@ impl Shop {
     }
 
     fn blank(&self, detail: u8, series: u8) -> u32 {
-        self.put(self.world.item_catalog.make_card_purple(detail, series, false, self.uid()).unwrap())
+        self.put(self.world.item_catalog.roll_random_purple(detail, 10, series, false, self.uid()).unwrap())
     }
 
     /// Result code and ID of the new item.
@@ -173,7 +173,7 @@ fn forge_gives_a_blank_with_the_base_values_of_the_item() {
 #[test]
 fn distill_moves_the_line_of_the_ore_slot() {
     let s = shop!();
-    let blue = || (0..50).find_map(|_| s.world.item_catalog.make_card_blue(5, 1, s.uid()).filter(|b| b.magic.len() >= 2));
+    let blue = || (0..50).find_map(|_| s.world.item_catalog.roll_random_blue(5, 10, 1, s.uid()).filter(|b| b.magic.len() >= 2));
     let boots = blue().expect("blue boots with two lines");
     let attr = boots.magic[0].attr_id;
     let hidden = boots.magic[1].attr_id;
@@ -204,7 +204,7 @@ fn distill_moves_the_line_of_the_ore_slot() {
 fn enchase_fills_the_slots_in_order() {
     let s = shop!();
     let catalog = &s.world.item_catalog;
-    let ores = catalog.make_card_ores(5, 2, || s.uid());
+    let ores = catalog.roll_matching_ores(5, 10, 2, 200, || s.uid());
     assert_eq!(ores.len(), 6);
     let ores: Vec<u32> = ores.into_iter().map(|o| s.put(o)).collect();
     let mut boots = s.blank(5, 2);
@@ -239,7 +239,7 @@ fn enchase_fills_the_slots_in_order() {
 #[test]
 fn failed_enchase_keeps_the_blank_only() {
     let s = shop!();
-    let ore = s.world.item_catalog.make_card_ores(5, 1, || s.uid()).remove(0);
+    let ore = s.world.item_catalog.roll_matching_ores(5, 10, 1, 200, || s.uid()).remove(0);
     let attr = ore.ma_levels[0];
     let boots = s.blank(5, 1);
     let main = [boots, s.ore(147, 1, 0, 0), s.ore(200, 1, 1, attr)];
@@ -261,7 +261,7 @@ fn failed_enchase_keeps_the_blank_only() {
 fn extra_items_raise_the_value_and_other_items_are_refused() {
     let s = shop!();
     let extra = s.ore(398, 1, 0, 0);
-    let attr = s.world.item_catalog.make_card_ores(5, 1, || s.uid())[0].ma_levels[0];
+    let attr = s.world.item_catalog.roll_matching_ores(5, 10, 1, 200, || s.uid())[0].ma_levels[0];
     let boots = s.blank(5, 1);
     let main = [boots, s.ore(147, 1, 0, 0), s.ore(200, 1, 1, attr)];
     let wrong = s.plain(3, 0);
@@ -357,7 +357,7 @@ fn the_preview_gives_the_chances_of_the_script_and_takes_nothing() {
     let reply = show(EnchaseType::Forge, &[s.plain(2, 3), s.ore(147, 3, 0, 0)]);
     assert!(reply.contains("Số ô khảm 2: 68.72%") && reply.contains("ok enchase_preview"), "{reply}");
 
-    let attr = s.world.item_catalog.make_card_ores(5, 1, || s.uid())[0].ma_levels[0];
+    let attr = s.world.item_catalog.roll_matching_ores(5, 10, 1, 200, || s.uid())[0].ma_levels[0];
     let reply = show(EnchaseType::Enchase, &[s.blank(5, 1), s.ore(147, 10, 0, 0), s.ore(200, 10, 1, attr)]);
     assert!(reply.contains("Dòng thuộc tính cấp 10: "), "{reply}");
 

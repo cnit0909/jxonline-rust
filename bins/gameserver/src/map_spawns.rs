@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn places_the_people_of_the_original_game_once() {
         let placed = PlacedNpcs::of_jx();
-        assert_eq!(placed.0.len(), 68);
+        assert_eq!(placed.0.len(), 70);
         let mut maps = [map(53), map(332), map(2)];
         placed.place(&mut maps);
         placed.place(&mut maps);

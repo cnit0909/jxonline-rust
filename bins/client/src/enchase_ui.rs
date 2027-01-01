@@ -6,18 +6,22 @@
 
 use std::collections::HashMap;
 
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
 use crate::audio::{Audio, UiSound};
-use crate::bag_layout::{btn_frame, BtnSpec, CELL, SCALE};
+use crate::bag_layout::{CELL, SCALE};
 use crate::bitmap_font::BitmapText;
 use crate::chat_ui::ChatState;
 use crate::files::Files;
 use crate::hud_ui::{PlayerStats, UiBlocker};
-use crate::inv_ui::{rgb, spawn_ini_text, stack_text, sync_item_icon, ClientItem, HeldItem, HeldOrigin, InvSlotRef, InventoryState};
+use crate::inv_ui::{rgb, spawn_ini_text, stack_text, ClientItem, HeldItem, HeldOrigin, InvSlotRef, InventoryState};
 use crate::item_face::{item_back, item_glow, spawn_item_back, spawn_item_ring, ItemFace, GRID_INSET};
 use crate::item_hover::{CELL_PUT_DOWN, CELL_REFUSED};
+use crate::ui_kit::{
+    centered_scaled_node, scaled_node, set_node_visible, sync_grid_item_icon, sync_window_node,
+    wheel_line_delta, ItemIconCache, ScrollListState, SprButtonFrames, UiWindow, UiWindowClosed,
+};
 use crate::module::{add_lines, ClientSet, EnterGame, ModuleLines, ServerLine};
 use crate::p0_ui::P0State;
 use crate::rich_text::{self, RichLine, Slider, SliderPart};
@@ -460,10 +464,6 @@ impl EnchaseLayout {
         rich_text::wrap(&rich_text::parse(&text, page.guide_color.0), (page.guide.w * SCALE / 8.5) as usize)
     }
 
-    fn guide_max(&self, state: &EnchaseState) -> usize {
-        self.guide(state).len().saturating_sub(GUIDE_ROWS)
-    }
-
     /// `KScriptEnchaser` counts its results from -1, `[ReturnInfo]` from 1.
     fn result_text(&self, kind: u8, code: i32) -> Option<&str> {
         let tab = match kind {
@@ -506,11 +506,7 @@ pub struct GuideThumb(Tab);
 pub struct EffectImage(Vec<Handle<Image>>);
 
 #[derive(Component)]
-pub struct EnchaseBtn {
-    hot: Hot,
-    spec: BtnSpec,
-    frames: Vec<Handle<Image>>,
-}
+pub struct EnchaseBtn(Hot);
 
 #[derive(Component)]
 pub enum EnchaseText {
@@ -520,35 +516,25 @@ pub enum EnchaseText {
     Preview,
 }
 
+pub const ENCHASE_WINDOW_ID: &str = "enchase";
+
 fn at(r: Rect4) -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        left: Val::Px(r.x * SCALE),
-        top: Val::Px(r.y * SCALE),
-        width: Val::Px(r.w * SCALE),
-        height: Val::Px(r.h * SCALE),
-        ..default()
-    }
+    scaled_node((r.x, r.y, r.w, r.h), SCALE)
 }
 
 fn centred(r: Rect4) -> Node {
-    Node { justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..at(r) }
-}
-
-fn tuple(r: Rect4) -> (f32, f32, f32, f32) {
-    (r.x, r.y, r.w, r.h)
+    centered_scaled_node((r.x, r.y, r.w, r.h), SCALE)
 }
 
 fn spawn_enchase_ui(commands: &mut Commands, files: &Files, images: &mut Assets<Image>) {
     let mut layout = EnchaseLayout::load(files);
     let main = Ini::load(files, "UiEnchase");
     let image = |ini: &Ini, section: &str| ini.find(section).and_then(|s| s.str("Image")).unwrap_or_default().to_string();
-    let button = |ini: &Ini, section: &str, hot: Hot, images: &mut Assets<Image>| {
-        let over = ini.find(section).and_then(|s| s.num("Over")).map(|v| v as usize);
-        let spec = BtnSpec { path: "", left: 0.0, top: 0.0, w: 0.0, h: 0.0, up: 0, down: 1, over, disable: None };
-        EnchaseBtn { hot, spec, frames: crate::ui::load_spr_frames(files, images, &image(ini, section)) }
-    };
     let picture = |frame: Option<Handle<Image>>| frame.map(ImageNode::new).unwrap_or_else(|| ImageNode::solid_color(Color::NONE));
+    let spawn_btn = |p: &mut ChildSpawnerCommands, ini: &Ini, section: &str, rect: Rect4, hot: Hot, images: &mut Assets<Image>| {
+        let frames = ini.find(section).and_then(|s| SprButtonFrames::from_section(files, images, s));
+        SprButtonFrames::spawn_on(p, at(rect), frames, EnchaseBtn(hot));
+    };
 
     let window = Rect4 { x: 0.0, y: 0.0, ..WINDOW };
     let mut root = commands.spawn((
@@ -557,6 +543,7 @@ fn spawn_enchase_ui(commands: &mut Commands, files: &Files, images: &mut Assets<
         GlobalZIndex(UiLayer::DOCK_LEFT),
         UiBlocker,
         UiSurface::new(UiSurfaceKind::EnchasePanel, UiLayer::DOCK_LEFT),
+        UiWindow::new(ENCHASE_WINDOW_ID, UiSurfaceKind::EnchasePanel, UiLayer::DOCK_LEFT),
         EnchaseRoot,
     ));
     root.with_children(|w| {
@@ -564,12 +551,10 @@ fn spawn_enchase_ui(commands: &mut Commands, files: &Files, images: &mut Assets<
             c.spawn(BitmapText::label("Khảm nạm trang bị tím", LABEL_FONT * SCALE, rgb(TITLE_RGB)));
         });
         for (tab, rect) in Tab::ALL.into_iter().zip(layout.tabs) {
-            let btn = button(&main, tab.button(), Hot::Tab(tab), images);
-            w.spawn((at(rect), picture(btn.frames.first().cloned()), btn));
+            spawn_btn(w, &main, tab.button(), rect, Hot::Tab(tab), images);
         }
-        let close = button(&main, "CloseBtn", Hot::Close, images);
-        w.spawn((at(layout.close), picture(close.frames.first().cloned()), close));
-        spawn_ini_text(w, tuple(PREVIEW), LABEL_FONT, PREVIEW_RGB, "Xem tỷ lệ", EnchaseText::Preview);
+        spawn_btn(w, &main, "CloseBtn", layout.close, Hot::Close, images);
+        spawn_ini_text(w, (PREVIEW.x, PREVIEW.y, PREVIEW.w, PREVIEW.h), LABEL_FONT, PREVIEW_RGB, "Xem tỷ lệ", EnchaseText::Preview);
 
         for (tab, page) in Tab::ALL.into_iter().zip(&layout.pages) {
             let ini = Ini::load(files, tab.page());
@@ -607,8 +592,7 @@ fn spawn_enchase_ui(commands: &mut Commands, files: &Files, images: &mut Assets<
                 ));
                 let cancel = if ini.find("CancelBtn").is_some() { "CancelBtn" } else { "CancleBtn" };
                 for (hot, section, rect) in [(Hot::Action, tab.button(), page.action), (Hot::Cancel, cancel, page.cancel)] {
-                    let btn = button(&ini, section, hot, images);
-                    p.spawn((at(rect), picture(btn.frames.first().cloned()), btn));
+                    spawn_btn(p, &ini, section, rect, hot, images);
                 }
                 let effect = ["Effect_0", "ConsumeEffect", "EquipEffect"].into_iter().find(|n| ini.find(n).is_some());
                 let frames = crate::ui::load_spr_frames(files, images, &image(&ini, effect.unwrap_or_default()));
@@ -653,6 +637,7 @@ pub fn update_enchase(
     time: Res<Time>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<MouseWheel>,
+    mut win_closed: MessageReader<UiWindowClosed>,
     audio: Res<Audio>,
     net: Res<Net>,
     layout: Res<EnchaseLayout>,
@@ -663,12 +648,17 @@ pub fn update_enchase(
     mut chat: ResMut<ChatState>,
     mut pointer: ResMut<UiPointerState>,
 ) {
-    let notches: f32 =
-        wheel.read().map(|w| if w.unit == MouseScrollUnit::Line { w.y } else { w.y / 20.0 }).sum();
+    let notches = wheel_line_delta(&mut wheel);
     let state = &mut p0.enchase;
     if !f.in_game {
         *state = EnchaseState::default();
+        win_closed.clear();
         return;
+    }
+    for ev in win_closed.read() {
+        if ev.id == ENCHASE_WINDOW_ID {
+            state.close();
+        }
     }
 
     // The text of a stone or an ore is made by its script on the server.
@@ -721,23 +711,31 @@ pub fn update_enchase(
     }
     state.hot = hot;
 
-    let max = layout.guide_max(state);
+    let mut guide_list = ScrollListState::new(GUIDE_ROWS);
+    guide_list.offset = state.guide_top;
+    guide_list.set_total(layout.guide(state).len());
+    let max = guide_list.max_offset();
     let slider = layout.page(state).slider;
     if on_window && notches != 0.0 {
-        state.guide_top = if notches > 0.0 { state.guide_top.saturating_sub(1) } else { state.guide_top + 1 };
+        guide_list.scroll_wheel(notches);
     }
     state.dragging &= mouse.pressed(MouseButton::Left);
     if let Some(part) = p.filter(|_| mouse.just_pressed(MouseButton::Left)).and_then(|p| slider.part_at(p)) {
         match part {
-            SliderPart::Up => state.guide_top = state.guide_top.saturating_sub(1),
-            SliderPart::Down => state.guide_top += 1,
+            SliderPart::Up => {
+                guide_list.scroll_by(-1);
+            }
+            SliderPart::Down => {
+                guide_list.scroll_by(1);
+            }
             SliderPart::Track => state.dragging = true,
         }
     }
     if let Some(p) = p.filter(|_| state.dragging) {
-        state.guide_top = slider.top_at(p.y, max);
+        guide_list.offset = slider.top_at(p.y, max);
     }
-    state.guide_top = state.guide_top.min(max);
+    guide_list.clamp();
+    state.guide_top = guide_list.offset;
 
     if !mouse.just_released(MouseButton::Left) || !pointer.allows_left(UiSurfaceKind::EnchasePanel) {
         return;
@@ -792,13 +790,6 @@ fn click_slot(state: &mut EnchaseState, inv: &mut InventoryState, slot: Slot, au
     audio.play_ui(UiSound::PickPutItem);
 }
 
-fn show(node: &mut Mut<Node>, on: bool) {
-    let want = if on { Display::Flex } else { Display::None };
-    if node.display != want {
-        node.display = want;
-    }
-}
-
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_enchase(
     p0: Res<P0State>,
@@ -808,33 +799,33 @@ pub fn sync_enchase(
     mouse: Res<ButtonInput<MouseButton>>,
     files: Res<Files>,
     mut images: ResMut<Assets<Image>>,
-    mut icon_cache: Local<HashMap<String, Handle<Image>>>,
+    mut icon_cache: ResMut<ItemIconCache>,
     mut nodes: ParamSet<(
-        Query<&mut Node, With<EnchaseRoot>>,
+        Query<(&mut UiWindow, &mut Node), With<EnchaseRoot>>,
         Query<(&PageRoot, &mut Node)>,
         Query<&mut Node, With<EnchaseMenu>>,
         Query<(&GuideThumb, &mut Node)>,
         Query<(&SlotIcon, &mut Node, &mut ImageNode, &mut Visibility)>,
         Query<(&EffectImage, &mut ImageNode, &mut Visibility)>,
-        Query<(&EnchaseBtn, &mut ImageNode)>,
+        Query<(&EnchaseBtn, &SprButtonFrames, &mut ImageNode)>,
     )>,
     mut tiles: Query<(&SlotTile, &mut ItemFace)>,
     mut texts: Query<(&EnchaseText, &mut BitmapText), Without<MenuRow>>,
     mut rows: Query<(&MenuRow, &mut BitmapText)>,
 ) {
     let state = &p0.enchase;
-    for mut node in &mut nodes.p0() {
-        show(&mut node, state.open);
+    for (mut win, mut node) in &mut nodes.p0() {
+        sync_window_node(&mut win, &mut node, state.open);
     }
     if !state.open {
         return;
     }
     let page = layout.page(state);
     for (root, mut node) in &mut nodes.p1() {
-        show(&mut node, root.0 == state.tab);
+        set_node_visible(&mut node, root.0 == state.tab);
     }
     for mut node in &mut nodes.p2() {
-        show(&mut node, state.menu);
+        set_node_visible(&mut node, state.menu);
     }
     let guide = layout.guide(state);
     for (thumb, mut node) in &mut nodes.p3() {
@@ -862,7 +853,7 @@ pub fn sync_enchase(
         face.set_if_neq(ItemFace { back, glow: it.and_then(item_glow) });
     }
     for (icon, mut node, mut img, mut vis) in &mut nodes.p4() {
-        sync_item_icon(item(icon.0, icon.1), &files, &mut images, &mut icon_cache, &mut node, &mut img, &mut vis);
+        sync_grid_item_icon(item(icon.0, icon.1), &files, &mut images, &mut icon_cache, SCALE, &mut node, &mut img, &mut vis);
     }
     let frame = state.effect.map(|t| (t / EFFECT_STEP) as usize);
     for (effect, mut img, mut vis) in &mut nodes.p5() {
@@ -873,12 +864,10 @@ pub fn sync_enchase(
         }
     }
     let pressed = mouse.pressed(MouseButton::Left);
-    for (btn, mut img) in &mut nodes.p6() {
-        let on = matches!(btn.hot, Hot::Tab(t) if t == state.tab);
-        let frame = if on { btn.spec.down } else { btn_frame(&btn.spec, true, state.hot == Some(btn.hot), pressed) };
-        if let Some(h) = btn.frames.get(frame).filter(|h| img.image != **h) {
-            img.image = h.clone();
-        }
+    for (btn, frames, mut img) in &mut nodes.p6() {
+        let on = matches!(btn.0, Hot::Tab(t) if t == state.tab);
+        let hot = state.hot == Some(btn.0);
+        frames.apply(&mut img, true, on, hot, hot && pressed);
     }
 
     for (kind, mut t) in &mut texts {
@@ -919,6 +908,10 @@ pub fn sync_enchase(
 mod tests {
     use super::*;
 
+    fn tuple(r: Rect4) -> (f32, f32, f32, f32) {
+        (r.x, r.y, r.w, r.h)
+    }
+
     fn client_files() -> Option<Files> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
         let files = root.is_dir().then(|| Files::scan(&root))?;
@@ -957,6 +950,7 @@ mod tests {
             world.init_resource::<ChatState>();
             world.init_resource::<ButtonInput<MouseButton>>();
             world.init_resource::<Messages<MouseWheel>>();
+            world.init_resource::<Messages<UiWindowClosed>>();
             world.resource_mut::<P0State>().enchase.handle_server_line("enchase_open");
             let mut schedule = Schedule::default();
             schedule.add_systems(update_enchase);

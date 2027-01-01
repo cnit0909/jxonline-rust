@@ -3,5 +3,5 @@
   "name": "JX Online",
   "start": { "map": 53 },
   "server": ["server"],
-  "modules": ["ladder", "trade", "enchase", "quest-guide", "admin-card", "simbot"]
+  "modules": ["ladder", "trade", "enchase", "quest-guide", "activity-guide", "admin-card", "simbot"]
 }

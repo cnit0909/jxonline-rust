@@ -301,6 +301,46 @@ fn push_role_events(role: &mut Role, lines: &str) {
     }
 }
 
+/// Broadcast `KPlayerMenuState` (`3` = trading, `0` = normal) for trade participants (`#621`).
+/// When entering state `3`, also auto-closes open team recruitment if the participant is a leader.
+fn set_trading_menu_state(
+    world: &World,
+    accounts: &mut HashMap<String, Account>,
+    participants: &[&str],
+    state: u8,
+) {
+    for &acct in participants {
+        if state == crate::menu_state::MENU_STATE_TRADING {
+            let mut teams = world.teams.lock().expect("teams");
+            let fx = teams.close_open_if_leader(acct);
+            if !fx.is_empty() {
+                let mut people = crate::team::People::new(accounts);
+                crate::team::apply(&mut people, &mut teams, &world.player_tables, fx);
+            }
+        }
+        let Some((my_world, my_x, my_y)) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()).and_then(|r| {
+            if state == crate::menu_state::MENU_STATE_NORMAL && r.menu_state != crate::menu_state::MENU_STATE_TRADING {
+                return None;
+            }
+            r.menu_state = state;
+            r.trade_banner.clear();
+            Some((r.world, r.x, r.y))
+        }) else {
+            continue;
+        };
+        let line = crate::menu_state::format_menu_state_line(fnv1a(acct), state, "");
+        for (other_acct, a) in accounts.iter_mut() {
+            if let Some(other) = a.role.as_mut() {
+                if other_acct == acct
+                    || (other.world == my_world && crate::listen::commands::in_sync_region(my_x, my_y, other.x, other.y))
+                {
+                    other.pending_events.push(line.clone());
+                }
+            }
+        }
+    }
+}
+
 /// Append escrow items back to a role's bag; if the bag is full, drop at feet
 /// in `world.ground_items` so value is never silently deleted.
 /// Lock order: caller may hold `accounts` and `trades`, this only acquires `ground_items`.
@@ -363,6 +403,9 @@ fn close_for_player_locked(
         let lines = format!("trade_closed {reason}\n");
         restore_side(world, accounts, &sess.requester, sess.offers[0].items.clone(), &lines);
         restore_side(world, accounts, &sess.target, sess.offers[1].items.clone(), &lines);
+        if sess.accepted {
+            set_trading_menu_state(world, accounts, &[&sess.requester, &sess.target], crate::menu_state::MENU_STATE_NORMAL);
+        }
     }
 }
 
@@ -401,6 +444,9 @@ fn close_for_dead_players_locked(
         let lines = format!("trade_closed {reason}\n");
         restore_side(world, accounts, &sess.requester, sess.offers[0].items.clone(), &lines);
         restore_side(world, accounts, &sess.target, sess.offers[1].items.clone(), &lines);
+        if sess.accepted {
+            set_trading_menu_state(world, accounts, &[&sess.requester, &sess.target], crate::menu_state::MENU_STATE_NORMAL);
+        }
     }
 }
 
@@ -485,6 +531,10 @@ fn command<'a>(
             let Some(target) = find_player_hash(&accounts, target_hash) else {
                 return ("fail no_target\n".to_string(), Vec::new());
             };
+            #[cfg(feature = "simbot")]
+            if crate::module::simbot::map_filler_build::is_map_filler_account(&target) {
+                return ("fail trade_refused\n".to_string(), Vec::new());
+            }
             if let Some(sess) = trades.sessions.iter().find(|s| {
                 side_of(s, name).is_some() && side_of(s, &target).is_some() && !s.accepted
             }) {
@@ -573,7 +623,10 @@ fn command<'a>(
             if let Some(r) = accounts.get_mut(&other_party).and_then(|a| a.role.as_mut()) {
                 push_role_events(r, &other_lines);
             }
-            format!("{lines}ok trade_accept {}\n", sess.id)
+            let sess_id = sess.id;
+            drop(trades);
+            set_trading_menu_state(world, &mut accounts, &[name, other_party.as_str()], crate::menu_state::MENU_STATE_TRADING);
+            format!("{lines}ok trade_accept {sess_id}\n")
         }
         "trade_decline" | "trade_cancel" => {
             let Some(idx) = trades.sessions.iter().position(|s| {
@@ -596,6 +649,10 @@ fn command<'a>(
                         push_role_events(r, &lines);
                     }
                 }
+            }
+            if sess.accepted {
+                drop(trades);
+                set_trading_menu_state(world, &mut accounts, &[&sess.requester, &sess.target], crate::menu_state::MENU_STATE_NORMAL);
             }
             mine.push_str(&format!("ok {verb} {}\n", sess.id));
             mine
@@ -902,6 +959,8 @@ fn command<'a>(
                                 }
                             }
                         }
+                        drop(trades);
+                        set_trading_menu_state(world, &mut accounts, &[&sess.requester, &sess.target], crate::menu_state::MENU_STATE_NORMAL);
                         save_accts.push(sess.requester);
                         save_accts.push(sess.target);
                         out.push_str(&format!("ok trade_confirm {sess_id}\n"));
@@ -1071,6 +1130,9 @@ mod tests {
             action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
             last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
             pk_switch_at: None,
             dir: 0,
@@ -1085,7 +1147,7 @@ mod tests {
     fn load_tables() -> Option<PlayerTables> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let root = DataRoot::open(path).ok()?;
-        Some(PlayerTables::load(&root))
+        Some(jx_legacy_loader::load_player_tables(&root))
     }
 
     #[test]

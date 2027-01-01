@@ -68,6 +68,11 @@ pub fn parse_ini(text: &str) -> Vec<Section> {
 pub struct Ini(Vec<Section>);
 
 impl Ini {
+    #[cfg(test)]
+    pub fn from_text(text: &str) -> Self {
+        Self(parse_ini(text))
+    }
+
     pub fn load(files: &Files, name: &str) -> Self {
         let path = format!(r"\Ui\ui3\{name}.ini");
         let text = files.text(&path).unwrap_or_else(|| {

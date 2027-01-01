@@ -41,6 +41,57 @@ impl From<serde_json::Error> for ConfigError {
     }
 }
 
+/// Configuration for ephemeral per-map training filler bots.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct MapFillerConfig {
+    /// Exact number of filler bots spawned per active training map. `0` disables. No upper cap.
+    pub target_per_map: usize,
+    /// Seconds to wait after the last real player leaves a training map before despawning its bots.
+    pub grace_secs: u64,
+    /// Minimum seconds between idle near-chat lines on the same map.
+    pub map_chat_cooldown_secs: u64,
+    /// Minimum seconds between idle near-chat lines from the same bot.
+    pub bot_chat_cooldown_secs: u64,
+    /// Minimum seconds between event-reaction near-chat lines from the same bot.
+    pub event_chat_cooldown_secs: u64,
+}
+
+impl Default for MapFillerConfig {
+    fn default() -> Self {
+        Self {
+            target_per_map: 0,
+            grace_secs: 60,
+            map_chat_cooldown_secs: 60,
+            bot_chat_cooldown_secs: 120,
+            event_chat_cooldown_secs: 30,
+        }
+    }
+}
+
+impl MapFillerConfig {
+    /// Validate invariants for ephemeral map-filler bots (any `usize` bot count is permitted).
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        Ok(())
+    }
+
+    /// Parse and apply an unbounded target count string (ignoring invalid strings).
+    pub fn apply_target_str(mut self, raw: &str) -> Self {
+        if let Ok(val) = raw.trim().parse::<usize>() {
+            self.target_per_map = val;
+        }
+        self
+    }
+
+    /// Apply `JX_MAP_BOTS_TARGET` env override when present.
+    pub fn with_env_override(self) -> Self {
+        match std::env::var("JX_MAP_BOTS_TARGET") {
+            Ok(raw) => self.apply_target_str(&raw),
+            Err(_) => self,
+        }
+    }
+}
+
 /// Top-level `data/simbot/config.json` schema.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -62,8 +113,10 @@ pub struct SimbotConfig {
     pub allow_ks_in_pk: bool,
     /// Enable autonomous PvP in fight zones. Disabled by default.
     pub pk_ai_enabled: bool,
+    pub map_filler: MapFillerConfig,
     pub event_log: EventLogConfig,
     pub chat_events: ChatEventsConfig,
+    pub llm: LlmChatConfig,
     pub quests: QuestsConfig,
     pub economy: EconomyConfig,
     pub train_maps: Vec<TrainMapBand>,
@@ -76,7 +129,7 @@ impl Default for SimbotConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            data_dir: PathBuf::from("data/simbot"),
+            data_dir: PathBuf::from("config/simbot"),
             target_online: 150,
             online_min: 40,
             online_max: 300,
@@ -87,8 +140,10 @@ impl Default for SimbotConfig {
             overload_ms: 25.0,
             allow_ks_in_pk: false,
             pk_ai_enabled: false,
+            map_filler: MapFillerConfig::default(),
             event_log: EventLogConfig::default(),
             chat_events: ChatEventsConfig::default(),
+            llm: LlmChatConfig::default(),
             quests: QuestsConfig::default(),
             economy: EconomyConfig::default(),
             train_maps: Vec::new(),
@@ -162,11 +217,75 @@ impl SimbotConfig {
         if self.quests.stuck_minutes == 0 || self.quests.da_tau.types.iter().any(|t| !(1..=6).contains(t)) {
             return Err(ConfigError::Invalid("quests.stuck_minutes must be > 0 and quests.da_tau.types within 1..=6".to_string()));
         }
+        self.map_filler.validate()?;
+        self.llm.validate()?;
         self.economy.validate()?;
         for band in &self.train_maps {
             band.validate()?;
         }
         self.stalls.validate()?;
+        Ok(())
+    }
+}
+
+/// Optional OpenAI-compatible LLM chat configuration (e.g. local Qwen via Ollama/vLLM/llama.cpp).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct LlmChatConfig {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub model: String,
+    pub api_key_env: String,
+    pub timeout_ms: u64,
+    pub max_requests_per_min: u32,
+    pub cache_size: usize,
+}
+
+impl Default for LlmChatConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: "http://127.0.0.1:11434/v1/chat/completions".to_string(),
+            model: "qwen2.5:3b".to_string(),
+            api_key_env: "SIMBOT_LLM_API_KEY".to_string(),
+            timeout_ms: 1500,
+            max_requests_per_min: 30,
+            cache_size: 64,
+        }
+    }
+}
+
+impl LlmChatConfig {
+    /// Validate invariants when LLM chat is enabled.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let endpoint = self.endpoint.trim();
+        if let Err(err) = crate::llm_chat::validate_http_endpoint(endpoint) {
+            return Err(ConfigError::Invalid(format!("llm.endpoint ({endpoint}): {err}")));
+        }
+        if self.model.trim().is_empty() {
+            return Err(ConfigError::Invalid(
+                "llm.model must not be empty when llm.enabled is true".to_string(),
+            ));
+        }
+        if self.timeout_ms < 50 {
+            return Err(ConfigError::Invalid(format!(
+                "llm.timeout_ms ({}) must be >= 50",
+                self.timeout_ms
+            )));
+        }
+        if self.max_requests_per_min == 0 {
+            return Err(ConfigError::Invalid(
+                "llm.max_requests_per_min must be > 0".to_string(),
+            ));
+        }
+        if self.cache_size == 0 {
+            return Err(ConfigError::Invalid(
+                "llm.cache_size must be > 0".to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -453,12 +572,18 @@ impl Default for GoldenBossConfig {
 }
 
 /// Faction/build preset driving skill priority and bot role (SHXT <= 9x skills).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ArchetypeConfig {
     pub id: String,
     pub faction: String,
     #[serde(default)]
     pub skill_priority: Vec<u16>,
+    #[serde(default)]
+    pub buff_skills: Vec<u16>,
+    #[serde(default)]
+    pub aura_skills: Vec<u16>,
+    #[serde(default)]
+    pub auto: Option<jx_auto::AutoConfig>,
     #[serde(default = "default_role_dps")]
     pub role: String,
 }
@@ -528,11 +653,52 @@ mod tests {
     #[test]
     fn example_config_file_parses_and_validates() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../data/simbot/config.example.json");
+            .join("../../config/simbot/config.example.json");
         let cfg = SimbotConfig::load_from_path(&path).unwrap();
         assert!(!cfg.enabled);
+        assert!(!cfg.llm.enabled);
+        assert_eq!(cfg.llm.model, "qwen2.5:3b");
+        assert_eq!(cfg.llm.max_requests_per_min, 30);
+        assert_eq!(cfg.llm.cache_size, 64);
         assert_eq!(cfg.economy.scam_confirm_chance, 0.05);
         assert_eq!(cfg.train_maps.len(), 9);
+    }
+
+    #[test]
+    fn llm_config_defaults_and_validation() {
+        let cfg = SimbotConfig::from_json_str(r#"{}"#).unwrap();
+        assert!(!cfg.llm.enabled);
+        assert_eq!(cfg.llm.timeout_ms, 1500);
+        assert_eq!(cfg.llm.max_requests_per_min, 30);
+        assert_eq!(cfg.llm.cache_size, 64);
+
+        let valid = r#"{
+            "llm": {
+                "enabled": true,
+                "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+                "model": "qwen2.5:1.5b",
+                "api_key_env": "MY_KEY",
+                "timeout_ms": 200,
+                "max_requests_per_min": 10,
+                "cache_size": 16
+            }
+        }"#;
+        assert!(SimbotConfig::from_json_str(valid).is_ok());
+
+        for bad in [
+            r#"{"llm":{"enabled":true,"endpoint":"ftp://127.0.0.1/v1"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"https://127.0.0.1/v1/chat/completions"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"http://"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"http://127.0.0.1:notaport/v1"}}"#,
+            r#"{"llm":{"enabled":true,"endpoint":"http://127.0.0.1:8080/v1 chat"}}"#,
+            r#"{"llm":{"enabled":true,"model":"   "}}"#,
+            r#"{"llm":{"enabled":true,"timeout_ms":0}}"#,
+            r#"{"llm":{"enabled":true,"timeout_ms":49}}"#,
+            r#"{"llm":{"enabled":true,"max_requests_per_min":0}}"#,
+            r#"{"llm":{"enabled":true,"cache_size":0}}"#,
+        ] {
+            assert!(SimbotConfig::from_json_str(bad).is_err(), "should fail: {bad}");
+        }
     }
 
     #[test]
@@ -562,5 +728,15 @@ mod tests {
         assert_eq!(cfg.target_online, 88);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn map_filler_config_accepts_unlimited_target_without_clamping() {
+        let cfg = SimbotConfig::from_json_str(r#"{"map_filler": {"target_per_map": 250}}"#)
+            .expect("unlimited map_filler.target_per_map must validate");
+        assert_eq!(cfg.map_filler.target_per_map, 250);
+
+        let overridden = MapFillerConfig::default().apply_target_str("500");
+        assert_eq!(overridden.target_per_map, 500);
     }
 }

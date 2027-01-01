@@ -4,7 +4,9 @@
 //! JX_WINDOW=800x600 (window instead of full screen),
 //! JX_PHASE=start|server|login|select (screen to photograph).
 
+mod activity_ui;
 mod audio;
+mod auto_ui;
 mod bag_layout;
 mod bitmap_font;
 mod cave_map;
@@ -13,11 +15,15 @@ mod chat_emotes;
 mod chat_ui;
 mod nearby_ui;
 mod cursor;
+mod datau_ui;
 mod dialog_ui;
 mod esc_menu;
 mod follow;
+mod menu_state_ui;
 mod team_ui;
+mod test_tool_ui;
 mod tong_ui;
+mod view_equip_ui;
 mod files;
 mod friend_ui;
 mod sysmsg_ui;
@@ -38,8 +44,11 @@ mod pathfind;
 mod pixel_snap;
 mod pregame_ui;
 mod quest_ui;
+mod companion_ui;
 mod rank_ui;
 mod rich_text;
+mod shop_ui;
+mod world_map_ui;
 mod skill_layout;
 mod skill_tooltip;
 mod skill_ui;
@@ -52,6 +61,7 @@ mod enchase_ui;
 mod trade_ui;
 mod store_box_ui;
 mod ui;
+mod ui_kit;
 mod server_missile;
 mod ui_manager;
 mod virtual_res;
@@ -67,8 +77,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
-use bevy::prelude::*;
-use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::{
+    prelude::*,
+    render::{
+        view::screenshot::{save_to_disk, Screenshot},
+        settings::{WgpuSettings, Backends},
+        RenderPlugin,
+    },
+    window::WindowMode,
+};
 
 use files::Files;
 use module::ClientSet;
@@ -324,7 +341,7 @@ struct PlayerHpFill {
 }
 
 #[derive(Component)]
-struct PlayerNameTag;
+pub(crate) struct PlayerNameTag;
 
 #[derive(Component)]
 pub(crate) struct NpcMark {
@@ -332,6 +349,7 @@ pub(crate) struct NpcMark {
     template: usize,
     pub(crate) kind: i16,
     level: i16,
+    pub(crate) series: u8,
     pub(crate) elite: u8,
     pub(crate) hp: i32,
     pub(crate) hp_max: i32,
@@ -352,6 +370,7 @@ impl NpcMark {
             template: 0,
             kind: 0,
             level: 1,
+            series: 0,
             elite: 0,
             hp,
             hp_max,
@@ -491,6 +510,48 @@ struct NpcLabel {
 }
 
 #[derive(Component)]
+struct NpcSeriesIcon {
+    id: u32,
+    label_y: f32,
+}
+
+/// Authentic SHXT 2006 18x18 five-element icons (`\spr\ui3\npc\series0..4.spr`).
+pub const SERIES_SPR_PATHS: [&str; 5] = [
+    r"\spr\ui3\npc\series0.spr",
+    r"\spr\ui3\npc\series1.spr",
+    r"\spr\ui3\npc\series2.spr",
+    r"\spr\ui3\npc\series3.spr",
+    r"\spr\ui3\npc\series4.spr",
+];
+
+pub const NPC_SERIES_ICON_PX: f32 = 18.0;
+pub const NPC_SERIES_ICON_GAP: f32 = 3.0;
+
+#[derive(Resource, Default)]
+pub(crate) struct SeriesIcons {
+    pub handles: [Option<Handle<Image>>; 5],
+}
+
+impl SeriesIcons {
+    pub fn load(files: &Files, images: &mut Assets<Image>) -> Self {
+        let handles = std::array::from_fn(|i| ui::load_spr_frame(files, images, SERIES_SPR_PATHS[i], 0));
+        Self { handles }
+    }
+
+    pub fn for_series(&self, series: u8) -> Option<Handle<Image>> {
+        self.handles.get(series as usize).and_then(|h| h.clone())
+    }
+}
+
+/// Center `[18px element icon + 3px gap + name]` horizontally at `x = 0`.
+/// Returns `(icon_x, label_x)` rounded to integer pixels.
+pub(crate) fn npc_series_icon_layout(text_w: f32) -> (f32, f32) {
+    let icon_x = -((text_w + NPC_SERIES_ICON_GAP) * 0.5);
+    let label_x = (NPC_SERIES_ICON_PX + NPC_SERIES_ICON_GAP) * 0.5;
+    (icon_x.round(), label_x.round())
+}
+
+#[derive(Component)]
 struct NpcHpBg(u32);
 
 #[derive(Component)]
@@ -615,12 +676,51 @@ struct NetNpc {
     cur_frame: i16,
     kind: i16,
     level: i16,
+    series: u8,
     hp: i32,
     hp_max: i32,
     action: NpcAction,
     status_flags: u8,
     curse_state_ids: Vec<u16>,
     name: String,
+}
+
+fn parse_npc_status_and_series(parts: &[&str]) -> (u8, Vec<u16>, u8, usize) {
+    let (status_flags, curse_state_ids, next_idx) = if parts.len() >= 12 {
+        let raw = parts[11];
+        if let Some((f_str, ids_str)) = raw.split_once(':') {
+            if let Ok(flags) = f_str.parse::<u8>() {
+                let ids = ids_str
+                    .split(',')
+                    .filter_map(|s| s.parse::<u16>().ok())
+                    .filter(|&id| id > 0)
+                    .collect();
+                (flags, ids, 12)
+            } else {
+                (0, Vec::new(), 11)
+            }
+        } else if let Ok(flags) = raw.parse::<u8>() {
+            (flags, Vec::new(), 12)
+        } else {
+            (0, Vec::new(), 11)
+        }
+    } else {
+        (0, Vec::new(), 11)
+    };
+    let (series, name_start) = if parts.len() > next_idx + 1 {
+        if let Some(s) = parts[next_idx]
+            .strip_prefix('s')
+            .and_then(|d| d.parse::<u8>().ok())
+            .filter(|&v| v <= 4)
+        {
+            (s, next_idx + 1)
+        } else {
+            (0, next_idx)
+        }
+    } else {
+        (0, next_idx)
+    };
+    (status_flags, curse_state_ids, series, name_start)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -638,6 +738,8 @@ struct HitStyle {
     elem: DmgElem,
     crit: bool,
     fatal: bool,
+    /// Optional post-mitigation breakdown `[phys, cold, fire, light, poison]` when >= 2 channels hit.
+    channels: [i32; 5],
 }
 
 fn parse_hit_style(parts: &[&str]) -> HitStyle {
@@ -651,20 +753,36 @@ fn parse_hit_style(parts: &[&str]) -> HitStyle {
             "elem=phys" => style.elem = DmgElem::Phys,
             "crit" => style.crit = true,
             "fatal" => style.fatal = true,
-            _ => {}
+            _ => {
+                if let Some(v) = tok.strip_prefix("phys=").and_then(|s| s.parse::<i32>().ok()) {
+                    style.channels[0] = v.max(0);
+                } else if let Some(v) = tok.strip_prefix("cold=").and_then(|s| s.parse::<i32>().ok()) {
+                    style.channels[1] = v.max(0);
+                } else if let Some(v) = tok.strip_prefix("fire=").and_then(|s| s.parse::<i32>().ok()) {
+                    style.channels[2] = v.max(0);
+                } else if let Some(v) = tok.strip_prefix("light=").and_then(|s| s.parse::<i32>().ok()) {
+                    style.channels[3] = v.max(0);
+                } else if let Some(v) = tok.strip_prefix("poison=").and_then(|s| s.parse::<i32>().ok()) {
+                    style.channels[4] = v.max(0);
+                }
+            }
         }
     }
     style
 }
 
-fn format_hit_float(dmg: i32, style: HitStyle) -> (String, Color, u32) {
-    let col = match style.elem {
+fn elem_float_color(elem: DmgElem) -> Color {
+    match elem {
         DmgElem::Phys => Color::srgb_u8(0xFF, 0xF2, 0xB2),
         DmgElem::Fire => Color::srgb_u8(0xFF, 0x8C, 0x32),
         DmgElem::Cold => Color::srgb_u8(0x66, 0xD9, 0xFF),
         DmgElem::Light => Color::srgb_u8(0xFF, 0xE6, 0x4D),
         DmgElem::Poison => Color::srgb_u8(0x66, 0xE6, 0x66),
-    };
+    }
+}
+
+fn format_hit_float(dmg: i32, style: HitStyle) -> (String, Color, u32) {
+    let col = elem_float_color(style.elem);
     let (msg, px) = match (style.fatal, style.crit) {
         (false, false) => (format!("-{dmg}"), 14),
         (false, true) => (format!("-{dmg}!"), 16),
@@ -674,13 +792,55 @@ fn format_hit_float(dmg: i32, style: HitStyle) -> (String, Color, u32) {
     (msg, col, px)
 }
 
+/// Formats one or more stacked floating damage numbers for a hit.
+/// When the server supplies >= 2 non-zero channel values (`phys/cold/fire/light/poison`),
+/// each active channel renders in its own element color; `crit` applies to `Phys`.
+fn format_hit_floats(dmg: i32, style: HitStyle) -> Vec<(String, Color, u32)> {
+    const ELEMS: [DmgElem; 5] = [
+        DmgElem::Phys,
+        DmgElem::Cold,
+        DmgElem::Fire,
+        DmgElem::Light,
+        DmgElem::Poison,
+    ];
+    let active_count = style.channels.iter().filter(|&&v| v > 0).count();
+    if active_count < 2 {
+        return vec![format_hit_float(dmg, style)];
+    }
+    let mut out = Vec::with_capacity(active_count + usize::from(style.fatal));
+    let mut channel_sum = 0i32;
+    for (idx, (&val, &elem)) in style.channels.iter().zip(&ELEMS).enumerate() {
+        if val <= 0 {
+            continue;
+        }
+        channel_sum += val;
+        let is_phys_crit = idx == 0 && style.crit;
+        let (msg, px) = if is_phys_crit {
+            (format!("-{val}!"), 16)
+        } else {
+            (format!("-{val}"), 14)
+        };
+        out.push((msg, elem_float_color(elem), px));
+    }
+    if style.fatal {
+        let fatal_extra = dmg - channel_sum;
+        if fatal_extra > 0 {
+            out.push((format!("Chí tử -{fatal_extra}"), Color::srgb_u8(0xFF, 0x55, 0x55), 17));
+        } else if let Some(first) = out.first_mut() {
+            first.0 = format!("Chí tử {}", first.0);
+            first.2 = 17;
+        }
+    }
+    out
+}
+
 #[derive(Clone, Debug)]
 enum CombatEvent {
     /// `srv`: the missile that hit draws the effect itself.
     Hit { id: u32, dmg: i32, style: HitStyle, srv: bool },
     Miss { id: u32 },
     Kill { id: u32, exp: i32, levels: i32 },
-    PlayerHit { npc_id: u32, dmg: i32 },
+    PlayerHit { npc_id: u32, dmg: i32, poison_dot: bool },
     PlayerMiss { npc_id: u32 },
 }
 
@@ -809,6 +969,20 @@ impl Drop for Leave {
 /// Ba Lăng Huyện
 const DEFAULT_START_MAP: i32 = 53;
 
+/// Returns `true` when a hardware GPU adapter is available on a primary backend
+/// (Vulkan/Metal/DX12/WebGPU). Machines without one fall back to `Backends::all()` and
+/// windowed mode at startup.
+fn has_hardware_gpu() -> bool {
+    let instance = wgpu::Instance::default();
+    let adapters = bevy::tasks::block_on(instance.enumerate_adapters(Backends::PRIMARY));
+    adapters.into_iter().any(|adapter| {
+        matches!(
+            adapter.get_info().device_type,
+            wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+        )
+    })
+}
+
 fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: Option<LocalGame>) {
     let start_map = pack.as_ref().map_or(DEFAULT_START_MAP, |pack| pack.start.map);
     let name = pack.as_ref().map(|pack| pack.name.clone());
@@ -851,25 +1025,42 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
     let options = options::Options::load();
     let forced_size = std::env::var("JX_WINDOW").ok().and_then(|v| options::parse_size(&v));
     let (window_mode, window_size) = options.start_window(forced_size);
+    let (start_mode, render_backends) = if has_hardware_gpu() {
+        (window_mode, Backends::PRIMARY)
+    } else {
+        (WindowMode::Windowed, Backends::all())
+    };
 
     let (moved_windows, saved_chat) = window_drag::load_saved_layout();
     let mut initial_chat = chat_ui::ChatState::welcome(name.as_deref().unwrap_or("Võ Lâm Truyền Kỳ"));
     initial_chat.apply_saved(saved_chat.moved, saved_chat.height);
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
-            // the text shaper warns once per Chinese string; it is harmless
-            filter: "info,wgpu=error,naga=warn,icu_provider=off,symphonia_core=error,symphonia_bundle_mp3=error".into(),
-            ..default()
-        }).set(WindowPlugin {
-            primary_window: Some(Window {
-                title: name.clone().unwrap_or_else(|| "JX Online".into()),
-                resolution: window_size.into(),
-                mode: window_mode,
-                resizable: true,
+    app.add_plugins(
+        DefaultPlugins
+            .set(bevy::log::LogPlugin {
+                // the text shaper warns once per Chinese string; it is harmless
+                filter: "info,wgpu=error,naga=warn,icu_provider=off,symphonia_core=error,symphonia_bundle_mp3=error".into(),
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: name.clone().unwrap_or_else(|| "JX Online".into()),
+                    resolution: window_size.into(),
+                    mode: start_mode,
+                    resizable: true,
+                    ..default()
+                }),
+                ..default()
+            })
+            .set(RenderPlugin {
+                render_creation: WgpuSettings {
+                    backends: Some(render_backends),
+                    ..default()
+                }
+                .into(),
                 ..default()
             }),
-            ..default()
-        }))
+    )
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(files)
         .insert_resource(form)
@@ -909,8 +1100,10 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .insert_resource(GroundLoot::default())
         .insert_resource(dialog_ui::DialogState::default())
         .insert_resource(esc_menu::EscMenuState::default())
+        .insert_resource(menu_state_ui::MenuStates::default())
         .insert_resource(team_ui::TeamState::default())
         .insert_resource(tong_ui::TongState::default())
+        .insert_resource(view_equip_ui::ViewEquipState::default())
         .insert_resource(friend_ui::FriendState::default())
         .insert_resource(sysmsg_ui::SysMsgState::default())
         .insert_resource(sysmsg_ui::SysMsgAssets::default())
@@ -921,8 +1114,18 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .insert_resource(initial_chat)
         .insert_resource(p0_ui::P0State::default())
         .insert_resource(p0_ui::EliteAuraAssets::default())
+        .add_plugins(test_tool_ui::plugin)
         .insert_resource(ui_manager::UiPointerState::default())
         .insert_resource(ui_manager::UiLayoutMetrics::default())
+        .init_resource::<ui_kit::UiKeyboardFocus>()
+        .init_resource::<ui_kit::ModalPromptState>()
+        .init_resource::<ui_kit::ContextMenuState>()
+        .init_resource::<ui_kit::ItemIconCache>()
+        .add_message::<ui_kit::UiButtonClicked>()
+        .add_message::<ui_kit::UiWindowClosed>()
+        .add_message::<ui_kit::ModalPromptResult>()
+        .add_message::<ui_kit::UiTabSelected>()
+        .add_message::<ui_kit::ContextMenuSelected>()
         .insert_resource(moved_windows)
         .insert_resource(world::MapView::default())
         .init_resource::<bitmap_font::FontSet>()
@@ -937,6 +1140,12 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
         .init_resource::<bitmap_font::WorldTextImages>()
         .add_systems(PostUpdate, bitmap_font::sync_bitmap_texts.before(bevy::ui::UiSystems::Content))
         .add_systems(PostUpdate, bitmap_font::sync_world_texts.before(bevy::camera::visibility::VisibilitySystems::CalculateBounds))
+        .add_systems(
+            PostUpdate,
+            sync_npc_series_icons
+                .after(bitmap_font::sync_world_texts)
+                .before(pixel_snap::snap_world_to_pixels),
+        )
         .add_systems(
             PostUpdate,
             pixel_snap::snap_world_to_pixels
@@ -985,7 +1194,7 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                 (
                     (ui_manager::resolve_ui_pointer, window_drag::drag_windows).chain().in_set(ClientSet::Pointer),
                     (
-                        handle_warp,
+                        (ui_kit::sync_keyboard_focus, handle_warp).chain(),
                         minimap::sync_minimap_asset,
                         pathfind::sync_path_grid,
                         dialog_ui::update_dialog_ui.run_if(resource_exists::<dialog_ui::DialogLayout>),
@@ -993,16 +1202,29 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                         jx_features::update_shop_confirm_ui,
                         (jx_features::update_world_map, cave_map::update_cave_map).chain(),
                         p0_ui::handle_p0_buttons_and_keys,
+                        p0_ui::scroll_auto_page,
                         (store_box_ui::update_store_box, ktc_ui::update_ktc).chain(),
                         inv_ui::update_inventory_ui,
                         (skill_ui::update_skill_ui, hud_ui::sync_button_states).chain(),
                         hud_ui::update_ui_input,
                         minimap::update_minimap_input,
-                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui).chain(),
+                        (
+                            ui_kit::update_modal_prompt,
+                            ui_kit::update_context_menu,
+                            ui_kit::update_spr_buttons,
+                            ui_kit::update_tab_bars,
+                            ui_kit::update_item_slots,
+                        )
+                            .chain(),
+                        (chat_ui::update_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>), tong_ui::update_tong_ui, menu_state_ui::update_trade_banner_prompt).chain(),
                         team_ui::update_team_ui,
                         (team_ui::update_team_panel, nearby_ui::update, friend_ui::update_friend_ui, sysmsg_ui::update_sysmsg_ui).chain(),
-                        esc_menu::update_esc_menu,
-                        ui_manager::handle_escape_key,
+                        (
+                            esc_menu::update_esc_menu,
+                            ui_manager::handle_escape_key,
+                            ui_kit::sync_keyboard_focus,
+                        )
+                            .chain(),
                     )
                         .chain()
                         .in_set(ClientSet::Input),
@@ -1048,10 +1270,19 @@ fn open_window(root: PathBuf, pack: Option<jx_data::Pack>, addr: String, local: 
                             chat_ui::sync_chat_ui.run_if(resource_exists::<chat_ui::ChatLayout>),
                             esc_menu::sync_esc_menu,
                             team_ui::sync_team_ui,
+                            menu_state_ui::sync_menu_state_overhead,
                             team_ui::sync_team_panel,
                             tong_ui::sync_tong_ui,
                             (team_ui::sync_team_hp, friend_ui::sync_friend_ui, friend_ui::sync_friend_overlays, sysmsg_ui::sync_sysmsg_ui).chain(),
                             nearby_ui::sync.run_if(resource_exists::<nearby_ui::NearbyLayout>),
+                            (
+                                view_equip_ui::sync_view_equip_ui,
+                                ui_kit::sync_ui_windows,
+                                ui_kit::sync_item_slots,
+                                ui_kit::sync_modal_prompt,
+                                ui_kit::sync_context_menu,
+                            )
+                                .chain(),
                         )
                             .chain(),
                     )
@@ -1237,7 +1468,9 @@ fn spawn_net_reader(
                         || l == "skills_end"
                         || l.starts_with("quest ")
                         || l.starts_with("note ")
+                        || l.starts_with("companion_")
                         || l == "quests_end"
+                        || l.starts_with("act_")
                         || l.starts_with("ladder")
                         || l.starts_with("hit ")
                         || l.starts_with("miss ")
@@ -1278,6 +1511,8 @@ fn spawn_net_reader(
                         || l.starts_with("pstatus ")
                         || l.starts_with("pk_revenge ")
                         || l.starts_with("pleave ")
+                        || l.starts_with("equip_view_")
+                        || l.starts_with("menu_state ")
                         || l.starts_with("trade_")
                         || l.starts_with("team_")
                         || l.starts_with("tong_")
@@ -1378,13 +1613,16 @@ struct NetExtras<'w> {
     time: Res<'w, Time>,
     skill_catalog: Res<'w, hud_ui::SkillCatalog>,
     team: ResMut<'w, team_ui::TeamState>,
+    menu_states: ResMut<'w, menu_state_ui::MenuStates>,
     tong: ResMut<'w, tong_ui::TongState>,
+    view_equip: ResMut<'w, view_equip_ui::ViewEquipState>,
     friend: ResMut<'w, friend_ui::FriendState>,
     sysmsg: ResMut<'w, sysmsg_ui::SysMsgState>,
     pregame: ResMut<'w, pregame_ui::PreGame>,
     lines: ResMut<'w, module::ModuleLines>,
     modules: Res<'w, module::ModulesOn>,
     net_health: ResMut<'w, hud_ui::NetHealth>,
+    test_tool: ResMut<'w, test_tool_ui::TestToolState>,
 }
 
 fn network(
@@ -1409,13 +1647,16 @@ fn network(
         time,
         skill_catalog,
         mut team,
+        mut menu_states,
         mut tong,
+        mut view_equip,
         mut friend,
         mut sysmsg,
         mut pregame,
         mut lines,
         modules,
         mut net_health,
+        mut test_tool,
     } = extras;
     let now_s = time.elapsed_secs_f64();
     let rx = net.rx.lock().unwrap();
@@ -1457,12 +1698,29 @@ fn network(
         if tong.handle_line(&msg) {
             continue;
         }
+        if view_equip.handle_line(&msg) {
+            continue;
+        }
+        if test_tool.handle_line(&msg) {
+            continue;
+        }
         if team.handle_line(&msg) {
+            if !team.is_building() {
+                menu_states.sync_team_open(team.is_synced_leader_open(&f.role));
+            }
             if let Some((leader_id, leader_name)) = team.invite.take() {
                 if sysmsg.push_team_invite(leader_id, leader_name, now_s) {
                     audio.play_ui(audio::UiSound::PopupOutgameWnd);
                 }
             }
+            for (applicant_id, applicant_name) in team.applications.drain(..) {
+                if sysmsg.push_team_apply(applicant_id, applicant_name, now_s) {
+                    audio.play_ui(audio::UiSound::PopupOutgameWnd);
+                }
+            }
+            continue;
+        }
+        if menu_states.handle_line(&msg, fnv1a_acct(&f.account)) {
             continue;
         }
         if p0.handle_server_line(&msg) {
@@ -1704,11 +1962,13 @@ fn network(
         if parts.first() == Some(&"pleave") && parts.len() >= 2 {
             let id = parts[1].parse::<u32>().unwrap_or(0);
             remote_players.pending_leaves.push(id);
+            menu_states.others.remove(&id);
             continue;
         }
         if msg == "players_end" {
             let list = std::mem::take(&mut remote_players.incoming);
             remote_players.names = list.iter().map(|r| (r.id, r.name.clone())).collect();
+            menu_states.others.retain(|id, _| remote_players.names.contains_key(id));
             remote_players.camps = list.iter().map(|r| (r.id, r.camp)).collect();
             remote_players.pk_modes = list.iter().map(|r| (r.id, r.pk_mode)).collect();
             for r in &list {
@@ -1935,6 +2195,7 @@ fn network(
             sync.combat_events.push(CombatEvent::PlayerHit {
                 npc_id: parts[1].parse::<u32>().unwrap_or(0),
                 dmg: n(2),
+                poison_dot: parts[3..].contains(&"elem=poison"),
             });
             continue;
         }
@@ -2015,32 +2276,14 @@ fn network(
             && !msg.starts_with("pleave ")
             && msg != "ok inv"
             && msg != "ok quests"
+            && msg != "ok activity_schedule"
+            && msg != "ok activity_lookup"
         {
             info!("server: {msg}");
         }
         if parts.first() == Some(&"npc") && parts.len() >= 11 {
             let n = |i: usize| parts[i].parse::<i32>().unwrap_or(0);
-            let (status_flags, curse_state_ids, name_start) = if parts.len() >= 12 {
-                let raw = parts[11];
-                if let Some((f_str, ids_str)) = raw.split_once(':') {
-                    if let Ok(flags) = f_str.parse::<u8>() {
-                        let ids = ids_str
-                            .split(',')
-                            .filter_map(|s| s.parse::<u16>().ok())
-                            .filter(|&id| id > 0)
-                            .collect();
-                        (flags, ids, 12)
-                    } else {
-                        (0, Vec::new(), 11)
-                    }
-                } else if let Ok(flags) = raw.parse::<u8>() {
-                    (flags, Vec::new(), 12)
-                } else {
-                    (0, Vec::new(), 11)
-                }
-            } else {
-                (0, Vec::new(), 11)
-            };
+            let (status_flags, curse_state_ids, series, name_start) = parse_npc_status_and_series(&parts);
             sync.incoming.push(NetNpc {
                 id: parts[1].parse::<u32>().unwrap_or(0),
                 x: n(2),
@@ -2049,6 +2292,7 @@ fn network(
                 cur_frame: n(5) as i16,
                 kind: n(6) as i16,
                 level: n(7) as i16,
+                series,
                 hp: n(8),
                 hp_max: n(9).max(1),
                 action: NpcAction::parse(parts[10]),
@@ -2370,9 +2614,16 @@ fn enter_game(
     jx_features::spawn_shop_ui(&mut commands, &files, &mut images);
     chat_ui::spawn_chat_ui(&mut commands, &files, &mut images);
     esc_menu::spawn_esc_menu(&mut commands, &files, &mut images);
-    team_ui::spawn_team_ui(&mut commands, &files, &mut images, &modules);
+    let icons = menu_state_ui::MenuStateIcons::load(&files, &mut images);
+    commands.insert_resource(icons);
+    let series_icons = SeriesIcons::load(&files, &mut images);
+    commands.insert_resource(series_icons);
+    ui_kit::spawn_modal_prompt(&mut commands);
+    ui_kit::spawn_context_menu(&mut commands);
+    team_ui::spawn_team_ui(&mut commands);
     team_ui::spawn_team_panel(&mut commands, &files, &mut images);
     tong_ui::spawn_tong_ui(&mut commands, &files, &mut images);
+    view_equip_ui::spawn_view_equip_ui(&mut commands, &files, &mut images);
     nearby_ui::spawn(&mut commands, &files, &mut images, &modules);
     team_ui::spawn_team_hp(&mut commands);
     friend_ui::spawn_friend_ui(&mut commands, &files, &mut images);
@@ -2520,6 +2771,11 @@ fn handle_warp(
         p.obj_target = None;
         p.moving = false;
         p.sitting = false;
+        p.attack_anim_t = 0.0;
+        p.attack_anim_init = false;
+        p.attack_anim_action = None;
+        p.attack_cd = 0.0;
+        p.melee_combo_left = 0;
         if !world_changed && (new_pos - prev_pos).length() <= 512.0 {
             if let Some(goal) = old_goal {
                 minimap_state.pending_move_target = Some(goal);
@@ -2631,10 +2887,17 @@ fn send_actions(
         }
     }
     if let Some(stat) = actions.add_stat.take() {
-        let _ = net.tx.send(format!("addstat {stat} 1"));
+        let fill = std::mem::take(&mut actions.add_stat_fill);
+        let amt = if fill { stats.attr_pts.max(1) } else { 1 };
+        let _ = net.tx.send(format!("addstat {stat} {amt}"));
     }
     if let Some(sid) = actions.add_skill.take() {
-        let _ = net.tx.send(format!("addskill {sid}"));
+        let fill = std::mem::take(&mut actions.add_skill_fill);
+        if fill {
+            let _ = net.tx.send(format!("addskill {sid} fill"));
+        } else {
+            let _ = net.tx.send(format!("addskill {sid}"));
+        }
     }
     if std::mem::take(&mut actions.toggle_pk) {
         let _ = net.tx.send("pk".to_string());
@@ -2739,15 +3002,13 @@ fn send_actions(
 fn audio_hotkeys(
     f: Res<Form>,
     keys: Res<ButtonInput<KeyCode>>,
-    minimap: Res<minimap::MinimapState>,
-    chat: Res<chat_ui::ChatState>,
-    p0: Res<p0_ui::P0State>,
+    kb_focus: Res<ui_kit::UiKeyboardFocus>,
     mut audio: ResMut<audio::Audio>,
 ) {
     if !f.in_game {
         return;
     }
-    let allow_keys = !chat.typing && !minimap.blocks_keyboard() && !p0.blocks_keyboard();
+    let allow_keys = !kb_focus.is_blocked();
     if allow_keys && (keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract)) {
         audio.adjust_volume(-0.1);
     }
@@ -2771,6 +3032,8 @@ struct NavParams<'w, 's> {
     windows: Res<'w, window_drag::MovedWindows>,
     remote: Res<'w, RemotePlayers>,
     team: ResMut<'w, team_ui::TeamState>,
+    menu_states: Res<'w, menu_state_ui::MenuStates>,
+    kb_focus: Res<'w, ui_kit::UiKeyboardFocus>,
     cursor: ResMut<'w, cursor::GameCursor>,
     files: Res<'w, Files>,
     vres: Res<'w, virtual_res::VirtualRes>,
@@ -2789,6 +3052,7 @@ fn is_handled_in_game_ok(parts: &[&str]) -> bool {
                 | ["ok", "attack"]
                 | ["ok", "inv"]
                 | ["ok", "quests"]
+                | ["ok", "activity_schedule" | "activity_lookup"]
                 | ["ok", "quest_tp"]
                 | ["ok", "ladder"]
                 | ["ok", "equip"]
@@ -2823,6 +3087,9 @@ fn is_handled_in_game_ok(parts: &[&str]) -> bool {
                 | ["ok", "datau_reward"]
                 | ["ok", "datau_cancel"]
                 | ["ok", "say"]
+                | ["ok", "viewequip"]
+                | ["ok", "team_open" | "team_close" | "team_apply" | "team_reply_apply"]
+                | ["ok", "trade_open" | "trade_close_flag"]
                 | ["ok", "chat_filter", ..]
                 | [
                     "ok",
@@ -3152,8 +3419,7 @@ fn walk(
     p.jump_cd = (p.jump_cd - dt).max(0.0);
 
     let allow_keys = !nav.chat.typing
-        && !nav.minimap_state.blocks_keyboard()
-        && !nav.p0.blocks_keyboard()
+        && !nav.kb_focus.is_blocked()
         && ui_pointer.active_modal.is_none();
 
     // Manual world actions take control back from follow mode.
@@ -3495,12 +3761,14 @@ fn walk(
         if people_click {
             if let (Some((rid, _)), Some(pos)) = (hovered_remote, ui_pointer.cursor_logical) {
                 let target_name = nav.remote.names.get(&rid).cloned().unwrap_or_default();
-                nav.team.menu = Some(team_ui::PeopleMenu {
+                let menu = team_ui::PeopleMenu {
                     target: rid,
                     target_name,
                     pos,
                     invite: nav.team.can_invite(&f.role),
-                });
+                    can_apply: nav.team.id == 0 && nav.menu_states.is_team_open(rid),
+                };
+                nav.team.open_menu(menu);
             }
         }
         let right_click = right_click && !people_click;
@@ -4690,6 +4958,7 @@ fn animate_player(
     mut cache: ResMut<AnimCache>,
     mut images: ResMut<Assets<Image>>,
     mut player: Query<&mut Player>,
+    companion: Option<Res<companion_ui::CompanionState>>,
     mut shadow_q: Query<(&mut Sprite, &mut Transform, &mut Visibility), (With<PlayerShadow>, Without<PlayerPart>)>,
     mut part_q: Query<(&PlayerPart, &mut Sprite, &mut Transform, &mut Visibility), Without<PlayerShadow>>,
 ) {
@@ -4699,7 +4968,11 @@ fn animate_player(
     let Ok(mut p) = player.single_mut() else { return };
     p.hurt_flash_t = (p.hurt_flash_t - time.delta_secs()).max(0.0);
     p.stealth_t = (p.stealth_t - time.delta_secs()).max(0.0);
-    let my_sflags = remote.status_flags.get(&fnv1a_acct(&f.account)).copied().unwrap_or(0);
+    let my_sflags = remote
+        .status_flags
+        .get(&local_player_id(&f.account, companion.as_deref()))
+        .copied()
+        .unwrap_or(0);
     let my_stunned = (my_sflags & 4) != 0 && !dialog.dead && stats.hp > 0;
     if my_stunned {
         p.moving = false;
@@ -5142,6 +5415,7 @@ fn show_npcs(
                     mark.move_speed = mark.move_speed * 0.5 + est * 0.5;
                 }
                 mark.level = n.level;
+                mark.series = n.series;
                 mark.hp = n.hp;
                 mark.hp_max = n.hp_max;
                 mark.action = n.action;
@@ -5195,11 +5469,8 @@ fn show_npcs(
                 .round();
             let phase = ((n.x.wrapping_mul(31) ^ n.y.wrapping_mul(17)) as u32 % 100) as f32 * 0.02;
             let elite = p0_ui::elite_rank_of(&n.name);
-            let label_str = if n.kind == 0 {
-                format!("{} Lv.{}", n.name, n.level)
-            } else {
-                n.name.clone()
-            };
+            // Authentic SHXT 2006: monster names do not show `Lv.X` (five-element icon sits to the left).
+            let label_str = n.name.clone();
             let base_color = if n.kind == 0 {
                 if elite > 0 {
                     Color::srgb(1.0, 0.86, 0.22)
@@ -5220,6 +5491,7 @@ fn show_npcs(
                         template: n.template,
                         kind: n.kind,
                         level: n.level,
+                        series: n.series,
                         elite,
                         hp: n.hp,
                         hp_max: n.hp_max,
@@ -5291,6 +5563,12 @@ fn show_npcs(
                             Visibility::Hidden,
                             NpcHpFill { id: n.id, max_w: SHOW_LIFE_WIDTH },
                         ));
+                        parent.spawn((
+                            Sprite::default(),
+                            Transform::from_xyz(0.0, label_y, 150.0),
+                            Visibility::Hidden,
+                            NpcSeriesIcon { id: n.id, label_y },
+                        ));
                     }
                     parent.spawn((
                         WorldText::new(label_str, bitmap_font::UiFont::XS, base_color),
@@ -5315,6 +5593,7 @@ fn show_npcs(
             .map(|(m, _)| hud_ui::TargetInfo {
                 name: m.name.clone(),
                 level: m.level,
+                series: m.series,
                 hp: m.hp,
                 hp_max: m.hp_max,
             })
@@ -5373,16 +5652,20 @@ fn show_npcs(
         match ev {
             CombatEvent::Hit { id, dmg, style, srv } => {
                 if let Some(&(_, _, _, _, nx, ny, tpl, _)) = state_by_id.get(&id) {
-                    if let Some(res) = tables.res_type(tpl) {
-                        audio.play_npc_action(res, NpcAction::Hurt);
+                    let is_poison_dot = style.elem == DmgElem::Poison && !srv;
+                    if !is_poison_dot {
+                        if let Some(res) = tables.res_type(tpl) {
+                            audio.play_npc_action(res, NpcAction::Hurt);
+                        }
                     }
                     if !srv {
                         actions
                             .pending_hit_impacts
                             .push((last_attack_skill, Vec2::new(nx as f32, ny as f32)));
                     }
-                    let (msg, col, px) = format_hit_float(dmg, style);
-                    spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0, msg, col, px);
+                    for (idx, (msg, col, px)) in format_hit_floats(dmg, style).into_iter().enumerate() {
+                        spawn_float(nx as f32, -(ny as f32) * 0.5 + 68.0 + idx as f32 * 16.0, msg, col, px);
+                    }
                 } else if dmg > 0 {
                     if let Some(&rpos) = remote.render_positions.get(&id).or_else(|| remote.positions.get(&id)) {
                         if !srv {
@@ -5390,8 +5673,9 @@ fn show_npcs(
                                 .pending_hit_impacts
                                 .push((last_attack_skill, rpos));
                         }
-                        let (msg, col, px) = format_hit_float(dmg, style);
-                        spawn_float(rpos.x, -rpos.y * 0.5 + 68.0, msg, col, px);
+                        for (idx, (msg, col, px)) in format_hit_floats(dmg, style).into_iter().enumerate() {
+                            spawn_float(rpos.x, -rpos.y * 0.5 + 68.0 + idx as f32 * 16.0, msg, col, px);
+                        }
                     }
                 }
             }
@@ -5425,18 +5709,22 @@ fn show_npcs(
                     spawn_float(player_pos.x, player_wy + 108.0, "THĂNG CẤP!".into(), Color::srgb(1.0, 0.88, 0.2), 16);
                 }
             }
-            CombatEvent::PlayerHit { npc_id, dmg } => {
-                if let Ok(mut p) = player_q.single_mut() {
-                    p.hurt_flash_t = 0.22;
-                    p.sitting = false;
+            CombatEvent::PlayerHit { npc_id, dmg, poison_dot } => {
+                if !poison_dot {
+                    if let Ok(mut p) = player_q.single_mut() {
+                        p.hurt_flash_t = 0.22;
+                        p.sitting = false;
+                    }
+                    audio.play_player_oneshot(PlayerAction::Hurt);
                 }
-                audio.play_player_oneshot(PlayerAction::Hurt);
-                if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
-                    if let Some(res) = tables.res_type(tpl) {
-                        audio.play_npc_action(res, NpcAction::Attack);
+                if !poison_dot {
+                    if let Some(&(_, _, _, _, _, _, tpl, _)) = state_by_id.get(&npc_id) {
+                        if let Some(res) = tables.res_type(tpl) {
+                            audio.play_npc_action(res, NpcAction::Attack);
+                        }
                     }
                 }
-                if dmg > 0 && state_by_id.contains_key(&npc_id) {
+                if dmg > 0 && (poison_dot || state_by_id.contains_key(&npc_id)) {
                     spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, format!("-{dmg}"), Color::srgb(1.0, 0.22, 0.22), 14);
                 }
             }
@@ -5448,6 +5736,80 @@ fn show_npcs(
                 }
                 spawn_float(player_pos.x, -player_pos.y * 0.5 + 84.0, "Miss".into(), Color::srgb(0.80, 0.90, 1.0), 16);
             }
+        }
+    }
+}
+
+fn sync_npc_series_icons(
+    series_icons: Option<Res<SeriesIcons>>,
+    images: Res<Assets<Image>>,
+    npcs: Query<&NpcMark>,
+    mut labels: Query<(&NpcLabel, Option<&Sprite>, &mut Transform), Without<NpcSeriesIcon>>,
+    mut icons: Query<(&NpcSeriesIcon, &mut Sprite, &mut Transform, &mut Visibility), Without<NpcLabel>>,
+) {
+    let Some(series_icons) = series_icons else {
+        return;
+    };
+    let npc_info: HashMap<u32, (i16, u8, NpcAction, usize)> = npcs
+        .iter()
+        .map(|m| (m.id, (m.kind, m.series, m.action, m.name.chars().count())))
+        .collect();
+    let mut text_widths: HashMap<u32, f32> = HashMap::new();
+    for (lbl, sp_opt, mut tf) in &mut labels {
+        let Some(&(kind, series, _, char_len)) = npc_info.get(&lbl.id) else {
+            continue;
+        };
+        if kind != 0 || series_icons.for_series(series).is_none() {
+            if tf.translation.x != 0.0 {
+                tf.translation.x = 0.0;
+            }
+            continue;
+        }
+        let text_w = sp_opt
+            .and_then(|sp| images.get(&sp.image))
+            .map(|im| im.width() as f32)
+            .unwrap_or_else(|| (char_len as f32 * 7.0).max(16.0));
+        let (_, label_x) = npc_series_icon_layout(text_w);
+        if tf.translation.x != label_x {
+            tf.translation.x = label_x;
+        }
+        text_widths.insert(lbl.id, text_w);
+    }
+    for (ic, mut sp, mut tf, mut vis) in &mut icons {
+        let Some(&(kind, series, action, char_len)) = npc_info.get(&ic.id) else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        if kind != 0 {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        if let Some(handle) = series_icons.for_series(series) {
+            if sp.image != handle {
+                sp.image = handle;
+            }
+            let color = if action == NpcAction::Dead {
+                Color::srgba(0.65, 0.65, 0.65, 0.7)
+            } else {
+                Color::WHITE
+            };
+            if sp.color != color {
+                sp.color = color;
+            }
+            let text_w = text_widths
+                .get(&ic.id)
+                .copied()
+                .unwrap_or_else(|| (char_len as f32 * 7.0).max(16.0));
+            let (icon_x, _) = npc_series_icon_layout(text_w);
+            let want = Vec3::new(icon_x, ic.label_y, 150.0);
+            if tf.translation != want {
+                tf.translation = want;
+            }
+            if *vis != Visibility::Inherited {
+                *vis = Visibility::Inherited;
+            }
+        } else {
+            *vis = Visibility::Hidden;
         }
     }
 }
@@ -5812,8 +6174,7 @@ struct OverheadToggleParams<'w> {
     f: Res<'w, Form>,
     keys: Res<'w, ButtonInput<KeyCode>>,
     chat: ResMut<'w, chat_ui::ChatState>,
-    minimap: Res<'w, minimap::MinimapState>,
-    p0: Res<'w, p0_ui::P0State>,
+    kb_focus: Res<'w, ui_kit::UiKeyboardFocus>,
     dialog: Res<'w, dialog_ui::DialogState>,
     options_ui: Res<'w, options_ui::OptionsUi>,
     esc: Res<'w, esc_menu::EscMenuState>,
@@ -5845,8 +6206,7 @@ fn toggle_player_overhead_keys(mut p: OverheadToggleParams) {
     if !p.f.in_game {
         return;
     }
-    let blocked = p.minimap.blocks_keyboard()
-        || p.p0.blocks_keyboard()
+    let blocked = p.kb_focus.is_blocked()
         || p.dialog.open
         || p.dialog.dead
         || p.options_ui.open
@@ -5877,11 +6237,11 @@ fn toggle_player_overhead_keys(mut p: OverheadToggleParams) {
 const PLAYER_HP_BASE_Y: f32 = 71.0;
 const PLAYER_NAME_BASE_Y: f32 = 82.0;
 const PLAYER_HORSE_LIFT: f32 = 22.0;
-const PLAYER_SIT_DROP: f32 = 26.0;
+pub(crate) const PLAYER_SIT_DROP: f32 = 26.0;
 
 /// Computes local `(hp_y, name_y)` above a player's feet for `(horse, sit_drop, jump_h)`.
 /// Sitting cannot apply while mounted, so `sit_drop` is ignored when `horse == true`.
-fn player_overhead_y(horse: bool, sit_drop: f32, jump_h: f32) -> (f32, f32) {
+pub(crate) fn player_overhead_y(horse: bool, sit_drop: f32, jump_h: f32) -> (f32, f32) {
     let lift = if horse { PLAYER_HORSE_LIFT } else { 0.0 };
     let drop = if horse { 0.0 } else { sit_drop.max(0.0) };
     let delta = lift - drop + jump_h;
@@ -6170,6 +6530,14 @@ pub(crate) fn fnv1a_acct(acct: &str) -> u32 {
     hash
 }
 
+fn local_player_id(account: &str, companion: Option<&companion_ui::CompanionState>) -> u32 {
+    if let Some(bot_id) = companion.and_then(|c| c.viewing_id) {
+        fnv1a_acct(&format!("simbot:{bot_id}"))
+    } else {
+        fnv1a_acct(account)
+    }
+}
+
 fn sync_remote_players(
     mut commands: Commands,
     f: Res<Form>,
@@ -6177,6 +6545,7 @@ fn sync_remote_players(
     catalog: Res<hud_ui::SkillCatalog>,
     player_res: Res<PlayerRes>,
     audio: Res<audio::Audio>,
+    companion: Option<Res<companion_ui::CompanionState>>,
     mut remote: ResMut<RemotePlayers>,
     mut actions: ResMut<hud_ui::HudActions>,
     mut player_q: Query<&mut Player>,
@@ -6237,7 +6606,7 @@ fn sync_remote_players(
         actions.pending_hit_impacts.push((sid, pos));
     }
     let casts = std::mem::take(&mut remote.pending_casts);
-    let my_id = fnv1a_acct(&f.account);
+    let my_id = local_player_id(&f.account, companion.as_deref());
     for (id, act_str, dir, skill_id, dur, src, dst, srv, explicit_lv) in casts {
         let meta_opt = catalog.0.get(&skill_id);
         let is_melee_special = meta_opt.is_some_and(|m| m.skill_style == 1);
@@ -6683,7 +7052,7 @@ fn sync_remote_player_name_colors(
 
 /// Seconds for which another player still runs after its last new place: longer than the time
 /// between two reports of a player (0.05) or a bot (0.11).
-const REMOTE_MOVE_GRACE: f32 = 0.22;
+const REMOTE_MOVE_GRACE: f32 = 0.35;
 
 /// Another player runs only while it goes to a new place, never because of its reported state alone:
 /// a report can be late or lost, and then it would run on the spot.
@@ -6695,12 +7064,14 @@ fn remote_moves(dist: f32, move_grace: f32) -> bool {
 fn remote_step(from: Vec2, to: Vec2, speed: i32, dt: f32) -> Vec2 {
     let diff = to - from;
     let dist = diff.length();
-    if dist > 450.0 || dist <= 1.5 {
+    if dist > 450.0 || dist <= 0.5 {
         return to;
     }
-    let catchup = if dist > 32.0 { (dist / 32.0).min(3.5) } else { 1.0 };
-    let step = hud_ui::scene_step(diff, speed, dt * catchup);
-    if step.length() >= dist { to } else { from + step }
+    // Smoothly glide across ~110-180ms bot/player updates instead of racing to `to` and stalling.
+    let base_px_s = (speed.max(5) as f32) * hud_ui::GAME_FPS;
+    let gap_px_s = dist / 0.16;
+    let move_px = gap_px_s.clamp(base_px_s * 0.5, base_px_s * 1.6) * dt;
+    if move_px >= dist { to } else { from + diff * (move_px / dist) }
 }
 
 fn animate_remote_players(
@@ -7130,7 +7501,7 @@ mod tests {
     fn hit_style_parses_tokens_and_formats_without_400_threshold() {
         assert_eq!(parse_hit_style(&["500", "1000"]), HitStyle::default());
         let style = parse_hit_style(&["0", "1000", "elem=fire", "crit", "fatal", "srv"]);
-        assert_eq!(style, HitStyle { elem: DmgElem::Fire, crit: true, fatal: true });
+        assert_eq!(style, HitStyle { elem: DmgElem::Fire, crit: true, fatal: true, channels: [0; 5] });
 
         // No hard-coded 400 threshold: 100 and 800 physical hits render identically (except value).
         let (_, c1, px1) = format_hit_float(100, HitStyle::default());
@@ -7139,7 +7510,10 @@ mod tests {
         assert_eq!(m2, "-800");
         assert_eq!(px1, 14);
 
-        let (m_crit, c_fire, px_crit) = format_hit_float(320, HitStyle { elem: DmgElem::Fire, crit: true, fatal: false });
+        let (m_crit, c_fire, px_crit) = format_hit_float(
+            320,
+            HitStyle { elem: DmgElem::Fire, crit: true, fatal: false, channels: [0; 5] },
+        );
         assert_eq!(m_crit, "-320!");
         assert_eq!(px_crit, 16);
         assert_ne!(c_fire, c1);
@@ -7147,6 +7521,33 @@ mod tests {
         let (m_fatal, _, px_fatal) = format_hit_float(650, style);
         assert_eq!(m_fatal, "Chí tử -650!");
         assert_eq!(px_fatal, 17);
+
+        // Multi-channel breakdown: outer fire + cold spear splits into 3 distinct colored floats,
+        // with `crit` applied only to the physical channel.
+        let multi = parse_hit_style(&[
+            "815",
+            "1000",
+            "elem=fire",
+            "phys=120",
+            "cold=20",
+            "fire=45",
+            "crit",
+            "srv",
+        ]);
+        assert_eq!(multi.channels, [120, 20, 45, 0, 0]);
+        let floats = format_hit_floats(185, multi);
+        assert_eq!(floats.len(), 3);
+        assert_eq!(floats[0], ("-120!".to_string(), elem_float_color(DmgElem::Phys), 16));
+        assert_eq!(floats[1], ("-20".to_string(), elem_float_color(DmgElem::Cold), 14));
+        assert_eq!(floats[2], ("-45".to_string(), elem_float_color(DmgElem::Fire), 14));
+
+        // Multi-channel + fatal extra appends a dedicated "Chí tử" line.
+        let multi_fatal = parse_hit_style(&["500", "1000", "elem=poison", "phys=80", "poison=33", "fatal"]);
+        let floats_f = format_hit_floats(363, multi_fatal);
+        assert_eq!(floats_f.len(), 3);
+        assert_eq!(floats_f[0].0, "-80");
+        assert_eq!(floats_f[1], ("-33".to_string(), elem_float_color(DmgElem::Poison), 14));
+        assert_eq!(floats_f[2].0, "Chí tử -250");
     }
 
     #[test]
@@ -7174,6 +7575,46 @@ mod tests {
         assert_eq!(player_overhead_y(true, PLAYER_SIT_DROP, 0.0), (93.0, 104.0));
         // Jump height still adds when mounted.
         assert_eq!(player_overhead_y(true, 0.0, 40.0), (133.0, 144.0));
+    }
+
+    #[test]
+    fn parse_npc_status_and_series_handles_new_and_legacy_wire_formats() {
+        let with_series: Vec<&str> =
+            "npc 42 100 200 7 0 0 15 300 300 stand 4:50 s3 Lợn_Rừng".split_whitespace().collect();
+        let (flags, curses, series, name_start) = parse_npc_status_and_series(&with_series);
+        assert_eq!((flags, curses, series, name_start), (4, vec![50], 3, 13));
+        assert_eq!(with_series[name_start..].join(" ").replace('_', " "), "Lợn Rừng");
+
+        let legacy: Vec<&str> =
+            "npc 42 100 200 7 0 0 15 300 300 stand 0 Lợn_Rừng".split_whitespace().collect();
+        let (flags2, curses2, series2, name_start2) = parse_npc_status_and_series(&legacy);
+        assert_eq!((flags2, curses2, series2, name_start2), (0, Vec::<u16>::new(), 0, 12));
+        assert_eq!(legacy[name_start2..].join(" ").replace('_', " "), "Lợn Rừng");
+    }
+
+    #[test]
+    fn npc_series_icon_layout_centers_icon_and_name_with_gap() {
+        let text_w = 80.0;
+        let (icon_x, label_x) = npc_series_icon_layout(text_w);
+        let icon_right = icon_x + NPC_SERIES_ICON_PX * 0.5;
+        let text_left = label_x - text_w * 0.5;
+        assert!((text_left - icon_right - NPC_SERIES_ICON_GAP).abs() <= 1.0);
+        let total_left = icon_x - NPC_SERIES_ICON_PX * 0.5;
+        let total_right = label_x + text_w * 0.5;
+        assert!((total_left + total_right).abs() <= 1.0);
+    }
+
+    #[cfg_attr(no_client_data, ignore = "cần data/client")]
+    #[test]
+    fn decodes_all_five_npc_series_spr_files() {
+        let client_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/client");
+        for i in 0..5 {
+            let path = client_dir.join(format!("spr/ui3/npc/series{i}.spr"));
+            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+            let spr = jx_spr::decode(&bytes).unwrap_or_else(|e| panic!("decode series{i}.spr: {e:?}"));
+            assert_eq!((spr.width, spr.height), (18, 18), "series{i}.spr must be 18x18");
+            assert!(spr.frame(0).is_some(), "series{i}.spr missing frame 0");
+        }
     }
 
     #[test]

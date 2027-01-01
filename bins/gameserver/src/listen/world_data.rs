@@ -40,9 +40,9 @@ pub(crate) fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjI
             if o.script.trim().is_empty() {
                 continue;
             }
-            let name = obj_names
-                .get(&o.data_id)
-                .cloned()
+            let name = wudang_quest_obj_name(&o.script)
+                .map(str::to_string)
+                .or_else(|| obj_names.get(&o.data_id).cloned())
                 .unwrap_or_default();
             out.push(MapObjInstance {
                 id: next_id,
@@ -58,6 +58,33 @@ pub(crate) fn build_map_objs(root: &DataRoot, maps: &[LoadedMap]) -> Vec<MapObjI
         }
     }
     out
+}
+
+/// Original `Region_S.dat` reuses `DataID=2` ("Bảo rương 2") for all three Wudang
+/// graduation chests (`wdobj01..03`) and `DataID=279` ("Đương Quy") for four of the
+/// five herbs (`wdobj04..07`). Override labels from the script path so map labels
+/// match the chest order and `AddEventItem(...)` rewards.
+pub(super) fn wudang_quest_obj_name(script: &str) -> Option<&'static str> {
+    let low = script.replace('/', "\\").to_ascii_lowercase();
+    if low.ends_with(r"\vo_dang_phai\vo_dang_phai\obj\wdobj01.lua") {
+        Some("Bảo rương 1")
+    } else if low.ends_with(r"\vo_dang_phai\vo_dang_phai\obj\wdobj02.lua") {
+        Some("Bảo rương 2")
+    } else if low.ends_with(r"\vo_dang_phai\vo_dang_phai\obj\wdobj03.lua") {
+        Some("Bảo rương 3")
+    } else if low.ends_with(r"\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj04.lua") {
+        Some("Đương Quy")
+    } else if low.ends_with(r"\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj05.lua") {
+        Some("Hợp Hoan")
+    } else if low.ends_with(r"\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj06.lua") {
+        Some("Huyền Sâm")
+    } else if low.ends_with(r"\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj07.lua") {
+        Some("Phòng Kỷ")
+    } else if low.ends_with(r"\phuc_nguu_son\phuc_nguu_son_dong\obj\wdobj08.lua") {
+        Some("Chu Sa")
+    } else {
+        None
+    }
 }
 
 pub(super) fn load_revive_positions(root: &DataRoot) -> (HashMap<(i32, i32), (i32, i32)>, HashMap<i32, (i32, i32)>) {

@@ -12,6 +12,9 @@ use crate::listen::Account;
 use crate::region::LoadedMap;
 
 pub use jx_combat::*;
+pub use jx_legacy_loader::{
+    load_npc_gold_templates, load_npc_names_vi, load_npc_templates, translate_npc_name_vi,
+};
 
 pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTable) -> Vec<NpcInstance> {
     let mut eval = NpcLevelScriptEvaluator::new(root);
@@ -24,11 +27,10 @@ pub fn build_npcs(root: &DataRoot, maps: &[LoadedMap], templates: &NpcTemplateTa
         let _map_start = out.len();
         for s in &map.npcs {
             let tpl = templates.get(s.template);
-            let kind = if s.kind != 0 {
-                s.kind
-            } else {
-                tpl.map(|t| t.kind).unwrap_or(0)
-            };
+            // Authentic `KNpcSet::Add` (`0x080b5ce0`): `m_Kind = pNpcInfo->shKind` unconditionally.
+            // `0` is `kind_normal` (hostile monster), NOT "unset" — quest monsters like Đồ Nhân
+            // (`twenemy06_2`, map 69) reuse a `Kind=3` template (`57`) with `shKind=0` in `Region_S.dat`.
+            let kind = s.kind;
             let lv = s.level.max(1);
             let stats = if kind == 0 {
                 *cache.entry((s.template, lv)).or_insert_with(|| {
@@ -272,55 +274,50 @@ pub fn apply_npc_skill_hit_to_player_with_team(
     }
     let eb = role.stats.compute_equip_bonuses();
     let (rphy, rcold, rlight, rfire, rpois) = role.stats.resistances(player_tables);
-    let series_delta = if eval.series_damage_p > 0
-        && crate::player::series_counters(
-            if eval.series >= 0 { eval.series } else { npc_series },
-            role.stats.series as i32,
-        )
-    {
-        -eval.series_damage_p
-    } else {
-        0
-    };
-    let ch = damage_channels(eval);
-    let total_non_poison = ch[0].saturating_add(ch[1]).saturating_add(ch[2]).saturating_add(ch[3]);
-    let mitigate = |amount: i32, elem: Option<crate::player::SkillElement>| -> i32 {
-        if amount <= 0 {
-            return 0;
-        }
-        let amount = if elem == Some(crate::player::SkillElement::Poison) {
-            amount
-        } else {
-            apply_dynamic_magic_shield(amount, eb.dynamic_magic_shield, total_non_poison)
-        };
-        let (base_res, armor) = match elem {
-            None => (rphy, eb.physics_armor_v),
-            Some(crate::player::SkillElement::Cold) => (rcold, eb.cold_armor_v),
-            Some(crate::player::SkillElement::Light) => (rlight, eb.light_armor_v),
-            Some(crate::player::SkillElement::Fire) => (rfire, eb.fire_armor_v),
-            Some(crate::player::SkillElement::Poison) => (rpois, eb.poison_armor_v),
-        };
-        let res_delta = role.status.curse_res_delta(now, elem);
-        let after_res = mitigate_channel(
-            amount,
-            base_res,
-            res_delta,
-            series_delta,
-            MIN_RESIST_FLOOR,
-            MAX_RESIST_CAP,
-        );
-        apply_elemental_armor(after_res, armor).0
-    };
-    let phys = apply_deadly_strike(mitigate(ch[0], None), eval.deadly_pct, seed ^ 0xC817);
-    let m_cold = mitigate(ch[1], Some(crate::player::SkillElement::Cold));
-    let m_fire = mitigate(ch[2], Some(crate::player::SkillElement::Fire));
-    let m_light = mitigate(ch[3], Some(crate::player::SkillElement::Light));
-    let m_poison = mitigate(ch[4], Some(crate::player::SkillElement::Poison));
-    let channels = [phys, m_cold, m_fire, m_light, m_poison];
-    let total = (phys + m_cold + m_fire + m_light + m_poison)
-        .max(if ch.iter().any(|&v| v > 0) { 1 } else { 0 });
+    let res_pairs = [
+        (rphy, MAX_RESIST_CAP),
+        (rcold, MAX_RESIST_CAP),
+        (rlight, MAX_RESIST_CAP),
+        (rfire, MAX_RESIST_CAP),
+        (rpois, MAX_RESIST_CAP),
+    ];
+    let res_deltas = [
+        role.status.curse_res_delta(now, None),
+        role.status.curse_res_delta(now, Some(crate::player::SkillElement::Cold)),
+        role.status.curse_res_delta(now, Some(crate::player::SkillElement::Fire)),
+        role.status.curse_res_delta(now, Some(crate::player::SkillElement::Light)),
+        role.status.curse_res_delta(now, Some(crate::player::SkillElement::Poison)),
+    ];
+    let armors = [
+        eb.physics_armor_v,
+        eb.cold_armor_v,
+        eb.fire_armor_v,
+        eb.light_armor_v,
+        eb.poison_armor_v,
+    ];
+    let resolved = resolve_five_channel_hit(FiveChannelHitInput {
+        eval,
+        attacker_phys_dmg_p: 0,
+        attacker_series: if eval.series >= 0 { eval.series } else { npc_series },
+        defender_series: role.stats.series as i32,
+        defender_hp: role.stats.life,
+        res_pairs,
+        res_deltas,
+        armors,
+        min_res_floor: MIN_RESIST_FLOOR,
+        dynamic_magic_shield: eb.dynamic_magic_shield,
+        deadly_pct: eval.deadly_pct,
+        fatally_strike_pct: 0,
+        fatally_strike_res: 0,
+        crit_seed: seed ^ 0xC817,
+        fatal_seed: seed ^ 0xFA7A,
+    });
+    let channels = resolved.channels;
+    let [phys, m_cold, m_fire, m_light, m_poison] = channels;
+    let series_delta = resolved.series_delta;
+    let total = resolved.total.max(if resolved.has_raw_dmg { 1 } else { 0 });
 
-    apply_hit_element_effects(
+    apply_hit_element_effects_with_series_delta(
         &mut role.status,
         now,
         target_acct,
@@ -332,6 +329,7 @@ pub fn apply_npc_skill_hit_to_player_with_team(
         eb.poison_reduce,
         eb.poison_dmg_reduce,
         eval.eq_poison,
+        series_delta,
         1,
         1,
         0,
@@ -731,7 +729,7 @@ pub fn tick_npcs_with_skill_casts(
             if let Some(ref acct) = credit_acct {
                 if let Some(role) = accounts.get_mut(acct).and_then(|a| a.role.as_mut()) {
                     role.pending_events
-                        .push(format!("hit {} {} {} {}", npc.id, pdmg, npc.hp, npc.hp_max));
+                        .push(format!("hit {} {} {} {} elem=poison", npc.id, pdmg, npc.hp, npc.hp_max));
                 }
             }
             if npc.hp <= 0 {
@@ -1363,7 +1361,7 @@ mod tests {
     fn gold_npc_templates_load_and_follow_minhphung_defense_and_revive_lifecycle() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
-        let gold_templates = NpcGoldTemplateTable::load(&root);
+        let gold_templates = jx_legacy_loader::load_npc_gold_templates(&root);
         assert_eq!(gold_templates.len(), 16, "expected 16 rows in SHXT 2006 NpcGoldTemplate.txt");
         for tpl in &gold_templates.rows {
             assert!(tpl.def_mul >= 2, "gold defense multiplier should be >= 2");
@@ -1375,7 +1373,7 @@ mod tests {
         let slots = crate::world::load_worlds(&root);
         let slot = slots.iter().find(|s| s.id == 53).expect("Ba Lăng Huyện");
         let map = crate::region::load_map(&root, slot).expect("load map 53");
-        let templates = NpcTemplateTable::load(&root);
+        let templates = jx_legacy_loader::load_npc_templates(&root);
         let mut npcs = build_npcs(&root, &[map], &templates);
 
         // Authentic Minh Phụng: bSpecialNpc spawns start as normal (elite == 0), NOT pre-promoted
@@ -1438,7 +1436,7 @@ mod tests {
     fn aggressive_npcs_auto_aggro_while_passive_and_safe_zone_stay_calm() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let Ok(root) = DataRoot::open(path) else { return };
-        let templates = NpcTemplateTable::load(&root);
+        let templates = jx_legacy_loader::load_npc_templates(&root);
         assert!(
             templates.rows.iter().any(|t| t.kind == 0 && matches!(t.ai_mode, 1..=3) && t.vision_radius > 0),
             "expected aggressive Kind=0 templates parsed from NpcS.txt"
@@ -1448,7 +1446,7 @@ mod tests {
             "expected passive Kind=0 templates parsed from NpcS.txt"
         );
 
-        let tables = crate::player::PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let make_npc = |id: u32, ai_mode: i32, x: i32, y: i32| NpcInstance {
             id,
             world: 53,
@@ -1564,6 +1562,9 @@ mod tests {
             action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
             last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
@@ -1584,7 +1585,7 @@ mod tests {
             },
         );
         let gold_templates = NpcGoldTemplateTable::default();
-        let player_tables = PlayerTables::load(&DataRoot::open("../../data/server").unwrap());
+        let player_tables = jx_legacy_loader::load_player_tables(&DataRoot::open("../../data/server").unwrap());
         let mut ground = Vec::new();
         let next_uid = AtomicU32::new(1);
         let obstacles = HashMap::new();
@@ -1753,7 +1754,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua".into(),
         };
         let mut accounts = HashMap::new();
         let gold_templates = NpcGoldTemplateTable::default();
-        let player_tables = PlayerTables::load(&DataRoot::open("../../data/server").unwrap());
+        let player_tables = jx_legacy_loader::load_player_tables(&DataRoot::open("../../data/server").unwrap());
         let mut ground = Vec::new();
         let next_uid = AtomicU32::new(1);
         let obstacles = HashMap::new();
@@ -1791,7 +1792,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
         let Ok(root) = DataRoot::open(path) else {
             return;
         };
-        let tables = crate::player::PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let s73 = tables.skill_def(73).expect("Vạn Độc Thực Tâm (73)");
         assert!(s73.is_curse(), "skill 73 must be recognized as a curse");
         let c73_lv1 = s73.evaluate_curse(&root, 73, 1);
@@ -1937,7 +1938,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
         npc.state = NpcState::Hurt { until: 220 };
         let mut accounts = HashMap::new();
         let gold_templates = NpcGoldTemplateTable::default();
-        let player_tables = PlayerTables::load(&DataRoot::open("../../data/server").unwrap());
+        let player_tables = jx_legacy_loader::load_player_tables(&DataRoot::open("../../data/server").unwrap());
         let mut ground = Vec::new();
         let next_uid = AtomicU32::new(1);
         let obstacles = HashMap::new();
@@ -2183,7 +2184,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
         let Ok(root) = DataRoot::open("../../data/server") else {
             return;
         };
-        let tpls = NpcTemplateTable::load(&root);
+        let tpls = jx_legacy_loader::load_npc_templates(&root);
         let mut eval = NpcLevelScriptEvaluator::new(&root);
         let mut saw_resist = false;
         let mut saw_regen = false;
@@ -2271,7 +2272,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             return;
         }
         let root = DataRoot::open(&root_path).expect("open data/server");
-        let tbl = NpcTemplateTable::load(&root);
+        let tbl = jx_legacy_loader::load_npc_templates(&root);
         let sample = tbl
             .rows
             .iter()
@@ -2644,7 +2645,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
         assert_eq!(eval_pipe_level_expr("1|-40", 10, 1).max(1), 1);
 
         let root = jx_data::DataRoot::open(std::env::temp_dir()).unwrap();
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let make_role = |x: i32, y: i32, extra_lines: Vec<MagicLine>| {
             let mut stats = CharacterStats::new_wood(&tables);
             stats.life_max = 2000;
@@ -2717,6 +2718,9 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                 action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
                 last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
                 pk_switch_at: None,
                 revenge: None,
@@ -2836,7 +2840,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
         use std::sync::atomic::AtomicU32;
 
         let root = jx_data::DataRoot::open(std::env::temp_dir()).unwrap();
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let make_world = |px: i32, py: i32| {
             let mut accounts = HashMap::new();
             let mut stats = CharacterStats::new_wood(&tables);
@@ -2868,6 +2872,9 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                 action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
                 last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
                 pk_switch_at: None,
                 revenge: None,
@@ -3177,6 +3184,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             elem: HitResult::elem_token(Some(crate::player::SkillElement::Fire)),
             crit: false,
             fatal: false,
+            channels: [0, 0, 120, 0, 0],
         };
         assert_eq!(normal.tokens(), "elem=fire");
 
@@ -3185,6 +3193,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             elem: HitResult::elem_token(None),
             crit: true,
             fatal: false,
+            channels: [240, 0, 0, 0, 0],
         };
         assert_eq!(crit_only.tokens(), "elem=phys crit");
 
@@ -3193,8 +3202,25 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             elem: HitResult::elem_token(Some(crate::player::SkillElement::Cold)),
             crit: true,
             fatal: true,
+            channels: [0, 480, 0, 0, 0],
         };
         assert_eq!(both.tokens(), "elem=cold crit fatal");
+
+        let multi = HitResult {
+            dmg: 185,
+            elem: HitResult::dominant_elem(
+                Some(crate::player::SkillElement::Fire),
+                [120, 20, 45, 0, 0],
+            ),
+            crit: true,
+            fatal: false,
+            channels: [120, 20, 45, 0, 0],
+        };
+        assert_eq!(multi.tokens(), "elem=fire phys=120 cold=20 fire=45 crit");
+
+        let scaled = HitResult::scale_channels_for_display([120, 20, 45, 0, 0], 37);
+        assert_eq!(scaled.iter().sum::<i32>(), 37);
+        assert!(scaled[0] > scaled[2] && scaled[2] > scaled[1] && scaled[1] > 0);
     }
 
     #[test]
@@ -3243,7 +3269,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             return;
         }
         let root = DataRoot::open(dir).unwrap();
-        let tables = crate::player::PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         // Passive skill 297 (mianyi.lua) grants fasthitrecover_v=100, status time reduce, fatallystrikeres_p=99.
         let mut npc = crate::aura::tests::make_test_npc(1, 53, 1000, 1000, 5000);
         npc.passive_skill = (297, 10);
@@ -3321,7 +3347,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
         assert_eq!(apply_dynamic_magic_shield(100, 0, 100), 100);
 
         let root = jx_data::DataRoot::open(std::env::temp_dir()).unwrap();
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let make_role = |shield: i32, extra_lines: Vec<MagicLine>| {
             let mut stats = CharacterStats::new_wood(&tables);
             stats.life_max = 5000;
@@ -3404,6 +3430,9 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                 action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
                 last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
                 pk_switch_at: None,
                 revenge: None,
@@ -3503,7 +3532,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
         use std::sync::atomic::AtomicU32;
 
         let root = jx_data::DataRoot::open(std::env::temp_dir()).unwrap();
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         let mut obstacles = HashMap::new();
         for rx in 0..4 {
             for ry in 0..4 {
@@ -3545,6 +3574,9 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
             action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
             last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
             pk_switch_at: None,
             revenge: None,
@@ -3663,7 +3695,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
 
         let root_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         let root = jx_data::DataRoot::open(root_path).expect("data/server");
-        let tables = PlayerTables::load(&root);
+        let tables = jx_legacy_loader::load_player_tables(&root);
         // Boss 562 skills: 368 = Nhân Kiếm Hợp Nhất (melee, r=90), 365 = Thiên Địa Vô Cực (Lua r=480 at lv10).
         let r368 = tables.skill_range_at_level(&root, 368, 20);
         let r365 = tables.skill_range_at_level(&root, 365, 10);
@@ -3711,6 +3743,9 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                 action_ready_frame: 0,
             skill_next_cast_frame: std::collections::HashMap::new(),
                 last_chat_tick: None,
+        last_view_equip_frame: None,
+        menu_state: 0,
+        trade_banner: String::new(),
             muted_channels: 0,
                 pk_switch_at: None,
                 revenge: None,
