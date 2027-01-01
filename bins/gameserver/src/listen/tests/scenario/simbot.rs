@@ -679,7 +679,7 @@ fn scenario_simbot_kunlun_route_670() {
     }
     let base = "script/tay_bac_bac_khu";
     let npcs = [
-        ("script/global/cac_phai_tiep_dan_de_tu/con_lon_tiep_dan_de_tu.lua".to_string(), 11),
+        ("script/luong_ho_khu/ba_lang_huyen/npc/ba_lang_chuc_nang_con_lon_ho_phap.lua".to_string(), 53),
         (format!("{base}/con_lon_phai/con_lon_phai/npc/lo_nhan_tieu_han.lua"), 131),
         (format!("{base}/con_lon_phai/con_lon_phai/npc/lo_nhan_than_tuc_lao_nhan.lua"), 131),
         (format!("{base}/con_lon_phai/con_lon_phai/npc/lo_nhan_chu_khuyet.lua"), 131),
@@ -722,7 +722,7 @@ fn scenario_simbot_kunlun_route_670() {
         };
         match step {
             Step::Visit(npcs) => {
-                let npc = npcs.iter().find(|npc| npc.id >= 9000).expect("NPC của tuyến phải tồn tại");
+                let npc = npcs.first().expect("NPC của tuyến phải tồn tại");
                 sc.with_role_mut(acct, |r| { (r.world, r.x, r.y) = npc.place; });
                 let reply = sc.exec(acct, &format!("talk {}", npc.id));
                 assert!(!reply.contains("fail "), "turn={turn} npc={} place={:?}: {reply}", npc.id, npc.place);

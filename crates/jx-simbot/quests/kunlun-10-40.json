@@ -7,10 +7,8 @@
       "min_level": 10,
       "action": {
         "kind": "goto_npc",
-        "script": "con_lon_tiep_dan_de_tu.lua",
+        "script": "ba_lang_chuc_nang_con_lon_ho_phap.lua",
         "choose": [
-          "label:Tán gẫu",
-          "select",
           "go"
         ]
       }

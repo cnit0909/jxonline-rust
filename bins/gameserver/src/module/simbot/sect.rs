@@ -38,7 +38,7 @@ fn count(role: &Role, id: u16) -> i32 {
 pub fn eligible(role: &Role, faction: &str) -> bool {
     role.stats.faction.is_empty() || role.stats.faction == faction
         || (faction == "tianwang" && role.stats.faction == "天王帮")
-        || (faction == "kunlun" && role.stats.faction == "昆仑")
+        || (faction == "kunlun" && matches!(role.stats.faction.as_str(), "昆仑派" | "昆仑"))
 }
 
 pub fn next(plan: &Plan, scene: &Scene, role: &Role) -> Step {

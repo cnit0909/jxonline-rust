@@ -183,4 +183,51 @@ mod tests {
         ));
         assert!(plan.select(50, Some(50 * 256), 0, |_| 0).is_none());
     }
+
+    #[test]
+    fn kunlun_route_uses_real_state_and_inventory() {
+        let plan = kunlun().unwrap();
+        assert_eq!(plan.faction, "kunlun");
+        assert_eq!(plan.task, 9);
+        assert!(matches!(
+            plan.select(10, None, 0, |_| 0).unwrap().action,
+            Action::Visit { ref script, .. } if script == "ba_lang_chuc_nang_con_lon_ho_phap.lua"
+        ));
+        assert!(plan.select(9, None, 0, |_| 0).is_none());
+        assert!(matches!(
+            plan.select(10, Some(10 * 256 + 10), 0, |_| 0).unwrap().action,
+            Action::Hunt { map: 140, .. }
+        ));
+        assert!(matches!(
+            plan.select(10, Some(10 * 256 + 10), 0, |id| i32::from((112..=116).contains(&id)))
+                .unwrap()
+                .action,
+            Action::Visit { ref script, .. } if script == "lo_nhan_tieu_han.lua"
+        ));
+        assert!(matches!(
+            plan.select(30, Some(30 * 256 + 10), 0, |id| if id == 111 { 2 } else { 0 })
+                .unwrap()
+                .action,
+            Action::Hunt { map: 145, .. }
+        ));
+        assert!(matches!(
+            plan.select(30, Some(30 * 256 + 10), 0, |id| if id == 111 { 3 } else { 0 })
+                .unwrap()
+                .action,
+            Action::Visit { ref script, .. } if script == "lo_nhan_chu_khuyet.lua"
+        ));
+        assert!(matches!(
+            plan.select(40, Some(40 * 256 + 20), 0, |id| if id == 212 { 1 } else { 0 })
+                .unwrap()
+                .action,
+            Action::UseObject { ref script } if script == "kiem_thap_kll40_bao_tuong.lua"
+        ));
+        assert!(matches!(
+            plan.select(40, Some(40 * 256 + 20), 0, |id| if id == 9 { 1 } else { 0 })
+                .unwrap()
+                .action,
+            Action::Visit { ref script, .. } if script == "lo_nhan_thanh_lien_tu.lua"
+        ));
+        assert!(plan.select(50, Some(50 * 256), 0, |_| 0).is_none());
+    }
 }
