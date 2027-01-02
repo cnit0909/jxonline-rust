@@ -245,6 +245,70 @@ pub struct ItemInstance {
     pub magic: Vec<MagicLine>,
     /// Parallel frame durations for medicine attributes; empty for equipment.
     pub magic_times: Vec<i32>,
+    /// `m_forbitProp.bForbitSell` from `settings/forbititem.ini`. `true` blocks NPC sell.
+    pub forbit_sell: bool,
+}
+
+/// One `[Item_N]` row of `settings/forbititem.ini`, matching `KForbitItemBase::TItemInfo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForbitItemRule {
+    pub genre: i32,
+    pub detail: i32,
+    pub detail2: i32,
+    pub particular: i32,
+    pub particular2: i32,
+    pub quality: i32,
+    pub level: i32,
+    pub detail_range: bool,
+    pub particular_range: bool,
+    pub forbit_sell: bool,
+}
+
+/// Map Rust `ItemInstance.quality` to original `nItemQuality`.
+/// Rust: 0 trắng, 1 xanh, 2 Hoàng Kim, 3 tím. Gốc: 0 trắng/xanh, 1 Hoàng Kim, 2 tím, 4 Bạch Kim.
+pub fn original_item_quality(quality: u8) -> i32 {
+    match quality {
+        2 => 1,
+        3 => 2,
+        _ => 0,
+    }
+}
+
+impl ForbitItemRule {
+    /// First matching row wins, same order as `KItemSet::Add` (`0x08082100`).
+    pub fn matches(&self, item: &ItemInstance) -> bool {
+        if self.genre != -1 && self.genre != i32::from(item.genre) {
+            return false;
+        }
+        if self.level >= 0 && self.level != item.level {
+            return false;
+        }
+        let quality = original_item_quality(item.quality);
+        if self.quality != -1 && self.quality != quality {
+            return false;
+        }
+        if quality == 1 || quality == 4 {
+            let record = i32::from(item.gold_id);
+            return if self.detail_range {
+                self.detail <= record && record <= self.detail2
+            } else {
+                self.detail == -1 || self.detail == record
+            };
+        }
+        let particular_ok = if self.particular_range {
+            self.particular <= i32::from(item.particular) && i32::from(item.particular) <= self.particular2
+        } else {
+            self.particular == -1 || self.particular == i32::from(item.particular)
+        };
+        if !particular_ok {
+            return false;
+        }
+        if self.detail_range {
+            self.detail <= i32::from(item.detail) && i32::from(item.detail) <= self.detail2
+        } else {
+            self.detail == -1 || self.detail == i32::from(item.detail)
+        }
+    }
 }
 
 impl Default for ItemInstance {
@@ -289,6 +353,7 @@ impl Default for ItemInstance {
             base_price: 0,
             magic: Vec::new(),
             magic_times: Vec::new(),
+            forbit_sell: false,
         }
     }
 }
@@ -352,9 +417,10 @@ impl ItemInstance {
         ((dur_part * scale_sum) / params.magic_scale as i64).max(0) as i32
     }
 
-    /// Mirrors `KBuySell::Sell` (`KBuySell.cpp:217`): quest items (`genre == 4`) cannot be sold.
+    /// Mirrors `KBuySell::Sell` (`0x081fbd50`): genre 4 and `bForbitSell` cannot be sold.
+    /// Original sell does not inspect `nItemQuality`.
     pub fn is_sellable(&self) -> bool {
-        self.genre != ITEM_GENRE_QUEST
+        self.genre != ITEM_GENRE_QUEST && !self.forbit_sell
     }
 
     /// Mirrors `KBuySell::Sell` (`0x081fbd50`): `KItem::GetPrice` (`price * count`) / 4, no min 1.
@@ -431,7 +497,7 @@ impl ItemInstance {
         let w = self.width.max(1);
         let h = self.height.max(1);
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{} {}",
             self.uid,
             self.detail,
             self.particular,
@@ -466,6 +532,7 @@ impl ItemInstance {
             self.base_price,
             self.gold_id,
             self.enchase_slots(),
+            i32::from(self.forbit_sell),
             name
         )
     }
@@ -931,6 +998,8 @@ pub struct ItemCatalog {
     pub default_drop_key: String,
     /// `ObjData.txt` row `DataID` -> `LifeTime` in frames (18 FPS).
     pub obj_lifetimes: std::collections::HashMap<i32, u64>,
+    /// Rows of `settings/forbititem.ini`, grouped by original genre (`m_arItems[genre]`).
+    pub forbit_rules: Vec<ForbitItemRule>,
 }
 
 fn normalize_drop_key(path: &str) -> String {
@@ -1080,7 +1149,7 @@ impl ItemCatalog {
                     -1
                 };
                 Some((
-                    ItemInstance {
+                    Self::stamped(self, ItemInstance {
                         uid,
                         name: tpl.name.clone(),
                         genre: ITEM_GENRE_EQUIP,
@@ -1120,7 +1189,8 @@ impl ItemCatalog {
             base_price: 0,
                         magic: Vec::new(),
                         magic_times: Vec::new(),
-                    },
+                        forbit_sell: false,
+                    }),
                     unit_price,
                 ))
             }
@@ -1128,7 +1198,7 @@ impl ItemCatalog {
                 let tpl = self.find_simple_item(spec.genre, spec.detail, spec.particular)?;
                 let unit_price = Self::resolve_good_price(&spec, tpl.price);
                 Some((
-                    ItemInstance {
+                    Self::stamped(self, ItemInstance {
                         uid,
                         name: tpl.name.clone(),
                         genre: tpl.genre,
@@ -1168,7 +1238,8 @@ impl ItemCatalog {
             base_price: 0,
                         magic: Vec::new(),
                         magic_times: Vec::new(),
-                    },
+                        forbit_sell: false,
+                    }),
                     unit_price,
                 ))
             }
@@ -1386,6 +1457,7 @@ impl ItemCatalog {
             base_price: tpl.price,
             magic,
             magic_times: Vec::new(),
+            forbit_sell: false,
         }
     }
 
@@ -1398,7 +1470,7 @@ impl ItemCatalog {
         let tpl = templates.get((seed as usize).checked_rem(templates.len())?)?;
         let series = series.min(4);
         let magic = self.roll_equip_magic_with_levels(tpl, series, 0, 0, Some([level; 6]), seed);
-        (!magic.is_empty()).then(|| Self::build_equip_instance(tpl, series, magic, uid))
+        (!magic.is_empty()).then(|| Self::stamped(self, Self::build_equip_instance(tpl, series, magic, uid)))
     }
 
     /// Valid `magicattrib.txt` rows for a blue equipment slot (`slot_idx` in `0..=5`):
@@ -1564,6 +1636,7 @@ impl ItemCatalog {
             }
             item.req_level = Self::reduced_req_level(tpl.req_level, &item.magic);
         }
+        self.stamp_forbit_sell(&mut item);
         Some(item)
     }
 
@@ -1591,7 +1664,7 @@ impl ItemCatalog {
         item.quality = QUALITY_PURPLE;
         item.ma_levels = levels;
         item.magic_level_sum = level_sum;
-        Some(item)
+        Some(Self::stamped(self, item))
     }
 
     /// Different rows for the six slots, visible and hidden in turn, each of a random level.
@@ -1728,7 +1801,7 @@ impl ItemCatalog {
         magic_levels: Option<[i32; 6]>,
         uid: u32,
     ) -> Option<ItemInstance> {
-        match genre {
+        let item = match genre {
             ITEM_GENRE_EQUIP => {
                 let tpl = self.find_equip_template(detail, particular, level.max(1))?;
                 let seed = (uid as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -1790,15 +1863,17 @@ impl ItemCatalog {
             base_price: 0,
                     magic: Vec::new(),
                     magic_times: Vec::new(),
+                    forbit_sell: false,
                 })
             }
             _ => None,
-        }
+        }?;
+        Some(Self::stamped(self, item))
     }
 
     pub fn make_potion(&self, uid: u32, detail: u8, level: i32, count: u16) -> Option<ItemInstance> {
         let tpl = self.potion(detail, level)?;
-        Some(ItemInstance {
+        Some(Self::stamped(self, ItemInstance {
             uid,
             name: tpl.name.clone(),
             genre: ITEM_GENRE_MEDICINE,
@@ -1846,7 +1921,8 @@ impl ItemCatalog {
                 })
                 .collect(),
             magic_times: tpl.effects.iter().map(|e| e.frames).collect(),
-        })
+            forbit_sell: false,
+        }))
     }
 
     /// Build a Hoàng Kim equipment instance from `settings/item/004/goldequip.txt` +
@@ -1939,7 +2015,22 @@ impl ItemCatalog {
             base_price: tpl.price,
             magic,
             magic_times: Vec::new(),
-        })
+            forbit_sell: false,
+        }).map(|it| Self::stamped(self, it))
+    }
+
+    /// Stamp `forbit_sell` from the first matching `forbititem.ini` row.
+    pub fn stamp_forbit_sell(&self, it: &mut ItemInstance) {
+        it.forbit_sell = self
+            .forbit_rules
+            .iter()
+            .find(|rule| rule.matches(it))
+            .is_some_and(|rule| rule.forbit_sell);
+    }
+
+    fn stamped(self_catalog: &ItemCatalog, mut it: ItemInstance) -> ItemInstance {
+        self_catalog.stamp_forbit_sell(&mut it);
+        it
     }
 
     pub fn hydrate_item(&self, it: &mut ItemInstance) {
@@ -1947,6 +2038,7 @@ impl ItemCatalog {
             it.width = 1;
             it.height = 1;
             self.hydrate_medicine(it);
+            self.stamp_forbit_sell(it);
             return;
         }
         // Older saved horses can have no magic lines. Restore only an exact
@@ -1998,6 +2090,7 @@ impl ItemCatalog {
                         it.durability = ge.max_durability;
                     }
                 }
+                self.stamp_forbit_sell(it);
                 return;
             }
         }
@@ -2051,6 +2144,7 @@ impl ItemCatalog {
             it.width = it.width.clamp(1, BAG_GRID_W as u8);
             it.height = it.height.clamp(1, BAG_GRID_H as u8);
         }
+        self.stamp_forbit_sell(it);
     }
 
     pub fn hydrate_medicine(&self, it: &mut ItemInstance) {
@@ -2297,7 +2391,7 @@ impl ItemCatalog {
                 || entry.genre == ITEM_GENRE_MAGIC
             {
                 let simple = self.find_simple_item(entry.genre, entry.detail, entry.particular)?;
-                return Some(ItemInstance {
+                return Some(Self::stamped(self, ItemInstance {
                     uid,
                     name: simple.name.clone(),
                     genre: simple.genre,
@@ -2337,7 +2431,8 @@ impl ItemCatalog {
             base_price: 0,
                     magic: Vec::new(),
                     magic_times: Vec::new(),
-                });
+                    forbit_sell: false,
+                }));
             }
             if entry.genre != ITEM_GENRE_EQUIP {
                 return None;
@@ -2376,7 +2471,7 @@ impl ItemCatalog {
             .filter(|&s| s <= 4)
             .unwrap_or_else(|| (splitmix(seed ^ 0x5345_5249) % 5) as u8);
         let magic = self.roll_equip_magic(tpl, series, magic_rate, luck, seed);
-        Some(Self::build_equip_instance(tpl, series, magic, uid))
+        Some(Self::stamped(self, Self::build_equip_instance(tpl, series, magic, uid)))
     }
 }
 
@@ -2431,6 +2526,41 @@ mod tests {
         assert_eq!(it.sell_price_for_qty(10), 7);
         it.genre = ITEM_GENRE_QUEST;
         assert_eq!(it.sell_price_for_qty(10), 0);
+        it.genre = ITEM_GENRE_EQUIP;
+        it.quality = 2;
+        it.forbit_sell = false;
+        assert!(it.is_sellable(), "Hoàng Kim không bị chặn theo quality");
+        it.forbit_sell = true;
+        assert!(!it.is_sellable());
+        assert_eq!(it.sell_price(), 0);
+    }
+
+    #[test]
+    fn forbit_rule_matches_gold_by_record_index() {
+        let rule = ForbitItemRule {
+            genre: 0,
+            detail: 430,
+            detail2: 433,
+            particular: 1,
+            particular2: 0,
+            quality: 1,
+            level: -1,
+            detail_range: true,
+            particular_range: false,
+            forbit_sell: true,
+        };
+        let mut gold = ItemInstance {
+            genre: ITEM_GENRE_EQUIP,
+            quality: 2,
+            gold_id: 430,
+            ..Default::default()
+        };
+        assert!(rule.matches(&gold));
+        gold.gold_id = 429;
+        assert!(!rule.matches(&gold));
+        gold.gold_id = 430;
+        gold.quality = 0;
+        assert!(!rule.matches(&gold), "quality gốc 1 chỉ khớp Hoàng Kim");
     }
 
     #[test]

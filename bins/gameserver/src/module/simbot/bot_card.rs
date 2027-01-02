@@ -96,6 +96,7 @@ fn bound_stub(
         magic_times: Vec::new(),
         base_price: 0,
         magic: Vec::new(),
+        forbit_sell: false,
     }
 }
 

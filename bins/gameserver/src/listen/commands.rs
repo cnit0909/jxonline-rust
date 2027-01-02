@@ -650,6 +650,7 @@ pub(super) fn give_script_items(
                     icon: String::new(),
                     magic: Vec::new(),
                     magic_times: Vec::new(),
+                    forbit_sell: false,
                 });
             if role.stats.add_to_bag(item).is_ok() {
                 added = true;
@@ -10807,11 +10808,15 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let Some(idx) = role.stats.bag.iter().position(|i| i.uid == uid) else {
                     return "msg Vật phẩm không còn trong hành trang.\nok sell fail\n".to_string();
                 };
+                world.item_catalog.stamp_forbit_sell(&mut role.stats.bag[idx]);
                 if world.modules.is_bound(&role.stats.bag[idx]) {
                     return "msg Vật phẩm cố định không thể bán!\nok sell fail\n".to_string();
                 }
-                if !role.stats.bag[idx].is_sellable() {
+                if role.stats.bag[idx].genre == crate::item::ITEM_GENRE_QUEST {
                     return "msg Vật phẩm nhiệm vụ không thể bán!\nok sell fail\n".to_string();
+                }
+                if !role.stats.bag[idx].is_sellable() {
+                    return "msg Vật phẩm này không thể bán!\nok sell fail\n".to_string();
                 }
                 let available = role.stats.bag[idx].count.max(1);
                 let sell_qty = match requested_qty {
@@ -10949,8 +10954,15 @@ pub(crate) fn command(line: &str, account: &mut Option<String>, session_id: u64,
                 let mut total_gain = 0i32;
                 let mut cash_cursor = role.stats.cash;
                 let mut overflow = false;
+                for it in &mut role.stats.bag {
+                    world.item_catalog.stamp_forbit_sell(it);
+                }
                 role.stats.bag.retain(|it| {
-                    if it.genre == crate::item::ITEM_GENRE_EQUIP && it.quality == 0 && it.is_sellable() {
+                    if it.genre == crate::item::ITEM_GENRE_EQUIP
+                        && it.quality == 0
+                        && it.is_sellable()
+                        && !world.modules.is_bound(it)
+                    {
                         let gain = it.sell_price();
                         if let Some(next) = crate::item::checked_add_cash(cash_cursor, gain) {
                             cash_cursor = next;

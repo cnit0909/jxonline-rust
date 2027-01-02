@@ -6,12 +6,58 @@ use jx_data::{DataRoot, IniFile, TabFile};
 use jx_item::{
     default_item_dims, DropItemParam, DropRateTable, EnchaseRow, GoldEquipTemplate, GoldMagicRow,
     ItemCatalog, ItemTemplate, MagicAttrRow, PotionEffect, PotionTemplate, RepairParams,
-    ShopGoodSpec, SimpleItemTemplate, BAG_GRID_H, BAG_GRID_W, ITEM_GENRE_EQUIP, ITEM_GENRE_MAGIC,
-    ITEM_GENRE_QUEST, ITEM_GENRE_TOWNPORTAL,
+    ForbitItemRule, ShopGoodSpec, SimpleItemTemplate, BAG_GRID_H, BAG_GRID_W, ITEM_GENRE_EQUIP,
+    ITEM_GENRE_MAGIC, ITEM_GENRE_QUEST, ITEM_GENRE_TOWNPORTAL,
 };
 
 /// Source `buysell.txt` shop IDs merged into Kỳ Trân Các (`shop_id = 0`).
 pub const KTC_SOURCE_SHOPS: &[i32] = &[93, 142, 94];
+
+/// `KForbitItemBase::LoadFromFile` (`0x0806d0e0`) đọc `settings/forbititem.ini`.
+/// Thiếu khóa số thì mặc định 0, riêng `Level` mặc định -1. Có `*Type2 > *Type` thì bật khoảng.
+pub fn load_forbit_item_rules(root: &DataRoot) -> Vec<ForbitItemRule> {
+    let Ok(txt) = root.read_text(r"\settings\forbititem.ini") else {
+        return Vec::new();
+    };
+    parse_forbit_item_rules(&txt)
+}
+
+pub fn parse_forbit_item_rules(txt: &str) -> Vec<ForbitItemRule> {
+    let ini = IniFile::parse(txt);
+    let count = ini.get_int("Info", "Count", 0).max(0);
+    let mut rules = Vec::new();
+    for i in 0..count {
+        let sec = format!("Item_{i}");
+        if ini.get(&sec, "Genre").is_none()
+            || ini.get(&sec, "Quality").is_none()
+            || ini.get(&sec, "ParticulType").is_none()
+            || ini.get(&sec, "DetailType").is_none()
+        {
+            continue;
+        }
+        let genre = ini.get_int(&sec, "Genre", 0);
+        if !(0..=7).contains(&genre) {
+            continue;
+        }
+        let particular = ini.get_int(&sec, "ParticulType", 0);
+        let particular2 = ini.get_int(&sec, "ParticulType2", 0);
+        let detail = ini.get_int(&sec, "DetailType", 0);
+        let detail2 = ini.get_int(&sec, "DetailType2", 0);
+        rules.push(ForbitItemRule {
+            genre,
+            detail,
+            detail2,
+            particular,
+            particular2,
+            quality: ini.get_int(&sec, "Quality", 0),
+            level: ini.get_int(&sec, "Level", -1),
+            particular_range: particular != -1 && particular < particular2,
+            detail_range: detail != -1 && detail < detail2,
+            forbit_sell: ini.get_int(&sec, "ForbitSell", 0) != 0,
+        });
+    }
+    rules
+}
 
 pub fn load_repair_params(root: &DataRoot) -> RepairParams {
         let mut out = RepairParams::default();
@@ -863,6 +909,7 @@ pub fn load_item_catalog(root: &DataRoot) -> ItemCatalog {
             map_normal_drop_rates,
             default_drop_key: jx_data::normalize(r"\settings\item\npcdroprate.ini"),
             obj_lifetimes,
+            forbit_rules: load_forbit_item_rules(root),
         }
     }
 
@@ -878,6 +925,19 @@ mod tests {
     fn server_data() -> Option<DataRoot> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/server");
         DataRoot::open(path).ok()
+    }
+
+    #[test]
+    fn parse_forbit_item_rules_reads_forbit_sell_and_ranges() {
+        let rules = parse_forbit_item_rules(
+            "[Info]\nCount=2\n\n[Item_0]\nGenre=0\nDetailType=430\nDetailType2=433\nQuality=1\nParticulType=1\n\n[Item_1]\nGenre=6\nDetailType=1\nParticulType=2279\nQuality=0\nForbitSell=1\n",
+        );
+        assert_eq!(rules.len(), 2);
+        assert!(rules[0].detail_range);
+        assert!(!rules[0].forbit_sell, "thiếu ForbitSell thì mặc định 0");
+        assert_eq!(rules[0].level, -1);
+        assert!(rules[1].forbit_sell);
+        assert!(!rules[1].detail_range);
     }
 
     #[test]
@@ -1002,6 +1062,26 @@ mod tests {
         let mut tp_stack = tp_it.clone();
         tp_stack.count = 4;
         assert_eq!(tp_stack.sell_price(), 500);
+        assert!(tp_it.is_sellable(), "Thổ Địa Phù không có ForbitSell");
+        assert!(!tp_it.forbit_sell);
+        assert!(!cat.forbit_rules.is_empty(), "phải nạp forbititem.ini");
+
+        let gold = cat.make_gold_equip_by_id(1, 903, 1).expect("gold equip 1");
+        assert_eq!(gold.quality, 2);
+        assert!(gold.is_sellable(), "Hoàng Kim ForbitSell=0 vẫn bán được");
+
+        let mut forbidden = jx_item::ItemInstance {
+            genre: ITEM_GENRE_MAGIC,
+            detail: 1,
+            particular: 2279,
+            quality: 0,
+            level: 1,
+            price: 100,
+            ..Default::default()
+        };
+        cat.stamp_forbit_sell(&mut forbidden);
+        assert!(forbidden.forbit_sell, "forbititem.ini ParticulType=2279 ForbitSell=1");
+        assert!(!forbidden.is_sellable());
     }
 
     #[test]
@@ -1404,6 +1484,7 @@ mod tests {
             base_price: 200,
             magic: Vec::new(),
             magic_times: Vec::new(),
+            forbit_sell: false,
         };
         // (((200 * 50) / 100) * (60 - 30) / 60) * (16 + 8) / 16 = (100 * 30 / 60) * 24 / 16 = 50 * 24 / 16 = 75
         assert!(it.can_be_repaired());

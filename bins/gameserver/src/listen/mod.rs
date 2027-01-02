@@ -598,6 +598,7 @@ fn item_from_data(d: &ItemData, catalog: &ItemCatalog) -> ItemInstance {
             })
             .collect(),
         magic_times: Vec::new(),
+        forbit_sell: false,
     };
     catalog.hydrate_item(&mut it);
     it

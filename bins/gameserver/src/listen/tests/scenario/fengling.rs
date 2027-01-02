@@ -62,6 +62,7 @@ fn give_bag_item(
             base_price: 0,
             magic: Vec::new(),
             magic_times: Vec::new(),
+            forbit_sell: false,
         });
     item.count = count;
     sc.with_role_mut(acct, |r| {
