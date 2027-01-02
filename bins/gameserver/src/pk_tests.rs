@@ -109,6 +109,7 @@ pub(crate) fn item(uid: u32, genre: u8) -> ItemInstance {
         magic_level_sum: 0,
         base_price: 0,
         forbit_sell: false,
+        stack: jx_item::StackRule::NONE,
     }
 }
 

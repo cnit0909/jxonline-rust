@@ -247,6 +247,50 @@ pub struct ItemInstance {
     pub magic_times: Vec<i32>,
     /// `m_forbitProp.bForbitSell` from `settings/forbititem.ini`. `true` blocks NPC sell.
     pub forbit_sell: bool,
+    /// Stacking rule from `*_stack.txt` (`KItemList::StackItem` `0x0807ba40`).
+    pub stack: StackRule,
+}
+
+/// Stacking rule for one item template (`KItemList::StackItem` `0x0807ba40`,
+/// `KItem::IsSameForStackWith` `0x08070230`, `KBPT_*::SetItemStackProp` `0x081f9cc0`/`0x081f9d40`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StackRule {
+    pub max_stack: u16,
+    pub cmp_level: bool,
+    pub cmp_series: bool,
+    pub cmp_magic_levels: [bool; 6],
+}
+
+impl StackRule {
+    pub const NONE: Self = Self {
+        max_stack: 0,
+        cmp_level: false,
+        cmp_series: false,
+        cmp_magic_levels: [false; 6],
+    };
+
+    pub const fn fixed(max_stack: u16) -> Self {
+        Self {
+            max_stack,
+            cmp_level: false,
+            cmp_series: false,
+            cmp_magic_levels: [false; 6],
+        }
+    }
+
+    #[inline]
+    pub const fn is_stackable(self) -> bool {
+        self.max_stack > 1
+    }
+
+    #[inline]
+    pub const fn limit(self) -> u16 {
+        if self.max_stack > 1 {
+            self.max_stack
+        } else {
+            1
+        }
+    }
 }
 
 /// One `[Item_N]` row of `settings/forbititem.ini`, matching `KForbitItemBase::TItemInfo`.
@@ -354,6 +398,7 @@ impl Default for ItemInstance {
             magic: Vec::new(),
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: StackRule::NONE,
         }
     }
 }
@@ -381,11 +426,20 @@ impl ItemInstance {
         self.ma_levels.iter().take_while(|&&lv| lv != 0).count()
     }
 
+    /// Mirrors `KItem::m_CommonAttrib.bStack` (`0x0807ba40`).
+    /// Keeps SHXT ores (`is_ore()`, `是否叠放 = 0` in `magicscript.txt`) non-stackable
+    /// because each stone is placed individually in enchase slots.
     pub fn is_stackable(&self) -> bool {
-        matches!(
-            self.genre,
-            ITEM_GENRE_MEDICINE | ITEM_GENRE_TOWNPORTAL | ITEM_GENRE_MAGIC
-        )
+        self.stack.is_stackable() && !self.is_ore()
+    }
+
+    /// Mirrors `KItem::m_nMaxDurability` for stackable items (`0x0807ba40`), `1` when non-stackable.
+    pub fn max_stack(&self) -> u16 {
+        if self.is_stackable() {
+            self.stack.limit()
+        } else {
+            1
+        }
     }
 
     /// Mirrors `KItem::CanBeRepaired()` in `jx_linux_y` (`0x0806e9e0`):
@@ -436,13 +490,17 @@ impl ItemInstance {
         self.price.max(0).saturating_mul(qty.max(1) as i32) / BUY_SELL_SCALE
     }
 
+    /// Mirrors `KItemList::StackItem` (`0x0807ba40`) + `KItem::IsSameForStackWith` (`0x08070230`).
     pub fn can_stack_with(&self, other: &ItemInstance) -> bool {
         self.is_stackable()
-            && !self.is_ore()
+            && other.is_stackable()
+            && self.max_stack() == other.max_stack()
             && self.genre == other.genre
             && self.detail == other.detail
             && self.particular == other.particular
-            && self.level == other.level
+            && (!self.stack.cmp_level || self.level == other.level)
+            && (!self.stack.cmp_series || self.series == other.series)
+            && (0..6).all(|i| !self.stack.cmp_magic_levels[i] || self.ma_levels[i] == other.ma_levels[i])
     }
 
     /// Huyền Tinh and the ores of the enchasing system. `magicscript.txt` gives them no stacks
@@ -497,7 +555,7 @@ impl ItemInstance {
         let w = self.width.max(1);
         let h = self.height.max(1);
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} g{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{} {}",
             self.uid,
             self.detail,
             self.particular,
@@ -533,6 +591,7 @@ impl ItemInstance {
             self.gold_id,
             self.enchase_slots(),
             i32::from(self.forbit_sell),
+            self.max_stack(),
             name
         )
     }
@@ -861,6 +920,7 @@ pub struct SimpleItemTemplate {
     pub height: u8,
     pub desc: String,
     pub stackable: bool,
+    pub stack: StackRule,
     pub script: String,
     pub quickbar_allowed: bool,
 }
@@ -1190,6 +1250,7 @@ impl ItemCatalog {
                         magic: Vec::new(),
                         magic_times: Vec::new(),
                         forbit_sell: false,
+                        stack: StackRule::NONE,
                     }),
                     unit_price,
                 ))
@@ -1239,6 +1300,7 @@ impl ItemCatalog {
                         magic: Vec::new(),
                         magic_times: Vec::new(),
                         forbit_sell: false,
+                        stack: StackRule::NONE,
                     }),
                     unit_price,
                 ))
@@ -1458,6 +1520,7 @@ impl ItemCatalog {
             magic,
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: StackRule::NONE,
         }
     }
 
@@ -1864,6 +1927,7 @@ impl ItemCatalog {
                     magic: Vec::new(),
                     magic_times: Vec::new(),
                     forbit_sell: false,
+                    stack: StackRule::NONE,
                 })
             }
             _ => None,
@@ -1873,11 +1937,12 @@ impl ItemCatalog {
 
     pub fn make_potion(&self, uid: u32, detail: u8, level: i32, count: u16) -> Option<ItemInstance> {
         let tpl = self.potion(detail, level)?;
+        let _ = count;
         Some(Self::stamped(self, ItemInstance {
             uid,
             name: tpl.name.clone(),
             genre: ITEM_GENRE_MEDICINE,
-            count: count.clamp(1, POTION_MAX_STACK),
+            count: 1,
             detail: tpl.detail as u16,
             particular: 0,
             series: 0,
@@ -1922,6 +1987,7 @@ impl ItemCatalog {
                 .collect(),
             magic_times: tpl.effects.iter().map(|e| e.frames).collect(),
             forbit_sell: false,
+            stack: StackRule::NONE,
         }))
     }
 
@@ -2016,6 +2082,7 @@ impl ItemCatalog {
             magic,
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: StackRule::NONE,
         }).map(|it| Self::stamped(self, it))
     }
 
@@ -2028,8 +2095,17 @@ impl ItemCatalog {
             .is_some_and(|rule| rule.forbit_sell);
     }
 
+    /// Stamp `stack` from the matching `SimpleItemTemplate` (`*_stack.txt`).
+    pub fn stamp_stack_rule(&self, it: &mut ItemInstance) {
+        it.stack = self
+            .find_simple_item(it.genre, it.detail, it.particular)
+            .map(|tpl| tpl.stack)
+            .unwrap_or(StackRule::NONE);
+    }
+
     fn stamped(self_catalog: &ItemCatalog, mut it: ItemInstance) -> ItemInstance {
         self_catalog.stamp_forbit_sell(&mut it);
+        self_catalog.stamp_stack_rule(&mut it);
         it
     }
 
@@ -2039,6 +2115,7 @@ impl ItemCatalog {
             it.height = 1;
             self.hydrate_medicine(it);
             self.stamp_forbit_sell(it);
+            self.stamp_stack_rule(it);
             return;
         }
         // Older saved horses can have no magic lines. Restore only an exact
@@ -2145,6 +2222,7 @@ impl ItemCatalog {
             it.height = it.height.clamp(1, BAG_GRID_H as u8);
         }
         self.stamp_forbit_sell(it);
+        self.stamp_stack_rule(it);
     }
 
     pub fn hydrate_medicine(&self, it: &mut ItemInstance) {
@@ -2432,6 +2510,7 @@ impl ItemCatalog {
                     magic: Vec::new(),
                     magic_times: Vec::new(),
                     forbit_sell: false,
+                    stack: StackRule::NONE,
                 }));
             }
             if entry.genre != ITEM_GENRE_EQUIP {
@@ -2533,6 +2612,58 @@ mod tests {
         it.forbit_sell = true;
         assert!(!it.is_sellable());
         assert_eq!(it.sell_price(), 0);
+    }
+
+    #[test]
+    fn stack_rule_matches_kitem_is_same_for_stack_with_1003() {
+        let mut a = ItemInstance {
+            genre: ITEM_GENRE_MAGIC,
+            detail: 1,
+            particular: 196,
+            level: 3,
+            series: 1,
+            stack: StackRule {
+                max_stack: 50,
+                cmp_level: true,
+                cmp_series: false,
+                cmp_magic_levels: [false; 6],
+            },
+            ..Default::default()
+        };
+        let mut b = a.clone();
+        assert!(a.is_stackable());
+        assert_eq!(a.max_stack(), 50);
+        assert!(a.can_stack_with(&b));
+
+        // Different level blocked when cmp_level == true.
+        b.level = 4;
+        assert!(!a.can_stack_with(&b));
+        b.level = 3;
+
+        // Different max_stack blocked (`KItemList::StackItem` nCount == iVar4).
+        b.stack.max_stack = 100;
+        assert!(!a.can_stack_with(&b));
+        b.stack.max_stack = 50;
+
+        // cmp_series blocks different series.
+        a.stack.cmp_series = true;
+        b.stack.cmp_series = true;
+        b.series = 2;
+        assert!(!a.can_stack_with(&b));
+        b.series = 1;
+        assert!(a.can_stack_with(&b));
+
+        // Non-stackable (potions / townportal / bStack=0).
+        let pot = ItemInstance {
+            genre: ITEM_GENRE_MEDICINE,
+            detail: 0,
+            level: 1,
+            stack: StackRule::NONE,
+            ..Default::default()
+        };
+        assert!(!pot.is_stackable());
+        assert_eq!(pot.max_stack(), 1);
+        assert!(!pot.can_stack_with(&pot));
     }
 
     #[test]

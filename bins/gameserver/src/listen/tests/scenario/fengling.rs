@@ -63,6 +63,7 @@ fn give_bag_item(
             magic: Vec::new(),
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
     item.count = count;
     sc.with_role_mut(acct, |r| {

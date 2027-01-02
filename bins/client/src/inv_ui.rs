@@ -237,6 +237,8 @@ pub struct ClientItem {
     pub enchase_slots: u8,
     /// `bForbitSell` từ server (`forbititem.ini`).
     pub forbit_sell: bool,
+    /// Giới hạn xếp chồng từ server (`*_stack.txt`, `1` nếu không xếp chồng).
+    pub max_stack: u16,
     pub gold_set_id: u16,
     pub gold_set_total: u8,
     pub magic_level_sum: i32,
@@ -358,6 +360,7 @@ impl ClientItem {
             gold_id,
             enchase_slots,
             forbit_sell,
+            max_stack,
             name_start,
         ) = if let Some(rest) = p[15].strip_prefix('g') {
             let segs: Vec<&str> = rest.split(':').collect();
@@ -411,16 +414,17 @@ impl ClientItem {
                         g_id,
                         segs.get(18).and_then(|s| s.parse::<u8>().ok()).unwrap_or(0).min(6),
                         segs.get(19).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0) != 0,
+                        segs.get(20).and_then(|s| s.parse::<u16>().ok()).unwrap_or(1).max(1),
                         16usize,
                     )
                 } else {
-                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 0, false, 15usize)
+                    (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 0, false, 1u16, 15usize)
                 }
             } else {
-                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 0, false, 15usize)
+                (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 0, false, 1u16, 15usize)
             }
         } else {
-            (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 0, false, 15usize)
+            (0u8, 1u16, -1i32, 0i32, 1u8, 1u8, u8::MAX, u8::MAX, 0u8, 0, 0, None, 0, 0, 0, 0, 0, 0, 0, false, 1u16, 15usize)
         };
         let name = if name_start < p.len() {
             crate::vi::item_name(&p[name_start..].join(" ").replace('_', " "))
@@ -457,6 +461,7 @@ impl ClientItem {
             gold_id,
             enchase_slots,
             forbit_sell,
+            max_stack,
             gold_set_id,
             gold_set_total,
             magic_level_sum,

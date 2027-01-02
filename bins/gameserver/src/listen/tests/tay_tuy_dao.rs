@@ -1045,6 +1045,7 @@ fn tay_tuy_dao_respec_props_all_five_series_task88_gear_reqs_asknum_and_clear_ty
         magic: vec![crate::item::MagicLine { attr_id: 85, val: 250, param3: 0 }],
         magic_times: Vec::new(),
         forbit_sell: false,
+        stack: jx_item::StackRule::NONE,
     };
     role.stats.equipped[2] = Some(heavy_blade);
     role.stats.recalc_equip_bonuses(&world.player_tables);
