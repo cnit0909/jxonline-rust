@@ -25,9 +25,11 @@ LIB = {
     "sort": "table.sort", "unpack": "table.unpack", "mod": "math.fmod",
     "floor": "math.floor", "ceil": "math.ceil", "abs": "math.abs",
     "random": "math.random", "date": "os.date",
-    "getn": "(function(t) return t.n or #t end)",
-    "getglobal": "(function(n) return _G[n] end)",
-    "call": "(function(f, a) return f(table.unpack(a, 1, a.n or #a)) end)",
+}
+HELPERS = {
+    "getn": "function(t) return t and (t.n or #t) or 0 end",
+    "getglobal": "function(n) return _G[n] end",
+    "call": "function(f, t) t = t or {}; return f(table.unpack(t, 1, t.n or #t)) end",
 }
 KEYWORDS = set("and break do else elseif end false for function goto if in local nil not or repeat return then true until while".split())
 
@@ -57,6 +59,9 @@ def fix_string(token):
 
 
 def convert(source):
+    # Giữ BOM ở đầu file, trước các helper được thêm vào.
+    if source.startswith("\xef\xbb\xbf"):
+        return "\xef\xbb\xbf" + convert(source[3:])
     tokens = [m.group() for m in TOKEN.finditer(source)]
     significant = [i for i, t in enumerate(tokens)
                    if not t.isspace() and not t.startswith(("--", "/*"))]
@@ -68,6 +73,17 @@ def convert(source):
     functions = []
     signature_ends = set()
     replacements = {}
+    helpers = {}
+    identifiers = set(words)
+
+    def helper(name):
+        if name not in helpers:
+            candidate = "__jx_lua4_" + name
+            while candidate in identifiers:
+                candidate += "_"
+            identifiers.add(candidate)
+            helpers[name] = candidate
+        return helpers[name]
     for i, token in enumerate(tokens):
         if token[:1] in ("'", '"'):
             replacements[i] = fix_string(token)
@@ -150,13 +166,35 @@ def convert(source):
         elif t in ("end", "until"):
             close_scope()
 
-        if t == "in" and nxt and nxt not in ("next", "pairs", "ipairs") and IDENT.fullmatch(nxt) and word(j + 2) == "do":
-            # Chỉ chuyển một biến bảng, không đụng lời gọi hay biểu thức nhiều giá trị.
+        if t == "in":
+            # Chỉ bọc đường dẫn bảng, giữ nguyên iterator, lời gọi và danh sách nhiều giá trị.
             k = j - 1
             while k >= 0 and word(k) not in ("for", "do", "end", "then", ";"):
                 k -= 1
             if word(k) == "for":
-                replacements[significant[j + 1]] = f"pairs({nxt})"
+                start = j + 1 + int(nxt == "%")
+                end = start
+                if IDENT.fullmatch(word(start)) and word(start) not in ("next", "pairs", "ipairs"):
+                    end += 1
+                    while True:
+                        if word(end) == "." and IDENT.fullmatch(word(end + 1)):
+                            end += 2
+                        elif word(end) == "[":
+                            depth = 1
+                            end += 1
+                            while end < n and depth:
+                                depth += int(word(end) == "[") - int(word(end) == "]")
+                                end += 1
+                            if depth:
+                                break
+                        else:
+                            break
+                    if word(end) == "do":
+                        if nxt == "%":
+                            replacements[significant[j + 1]] = ""
+                        first, last = significant[start], significant[end - 1]
+                        replacements[first] = "pairs(" + word(start)
+                        before[last] = before.get(last, "") + ")"
 
         if t == "%" and IDENT.fullmatch(nxt) and significant[j + 1] == i + 1:
             new_line = j > 0 and "\n" in "".join(tokens[significant[j - 1] + 1:i])
@@ -165,8 +203,8 @@ def convert(source):
                          or prev.startswith(("'", '"')) or (prev.startswith("[") and len(prev) > 1))
             if not ends_expr or new_line or j - 1 in signature_ends:
                 replacements[i] = ""
-        if t in LIB and nxt == "(" and prev not in (".", ":", "function") and not declared(t):
-            replacements[i] = LIB[t]
+        if (t in LIB or t in HELPERS) and nxt == "(" and prev not in (".", ":", "function") and not declared(t):
+            replacements[i] = helper(t) if t in HELPERS else LIB[t]
         if t == "arg" and prev not in (".", ":") and functions:
             depth, vararg, close = functions[-1]
             if vararg and "arg" not in scopes[depth]:
@@ -175,7 +213,15 @@ def convert(source):
                     " local arg = {...}; arg.n = select('#', ...); ")
                 scopes[depth].add("arg")
 
-    return "".join(replacements.get(i, t) + before.get(i, "") for i, t in enumerate(tokens))
+    result = "".join(replacements.get(i, t) + before.get(i, "") for i, t in enumerate(tokens))
+    if helpers:
+        newline = "\r\n" if "\r\n" in source else "\n"
+        prefix = "".join(f"local {alias} = {HELPERS[name]}{newline}" for name, alias in helpers.items())
+        if result.startswith("#!"):
+            line, sep, rest = result.partition("\n")
+            return line + (sep or newline) + prefix + rest
+        return prefix + result
+    return result
 
 
 def check(source, luac):

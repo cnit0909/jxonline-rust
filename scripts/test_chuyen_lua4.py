@@ -69,6 +69,52 @@ function h(arg) return arg.n end
             self.assertIn(expected, result)
         self.assertEqual(convert(result), result)
 
+    def test_vong_lap_duong_dan_bang_va_upvalue(self):
+        source = """for k, v in %tbl do end
+for k, v in self.tb[k] do end
+for k, v in self.tb do end
+for k, v in self.iter() do end
+for k, v in a, b do end
+for k, v in pairs(self.tb) do end
+"""
+        result = convert(source)
+        for expected in ("pairs(tbl)", "pairs(self.tb[k])", "pairs(self.tb)",
+                         "in self.iter()", "in a, b", "in pairs(self.tb)"):
+            self.assertIn(expected, result)
+        self.assertEqual(convert(result), result)
+
+    @unittest.skipUnless(shutil.which("lua5.4"), "cần lua5.4")
+    def test_chay_helper_sau_lenh_va_gia_tri_nil(self):
+        source = """local t = {}
+tinsert(t, 3)
+call(function(x) tinsert(t, x) end, {4})
+local old = t[1]
+call(function() end, nil)
+local function argc(...) return select("#", ...) end
+assert(old == 3 and t[2] == 4)
+assert(getn(nil) == 0 and getn({1, 2}) == 2)
+assert(call(argc, nil) == 0)
+assert(call(argc, {1, nil, n = 2}) == 2)
+assert(getglobal("_VERSION") == "Lua 5.4")
+"""
+        result = convert(source)
+        self.assertEqual(convert(result), result)
+        run = subprocess.run(["lua5.4", "-"], input=result, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_ten_helper_khong_trung(self):
+        result = convert("local __jx_lua4_getn = 1; return getn(nil)")
+        self.assertIn("local __jx_lua4_getn_ = function", result)
+        self.assertEqual(convert(result), result)
+
+    @unittest.skipUnless(shutil.which("luac5.4"), "cần luac5.4")
+    def test_bom_truoc_helper(self):
+        bom = bytes.fromhex("efbbbf").decode("latin1")
+        result = convert(bom + "return getn(nil)")
+        self.assertTrue(result.startswith(bom + "local "))
+        self.assertIsNone(check(result, "luac5.4"))
+        self.assertEqual(convert(result), result)
+
     def test_ngoac_va_modulo(self):
         source = 'function f() %x() end\nlocal n = t[%idx]\nlocal m = a % b\n'
         result = convert(source)
