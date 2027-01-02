@@ -7319,17 +7319,14 @@ fn skill_allows_ground_cast(meta: Option<&hud_ui::SkillMeta>) -> bool {
 
 /// Whether a skill trigger with no hovered target may fall back to a locked or nearest target.
 /// - Right-click on empty ground never auto-snaps (#494).
-/// - Quick-cast (`F2..F8`) only auto-snaps when the skill cannot ground-cast (#358).
+/// - Quick-cast (`F2..F8`) on empty ground also never auto-snaps: `TargetOnly == 0` casts at
+///   cursor ground coordinates, while `TargetOnly == 1` requires hovering a target.
 fn should_auto_target_on_empty_ground(
     from_right_click: bool,
     is_quick_cast: bool,
-    can_ground_cast: bool,
+    _can_ground_cast: bool,
 ) -> bool {
-    if from_right_click {
-        false
-    } else {
-        !(is_quick_cast && can_ground_cast)
-    }
+    !(from_right_click || is_quick_cast)
 }
 
 #[cfg(test)]
@@ -7712,9 +7709,9 @@ mod tests {
         assert!(!should_auto_target_on_empty_ground(true, false, true));
         assert!(!should_auto_target_on_empty_ground(true, false, false));
 
-        // F2..F8 keeps #358 behavior: free skills ground-cast, TargetOnly skills keep auto-target fallback.
+        // F2..F8 on empty ground never auto-snaps: free skills ground-cast, TargetOnly skills do not cast.
         assert!(!should_auto_target_on_empty_ground(false, true, true));
-        assert!(should_auto_target_on_empty_ground(false, true, false));
+        assert!(!should_auto_target_on_empty_ground(false, true, false));
     }
 
     #[test]
