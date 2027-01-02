@@ -2483,6 +2483,7 @@ fn network(
                 m if m.starts_with("fail trade_busy ") => "Bạn đang có giao dịch khác!",
                 m if m.starts_with("fail target_busy ") => "Đối phương đang có giao dịch khác!",
                 "fail wrong_weapon" | "fail horse_limit" | "fail no_horse" | "fail aura_skill" => "",
+                "fail stunned" => "",
                 "fail not_attack_skill" => "Khinh công không dùng để tấn công — hãy nhấn Chuột phải hoặc Space để nhảy!",
                 "fail bag_full" => "Hành trang đã đầy (30/30), hãy vứt bớt vật phẩm!",
                 "fail no_drop" => "Vật phẩm trên đất không còn tồn tại!",
