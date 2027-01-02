@@ -3632,19 +3632,10 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
         }
     };
 
-    let grant_starter_potions = |s: &mut CharacterStats| {
-        for &(detail, level, qty) in &[(0u8, 1i32, 5u16), (1, 1, 5), (2, 1, 2)] {
-            let _ = s.add_potion(&world.item_catalog, detail, level, qty, &mut || {
-                world.next_uid.fetch_add(1, Ordering::Relaxed)
-            });
-        }
-    };
-
     let make_starter = || {
         let mut s = CharacterStats::new_wood(&world.player_tables);
         if !apply_vip_if_needed(&mut s) {
             s.cash = 500;
-            grant_starter_potions(&mut s);
         }
         let mut r = Role {
             name: role_name.to_string(),
@@ -3739,9 +3730,6 @@ pub(super) fn enter_role(world: &World, acct_name: &str, role_name: &str, sessio
                     stats.mana = stats.mana.max(data.mana.min(stats.mana_max));
                 }
                 let vip_upgraded = apply_vip_if_needed(&mut r.stats);
-                if is_brand_new && !vip_upgraded {
-                    grant_starter_potions(&mut r.stats);
-                }
                 let min_cells = if world.indoor_worlds.contains(&r.world) {
                     1
                 } else {
