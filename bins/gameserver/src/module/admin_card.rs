@@ -933,6 +933,7 @@ fn switch_faction_inner(
     role.stats.skill_points = role.stats.skill_points.saturating_add(refunded).max(0);
     role.stats.series = series;
     role.stats.faction = faction.to_string();
+    role.stats.last_faction = faction_idx as i32;
     role.stats.camp = camp;
     role.stats.cur_camp = camp;
     clear_all_effects(role);
@@ -969,6 +970,7 @@ fn reset_to_white(role: &mut Role, world: &World) -> (String, bool) {
     });
     role.stats.skill_points = role.stats.skill_points.saturating_add(refunded).max(0);
     role.stats.faction.clear();
+    role.stats.last_faction = -1;
     role.stats.camp = 0;
     role.stats.cur_camp = 0;
     clear_all_effects(role);
@@ -2826,5 +2828,31 @@ mod tests {
         let mut bot_role = make_role("simbot:1", true);
         assert!(!module.on_enter(&world, &mut bot_role, "simbot:1"));
         assert!(bot_role.pending_events.is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(no_server_data, ignore = "cần data/server")]
+    fn switch_faction_and_reset_update_last_faction_999() {
+        let host = crate::module::simbot::SimbotHost::from_config_path(
+            std::env::temp_dir().join("jx-admin-last-faction-test-no-config.json"),
+        );
+        let world = new_simbot_test_world(host);
+        let data = starter_role_data("gm_acc", "Tester", 0, 0, world.spawn_world);
+        let mut role = crate::listen::Role::from_role_data(
+            &data,
+            &world.player_tables,
+            &world.item_catalog,
+            &world.obstacles,
+            (world.spawn_world, world.spawn_x, world.spawn_y),
+        );
+        assert_eq!(role.stats.last_faction, -1);
+
+        let (_, changed) = super::switch_faction_inner(&mut role, &world, 3, false);
+        assert!(changed);
+        assert_eq!(role.stats.last_faction, 3);
+
+        let (_, changed) = super::reset_to_white(&mut role, &world);
+        assert!(changed);
+        assert_eq!(role.stats.last_faction, -1);
     }
 }
