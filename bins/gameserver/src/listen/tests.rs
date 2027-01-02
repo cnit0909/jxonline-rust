@@ -694,6 +694,7 @@ fn role_data_roundtrip_preserves_buffed_max_without_double_count() {
         magic: vec![MagicLine { attr_id: 85, val: 25, param3: 0 }],
         magic_times: Vec::new(),
         forbit_sell: false,
+        stack: jx_item::StackRule::NONE,
     }).unwrap();
     role.stats.equip_from_bag(10, &tables).unwrap();
     assert_eq!(role.stats.life_max, base_hp + 25);
@@ -801,6 +802,7 @@ fn role_data_roundtrip_preserves_horse_slot_10() {
         ],
         magic_times: Vec::new(),
         forbit_sell: false,
+        stack: jx_item::StackRule::NONE,
     };
     role.stats.add_to_bag(horse).unwrap();
     role.stats.equip_from_bag(198, &tables).unwrap();
@@ -1631,23 +1633,41 @@ fn a_worn_item_goes_to_the_asked_cell_or_stays_worn() {
 
 #[test]
 #[cfg_attr(no_server_data, ignore = "cần data/server")]
-fn the_same_medicine_still_stacks_instead_of_changing_places() {
+fn the_same_medicine_swaps_while_stackable_items_stack() {
     let Some(world) = world_with_role("acc") else { return };
+    // 1) Medicines (`potion.txt` `是否叠放 = 0`) do not stack: moving swaps their cells.
     {
         let mut accounts = world.accounts.lock().unwrap();
         let bag = &mut accounts.get_mut("acc").unwrap().role.as_mut().unwrap().stats.bag;
         bag.clear();
         for (uid, x) in [(7, 0), (8, 1)] {
-            let mut it = world.item_catalog.make_potion(uid, 0, 1, 3).unwrap();
+            let mut it = world.item_catalog.make_potion(uid, 0, 1, 1).unwrap();
             (it.grid_tab, it.grid_x, it.grid_y) = (0, x, 0);
             bag.push(it);
         }
     }
     let reply = command("bag_move 7 0 1 0", &mut Some("acc".to_string()), 1, &world);
-    assert!(reply.ends_with("ok bag_move 7\n"), "{reply}");
+    assert!(reply.ends_with("ok bag_move 7 8\n"), "{reply}");
+    // 2) Stackable items from `magicscript_stack.txt` (e.g. 6,1,196 max=100) still stack.
+    {
+        let mut accounts = world.accounts.lock().unwrap();
+        let bag = &mut accounts.get_mut("acc").unwrap().role.as_mut().unwrap().stats.bag;
+        bag.clear();
+        for (uid, x) in [(17, 0), (18, 2)] {
+            let mut it = world
+                .item_catalog
+                .make_lua_item(ITEM_GENRE_MAGIC, 1, 196, 1, 0, uid)
+                .unwrap();
+            it.count = 3;
+            (it.grid_tab, it.grid_x, it.grid_y) = (0, x, 0);
+            bag.push(it);
+        }
+    }
+    let reply = command("bag_move 17 0 2 0", &mut Some("acc".to_string()), 1, &world);
+    assert!(reply.ends_with("ok bag_move 17\n"), "{reply}");
     let accounts = world.accounts.lock().unwrap();
     let bag = &accounts["acc"].role.as_ref().unwrap().stats.bag;
-    assert_eq!(bag.iter().map(|i| (i.uid, i.count)).collect::<Vec<_>>(), [(8, 6)]);
+    assert_eq!(bag.iter().map(|i| (i.uid, i.count)).collect::<Vec<_>>(), [(18, 6)]);
 }
 
 #[test]
@@ -1790,6 +1810,7 @@ fn quickbar_supports_magicscript_rejects_invalid_and_duplicates_and_swaps_or_cle
             magic: Vec::new(),
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         };
         role.stats.add_to_bag(make_stack(9001, 2)).unwrap();
         role.stats.add_to_bag(make_stack(9002, 1)).unwrap();
@@ -2190,11 +2211,27 @@ fn town_portal_unified_rules_stand_up_and_no_buy_portal() {
     }
 
     // 3) All three paths succeed in combat when sitting, stand up, and consume 1 item each.
-    for (expected_rem, cmd) in [
-        (2, "use_portal".to_string()),
-        (1, "usepotion 8".to_string()),
-        (0, format!("useitem {first_uid}")),
-    ] {
+    for (expected_rem, use_by_uid) in [(2, None), (1, Some("usepotion 8")), (0, Some("useitem"))] {
+        let cmd = match use_by_uid {
+            None => "use_portal".to_string(),
+            Some("usepotion 8") => "usepotion 8".to_string(),
+            _ => {
+                let rem_uid = {
+                    let accounts = world.accounts.lock().unwrap();
+                    accounts["acc"]
+                        .role
+                        .as_ref()
+                        .unwrap()
+                        .stats
+                        .bag
+                        .iter()
+                        .find(|i| i.genre == ITEM_GENRE_TOWNPORTAL)
+                        .expect("remaining town portal")
+                        .uid
+                };
+                format!("useitem {rem_uid}")
+            }
+        };
         {
             let mut accounts = world.accounts.lock().unwrap();
             let role = accounts.get_mut("acc").unwrap().role.as_mut().unwrap();
@@ -5530,6 +5567,7 @@ fn test_skill_40_ground_cast_dashes_without_target() {
         magic: Vec::new(),
         magic_times: Vec::new(),
         forbit_sell: false,
+        stack: jx_item::StackRule::NONE,
     };
     {
         let mut accounts = world.accounts.lock().unwrap();
@@ -5854,6 +5892,7 @@ fn test_pvp_skill_323_many_attack_schedules_five_child_strikes() {
             magic: Vec::new(),
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         role.stats.skills.push(crate::player::PlayerSkill { id: 323, level: 1, exp: 0 });
     }

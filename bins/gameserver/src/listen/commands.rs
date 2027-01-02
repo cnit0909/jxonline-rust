@@ -651,6 +651,7 @@ pub(super) fn give_script_items(
                     magic: Vec::new(),
                     magic_times: Vec::new(),
                     forbit_sell: false,
+                    stack: jx_item::StackRule::NONE,
                 });
             if role.stats.add_to_bag(item).is_ok() {
                 added = true;

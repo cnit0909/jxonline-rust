@@ -787,6 +787,7 @@ mod tests {
             magic: vec![MagicLine { attr_id: 85, val: 15, param3: 0 }],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         stats.bag.push(ItemInstance {
             uid: 102,
@@ -829,6 +830,7 @@ mod tests {
             magic: vec![MagicLine { attr_id: 111, val: 15, param3: 0 }], // +15% walk/run speed -> +1..+2
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
 
         stats.equip_from_bag(101, &tables).expect("equip weapon");
@@ -911,6 +913,7 @@ mod tests {
             ],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         // Belt (slot 4) of Earth (4) activates Armor's 1st hidden line (Earth -> Metal).
         stats.bag.push(ItemInstance {
@@ -954,6 +957,7 @@ mod tests {
             magic: vec![],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         // Ring (detail 3 -> fills slot 6 Nhẫn 1 first; second ring goes into slot 7 Nhẫn 2!) of Earth (4).
         stats.bag.push(ItemInstance {
@@ -997,6 +1001,7 @@ mod tests {
             magic: vec![],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         stats.bag.push(ItemInstance {
             uid: 204,
@@ -1039,6 +1044,7 @@ mod tests {
             magic: vec![],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
 
         stats.equip_from_bag(201, &tables).unwrap();
@@ -1113,6 +1119,7 @@ mod tests {
             magic: vec![],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         stats.bag.push(ItemInstance {
             uid: 302,
@@ -1155,6 +1162,7 @@ mod tests {
             magic: vec![],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
 
         assert_eq!(stats.equip_from_bag(301, &tables), Err("req_sex"));
@@ -1216,6 +1224,7 @@ mod tests {
             magic: vec![MagicLine { attr_id: 85, val: 50, param3: 0 }],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         stats.equip_from_bag(401, &tables).unwrap();
         assert_eq!(stats.damage_min(), base_dmg + 10);
@@ -1424,6 +1433,7 @@ mod tests {
             magic: vec![MagicLine { attr_id: 100, val: 10, param3: 0 }],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         stats.equip_from_bag(501, &tables).unwrap();
 
@@ -1569,6 +1579,7 @@ mod tests {
             magic: Vec::new(),
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         };
 
         // MagicScript (6,1,131) Túi thư của Long Ngũ has detail=1 which matches range weapon if genre is unchecked
@@ -1666,6 +1677,7 @@ mod tests {
             ],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         let eb = stats.compute_equip_bonuses();
         assert_eq!(eb.attack_speed, 30);
@@ -1833,6 +1845,7 @@ mod tests {
             ],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         let eb = stats.compute_equip_bonuses();
         assert_eq!(eb.def_flat, 25);
@@ -1896,6 +1909,7 @@ mod tests {
             ],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         let eb = stats.compute_equip_bonuses();
         assert_eq!((eb.fire_dmg, eb.cold_dmg, eb.light_dmg, eb.poison_dmg), (11, 12, 13, 14));
@@ -1962,6 +1976,7 @@ mod tests {
             magic: vec![l(168, 1), f(), l(169, 2), f(), l(170, 3), f(), l(171, 4), f(), l(172, 5)],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         let eb = stats.compute_equip_bonuses();
         assert_eq!((eb.in_phys_dmg, eb.in_cold_dmg, eb.in_fire_dmg, eb.in_light_dmg, eb.in_poison_dmg), (1, 2, 3, 4, 5));
@@ -2092,6 +2107,7 @@ mod tests {
             magic: vec![l(106, 25), f(), l(108, 50), f(), l(110, 10), f(), l(113, 40)],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         assert_eq!(stats.freeze_frames_after_reduce(60), 45);
         assert_eq!(stats.poison_frames_after_reduce(60), 30);
@@ -2150,6 +2166,7 @@ mod tests {
             ],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         let eb = stats.compute_equip_bonuses();
         assert_eq!(
@@ -2424,6 +2441,7 @@ mod tests {
             gold_set_total: 1,
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         };
         st.equipped[0] = Some(make_eq(999, 100, vec![
             line(86, 20),  // lifemax_p +20%
@@ -2537,6 +2555,7 @@ mod tests {
                 obj_idx: 0,
                 magic,
                 forbit_sell: false,
+                stack: jx_item::StackRule::NONE,
             })
         };
         // Even indices (0, 2, 4) are always active without needing five-element activation.
@@ -2752,6 +2771,7 @@ mod tests {
                 jx_item::MagicLine { attr_id: 163, val: 25, param3: 0 }, // light_enhance +25% (active)
             ],
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
 
         // 1) Skill WITH lightning damage & gap, WITH passive addlightingdamage_v (eq_light) and light_enh:
@@ -2856,6 +2876,7 @@ mod tests {
                 obj_idx: 0,
                 magic: Vec::new(),
                 forbit_sell: false,
+                stack: jx_item::StackRule::NONE,
             }
         };
 
@@ -3009,6 +3030,7 @@ mod tests {
                 jx_item::MagicLine { attr_id: 92, val: 5, param3: 0 }, // manareplenish_v
             ],
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         s.move_state = MoveState::Stand;
         s.life = 500;
@@ -3085,6 +3107,7 @@ mod tests {
                 jx_item::MagicLine { attr_id: 138, val: 5, param3: 0 }, // steal stamina 5%
             ],
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
 
         // 1) Elemental-only / 0 physical HP loss -> steals 0.
@@ -3169,6 +3192,7 @@ mod tests {
             obj_idx: 0,
             magic: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         };
 
         // Foot (slot 9) must NEVER abrade on Defend (Foot=0 in abraderate.ini).
@@ -3698,6 +3722,7 @@ mod tests {
                 magic: vec![jx_item::MagicLine { attr_id: 170, val: 50, param3: 0 }],
                 magic_times: Vec::new(),
                 forbit_sell: false,
+                stack: jx_item::StackRule::NONE,
             });
             stats.snapshot_equip_elem_damage(&mut enhanced);
             assert_eq!(enhanced.elem_dmg, ev145.elem_dmg + 50, "145 Lv.{lv} adds in_fire_dmg when fire_max > 0");
@@ -3802,6 +3827,7 @@ mod tests {
             magic: vec![jx_item::MagicLine { attr_id: 152, val: 8, param3: 0 }],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         let mut stacked = ev20.clone();
         stats.snapshot_equip_elem_damage(&mut stacked);
@@ -4090,6 +4116,7 @@ end
             ],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
         // Full gold set (1/1) activates all 4 magic lines without needing extra armor pieces.
         if let Some(w) = st.equipped[2].as_mut() {
@@ -4238,6 +4265,7 @@ end
             magic: Vec::new(),
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         };
         assert_eq!(st.check_equip_requirements(&item, &shxt_faction_table()), Ok(()));
 
@@ -4394,6 +4422,7 @@ end
             magic: vec![jx_item::MagicLine { attr_id: 85, val: 200, param3: 0 }],
             magic_times: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         };
         // Ring giving +20 Str with req_str = 0 (enables stat-chain testing).
         let mut ring = weapon.clone();

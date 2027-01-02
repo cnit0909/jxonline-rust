@@ -2004,6 +2004,7 @@ mod tests {
             base_price: 100,
             magic: Vec::new(),
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         };
         world
             .accounts

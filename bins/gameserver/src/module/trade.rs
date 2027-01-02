@@ -1103,6 +1103,7 @@ mod tests {
             magic_level_sum: 0,
             base_price: 0,
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         }
     }
 

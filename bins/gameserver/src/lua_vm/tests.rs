@@ -4017,6 +4017,7 @@ fn item_param_name_set_spec_and_sync_match_jx_linux_y_942() {
         magic: Vec::new(),
         magic_times: Vec::new(),
         forbit_sell: false,
+        stack: jx_item::StackRule::NONE,
     };
 
     let mut pv = ScriptPlayerView {

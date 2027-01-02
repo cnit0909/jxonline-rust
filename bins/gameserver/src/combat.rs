@@ -2706,6 +2706,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                     magic: extra_lines,
                     magic_times: Vec::new(),
                     forbit_sell: false,
+                    stack: jx_item::StackRule::NONE,
                 });
             }
             crate::listen::Role {
@@ -3525,6 +3526,7 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
                     magic: extra_lines,
                     magic_times: Vec::new(),
                     forbit_sell: false,
+                    stack: jx_item::StackRule::NONE,
                 });
             }
             crate::listen::Role {

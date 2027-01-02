@@ -446,6 +446,7 @@ impl ShopCatalog {
                                 icon: pot.icon.clone(),
                                 name: name.clone(),
                                 forbit_sell: false,
+                                max_stack: 1,
                             };
                             entries.push(ShopEntryView {
                                 buy_key,
@@ -509,6 +510,7 @@ impl ShopCatalog {
                                     icon: tpl.icon.clone(),
                                     name: name.clone(),
                                     forbit_sell: false,
+                                    max_stack: 1,
                                 };
                                 entries.push(ShopEntryView {
                                     buy_key,
@@ -575,6 +577,7 @@ impl ShopCatalog {
                                 icon: icon.clone(),
                                 name: name.clone(),
                                 forbit_sell: false,
+                                max_stack: 1,
                             };
                             entries.push(ShopEntryView {
                                 buy_key,
@@ -638,6 +641,7 @@ impl ShopCatalog {
                                 icon: icon.clone(),
                                 name: name.clone(),
                                 forbit_sell: false,
+                                max_stack: 1,
                             };
                             entries.push(ShopEntryView {
                                 buy_key,

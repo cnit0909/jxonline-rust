@@ -97,6 +97,7 @@ fn bound_stub(
         base_price: 0,
         magic: Vec::new(),
         forbit_sell: false,
+        stack: jx_item::StackRule::NONE,
     }
 }
 

@@ -422,6 +422,7 @@ pub(crate) fn issue(role: &mut Role, world: &World, account: &str) -> bool {
             magic: Vec::new(),
             ma_levels: [0; 6],
             forbit_sell: false,
+            stack: jx_item::StackRule::NONE,
         });
     match role.stats.add_to_bag(card) {
         Ok((tab, _, _)) => {
@@ -1653,6 +1654,7 @@ fn handle_test_tool(world: &World, call: &Call) -> String {
                     magic: Vec::new(),
                     magic_times: Vec::new(),
                     forbit_sell: false,
+                    stack: jx_item::StackRule::NONE,
                 });
             item.price = 0;
             if role.stats.add_to_bag(item).is_err() {
@@ -2047,17 +2049,13 @@ fn tt_make_item_by_key(world: &World, key: &str, series: u8) -> Option<ItemInsta
 fn tt_key_stack_limit(world: &World, key: &str) -> Option<u16> {
     let mut parts = key.split(':');
     match parts.next()? {
-        "pt" => Some(crate::item::POTION_MAX_STACK),
+        "pt" => None,
         "si" => {
             let genre = parts.next()?.parse::<u8>().ok()?;
             let detail = parts.next()?.parse::<u16>().ok()?;
             let particular = parts.next()?.parse::<u16>().ok()?;
             let tpl = world.item_catalog.find_simple_item(genre, detail, particular)?;
-            if tpl.stackable && genre != crate::item::ITEM_GENRE_QUEST {
-                Some(50)
-            } else {
-                None
-            }
+            tpl.stack.is_stackable().then_some(tpl.stack.limit())
         }
         _ => None,
     }
