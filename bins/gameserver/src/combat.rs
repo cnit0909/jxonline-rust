@@ -350,7 +350,11 @@ pub fn apply_npc_skill_hit_to_player_with_team(
     if role.stats.move_state == crate::player::MoveState::Sit {
         role.stats.move_state = crate::player::MoveState::Stand;
     }
-    if role.stats.life > 0 && dmg > 0 {
+    if role.stats.life > 0
+        && dmg > 0
+        && eval.do_hurt > 0
+        && (eval.do_hurt >= 100 || rng_percent(seed ^ 0xD048_5552) < eval.do_hurt)
+    {
         let eff_recover = eb.hit_recover + role.status.curse_hit_recover_v(now);
         role.status
             .try_do_hurt(now, player_tables.hurt_frame, eff_recover, false, seed ^ 0x4855_5254);
@@ -3242,6 +3246,110 @@ pc\chien_dau_wul20_la_tieu_that_quy.lua"
         for seed in 0..500u64 {
             assert!(!npc.try_do_hurt_with_chance(100, 0, seed), "DoHurt=0 must never stagger");
         }
+    }
+
+    #[test]
+    fn npc_hit_player_respects_do_hurt_gate_997() {
+        let tables = crate::player::PlayerTables::default();
+        let mut ground = Vec::new();
+        let next_uid = AtomicU32::new(1);
+        let team_leaders = HashMap::new();
+
+        let eval_zero = crate::player::EvaluatedSkillDamage {
+            phys_dmg: 10,
+            elem: None,
+            do_hurt: 0,
+            ..Default::default()
+        };
+        let eval_eighty = crate::player::EvaluatedSkillDamage {
+            do_hurt: 80,
+            ..eval_zero.clone()
+        };
+        let eval_hundred = crate::player::EvaluatedSkillDamage {
+            do_hurt: 100,
+            ..eval_zero.clone()
+        };
+
+        let make_role = || {
+            let mut stats = crate::player::CharacterStats::new_wood(&tables);
+            stats.life = 10_000;
+            stats.life_max = 10_000;
+            crate::listen::Role {
+                name: "t".into(),
+                world: 53,
+                x: 1000,
+                y: 1000,
+                stats,
+                stat_dirty: false,
+                inv_dirty: false,
+                last_combat_tick: 0,
+                last_trap_id: 0,
+                dialog: None,
+                pending_events: Vec::new(),
+                pending_msgs: Vec::new(),
+                pending_warp: None,
+                open_box_at: None,
+                open_shop_at: None,
+                open_shop_id: 0,
+                open_ktc: false,
+                active_aura: None,
+                status: CombatStatus::default(),
+                last_move_at: None,
+                action_ready_frame: 0,
+                skill_next_cast_frame: std::collections::HashMap::new(),
+                last_chat_tick: None,
+                last_view_equip_frame: None,
+                menu_state: 0,
+                trade_banner: String::new(),
+                muted_channels: 0,
+                pk_switch_at: None,
+                revenge: None,
+                dir: 0,
+                last_pushed_sflags: 0,
+                last_quest_hash: 0,
+                team_id: 0,
+                is_simbot: false,
+                dev_flags: crate::listen::DevFlags::default(),
+            }
+        };
+
+        let mut hurt_0 = 0;
+        let mut hurt_80 = 0;
+        let mut hurt_100 = 0;
+        for seed in 0..1000u64 {
+            for (eval, counter) in [
+                (&eval_zero, &mut hurt_0),
+                (&eval_eighty, &mut hurt_80),
+                (&eval_hundred, &mut hurt_100),
+            ] {
+                let mut role = make_role();
+                apply_npc_skill_hit_to_player(
+                    100,
+                    1,
+                    0,
+                    100,
+                    None,
+                    "t",
+                    &mut role,
+                    &tables,
+                    &mut ground,
+                    &next_uid,
+                    &team_leaders,
+                    eval,
+                    true,
+                    false,
+                    seed,
+                );
+                if role.status.hurt_until > 100 {
+                    *counter += 1;
+                }
+            }
+        }
+        assert_eq!(hurt_0, 0, "DoHurt=0 must never stagger player");
+        assert!(
+            hurt_80 > 0 && hurt_80 < hurt_100,
+            "DoHurt=80 ({hurt_80}) should stagger fewer times than DoHurt=100 ({hurt_100})"
+        );
     }
 
     #[test]
